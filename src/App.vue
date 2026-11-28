@@ -1,0 +1,225 @@
+<script setup lang="ts">
+import { Bell, Calendar, Mail, MapPin, Phone, Zap } from 'lucide-vue-next'
+import AdminPanelView from '@/components/AdminPanelView.vue'
+import LandingView from '@/components/LandingView.vue'
+import NavbarHeader from '@/components/NavbarHeader.vue'
+import RegistrationFlow from '@/components/RegistrationFlow.vue'
+import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
+import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
+import { useFunrunStore } from '@/stores/funrunStore'
+
+const store = useFunrunStore()
+</script>
+
+<template>
+  <!-- DEDICATED ADMIN DASHBOARD PORTAL (#/admin) -->
+  <AdminPanelView v-if="store.portalMode.value === 'admin'" />
+
+  <!-- PUBLIC BUYER PORTAL (#/) -->
+  <div v-else class="app-shell">
+    <!-- LIVE ALERT NOTIFICATION WHEN TICKET SALES OPEN -->
+    <div
+      v-if="store.isSalesOpen.value && store.myWaitlistEntry.value"
+      class="live-alert-strip no-print"
+    >
+      <div class="container live-alert-inner">
+        <div class="live-alert-msg">
+          <Bell :size="16" />
+          <span>
+            Halo <strong>{{ store.myWaitlistEntry.value.name }}</strong>! Penjualan tiket
+            <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong> sudah DIBUKA.
+          </span>
+        </div>
+        <button
+          type="button"
+          class="btn btn-lime btn-sm"
+          @click="store.startRegistration(store.myWaitlistEntry.value.categoryId)"
+        >
+          Daftar Sekarang
+        </button>
+      </div>
+    </div>
+
+    <NavbarHeader />
+
+    <main class="app-main">
+      <LandingView v-if="store.buyerView.value === 'home'" />
+      <RegistrationFlow v-else-if="store.buyerView.value === 'register'" />
+    </main>
+
+    <footer class="app-footer no-print">
+      <div class="container">
+        <div class="footer-grid">
+          <div class="footer-col">
+            <div class="footer-title">
+              <span class="footer-icon"><Zap :size="15" /></span>
+              <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
+            </div>
+            <p class="footer-sub">
+              Fun Run 5K (Dewasa) &amp; Kid Dash 1.5K (Anak-anak) dengan atmosfer pahlawan super.
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <span class="footer-heading">Waktu &amp; Lokasi</span>
+            <p class="footer-item">
+              <MapPin :size="14" />
+              <span>{{ DEFAULT_EVENT_INFO.venue }}</span>
+            </p>
+            <p class="footer-item">
+              <Calendar :size="14" />
+              <span>{{ DEFAULT_EVENT_INFO.eventDateLabel }} &middot; {{ DEFAULT_EVENT_INFO.eventTimeLabel }}</span>
+            </p>
+          </div>
+
+          <div class="footer-col">
+            <span class="footer-heading">Kontak Panitia</span>
+            <a :href="`mailto:${DEFAULT_EVENT_INFO.supportEmail}`" class="footer-item footer-link">
+              <Mail :size="14" />
+              <span>{{ DEFAULT_EVENT_INFO.supportEmail }}</span>
+            </a>
+            <p class="footer-item">
+              <Phone :size="14" />
+              <span>{{ DEFAULT_EVENT_INFO.supportWhatsapp }}</span>
+            </p>
+          </div>
+        </div>
+
+        <div class="footer-bottom">
+          <span>&copy; 2027 {{ DEFAULT_EVENT_INFO.organizer }}</span>
+        </div>
+      </div>
+    </footer>
+
+    <WhatsAppBadge floating label="Chat Admin WA" />
+  </div>
+</template>
+
+<style scoped>
+.app-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.live-alert-strip {
+  background: #0d6e42;
+  color: #ffffff;
+  border-bottom: 1px solid #4ade80;
+  padding: 10px 0;
+}
+
+.live-alert-inner {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.live-alert-msg {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.88rem;
+}
+
+.app-main {
+  flex: 1;
+}
+
+.app-footer {
+  background: var(--bg-dark);
+  color: #d1fae5;
+  padding: 36px 0 24px;
+  border-top: 1px solid rgba(167, 243, 208, 0.14);
+}
+
+.footer-grid {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr 0.9fr;
+  gap: 28px;
+  align-items: start;
+  padding-bottom: 24px;
+}
+
+.footer-col {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.footer-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 1rem;
+}
+
+.footer-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: rgba(74, 222, 128, 0.18);
+  display: grid;
+  place-items: center;
+  color: #86efac;
+  flex-shrink: 0;
+}
+
+.footer-sub {
+  font-size: 0.84rem;
+  color: #a7f3d0;
+  max-width: 36ch;
+  line-height: 1.55;
+}
+
+.footer-heading {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #86efac;
+  margin-bottom: 2px;
+}
+
+.footer-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  color: #d1fae5;
+  line-height: 1.4;
+}
+
+.footer-item svg {
+  color: #86efac;
+  flex-shrink: 0;
+}
+
+.footer-link:hover {
+  color: #ffffff;
+}
+
+.footer-bottom {
+  padding-top: 18px;
+  border-top: 1px solid rgba(167, 243, 208, 0.14);
+  font-size: 0.78rem;
+  color: #86efac;
+  text-align: center;
+}
+
+@media (max-width: 820px) {
+  .footer-grid {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+
+  .app-footer {
+    padding-bottom: 72px;
+  }
+}
+</style>
