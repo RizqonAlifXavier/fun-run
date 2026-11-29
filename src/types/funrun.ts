@@ -88,6 +88,10 @@ export interface PaymentGatewayConfig {
   apiBaseUrl: string
   merchantId: string
   clientKey: string
+  /** Mandiri Bill Payment Company / Biller Code (e.g. 89508) */
+  billerCode?: string
+  /** SNAP BI CHANNEL-ID header (e.g. 95221 for Mandiri Kopra / Open API) */
+  snapChannelId?: string
   webhookUrl: string
   expiryMinutes: number
   channels: BankChannel[]
@@ -97,6 +101,8 @@ export interface PaymentSession {
   transactionId: string
   pgReference: string
   idempotencyKey: string
+  /** SNAP BI X-EXTERNAL-ID header reference */
+  externalId?: string
   channelId: BankChannelId
   channelName: string
   channelType: BankChannelType
@@ -105,6 +111,10 @@ export interface PaymentSession {
   amount: number
   adminFee: number
   totalAmount: number
+  /** Mandiri Bill Payment Biller / Company Code */
+  billerCode?: string
+  /** Mandiri SNAP Customer Number */
+  customerNo?: string
   vaNumber?: string
   qrisPayload?: string
   cardMasked?: string
@@ -114,6 +124,28 @@ export interface PaymentSession {
   paidAt?: string
   gatewayMode: 'sandbox' | 'production'
   statusNote?: string
+}
+
+export interface MandiriSnapAmount {
+  value: string
+  currency: 'IDR'
+}
+
+export interface MandiriSnapVaPayload {
+  partnerServiceId: string
+  customerNo: string
+  virtualAccountNo: string
+  virtualAccountName: string
+  virtualAccountEmail: string
+  virtualAccountPhone: string
+  trxId: string
+  totalAmount: MandiriSnapAmount
+  expiredDate: string
+  additionalInfo: {
+    channel: string
+    eventTitle: string
+    idempotencyKey: string
+  }
 }
 
 export interface RegistrationOrder {
@@ -151,7 +183,13 @@ export interface CreatePaymentRequest {
 export interface GuardEventLog {
   id: string
   timestamp: string
-  reason: 'IN_FLIGHT_CLICK' | 'IDEMPOTENCY_HIT' | 'ACTIVE_PENDING_ORDER' | 'ALREADY_PAID_LOCK'
+  reason:
+    | 'IN_FLIGHT_CLICK'
+    | 'IDEMPOTENCY_HIT'
+    | 'ACTIVE_PENDING_ORDER'
+    | 'ALREADY_PAID_LOCK'
+    | 'WEBHOOK_SECURITY_REJECT'
+    | 'RATE_LIMIT_LOCK'
   orderId?: string
   idempotencyKey?: string
   message: string

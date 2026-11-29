@@ -35,6 +35,12 @@ import {
   getCategoryPrice,
   getNormalPrice,
 } from '@/utils/pricing'
+import {
+  isValidEmail,
+  isValidIndonesianPhone,
+  sanitizeBibName,
+  sanitizeText,
+} from '@/utils/security'
 
 const store = useFunrunStore()
 
@@ -70,7 +76,7 @@ const participants = ref<ParticipantBio[]>([
 ])
 const fieldErrors = reactive<Record<string, string>>({})
 const selectedChannelId = ref<BankChannelId>(
-  store.enabledChannels.value[0]?.id ?? 'partner_bank_va',
+  store.enabledChannels.value[0]?.id ?? 'mandiri_va',
 )
 const cardLast4 = ref('4242')
 
@@ -213,7 +219,7 @@ function changeQuantity(delta: number): void {
 
 function syncBibNameSuggestion(p: ParticipantBio): void {
   if (!p.bibName.trim() && p.fullName.trim()) {
-    p.bibName = p.fullName.trim().toUpperCase().slice(0, 14)
+    p.bibName = sanitizeBibName(p.fullName)
   }
 }
 
@@ -229,35 +235,39 @@ function validateParticipants(): boolean {
 
   participants.value.forEach((p, idx) => {
     const prefix = `p${idx}_`
-    if (p.fullName.trim().length < 3) {
+    p.fullName = sanitizeText(p.fullName, 80)
+    p.bibName = sanitizeBibName(p.bibName)
+    p.emergencyName = sanitizeText(p.emergencyName, 80)
+
+    if (p.fullName.length < 3) {
       fieldErrors[`${prefix}fullName`] = 'Nama lengkap minimal 3 karakter.'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
-    if (!p.bibName.trim()) {
-      fieldErrors[`${prefix}bibName`] = 'Nama Hero di BIB wajib diisi (maks 14 huruf).'
+    if (!p.bibName) {
+      fieldErrors[`${prefix}bibName`] = 'Nama Hero di BIB wajib diisi (maks 14 karakter).'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(p.email.trim())) {
+    if (!isValidEmail(p.email)) {
       fieldErrors[`${prefix}email`] = 'Format email tidak valid.'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
-    if (p.phone.replace(/\D/g, '').length < 9) {
-      fieldErrors[`${prefix}phone`] = 'Nomor WhatsApp minimal 9 digit.'
+    if (!isValidIndonesianPhone(p.phone)) {
+      fieldErrors[`${prefix}phone`] = 'Nomor WhatsApp tidak valid (contoh: 0812xxxxxxxx).'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
     if (!p.birthDate) {
       fieldErrors[`${prefix}birthDate`] = 'Tanggal lahir wajib diisi.'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
-    if (p.emergencyName.trim().length < 2) {
+    if (p.emergencyName.length < 2) {
       fieldErrors[`${prefix}emergencyName`] =
         selectedCategoryId.value === 'kiddash'
           ? 'Nama Orang Tua / Wali wajib diisi.'
           : 'Nama kontak darurat wajib diisi.'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
-    if (p.emergencyPhone.replace(/\D/g, '').length < 9) {
-      fieldErrors[`${prefix}emergencyPhone`] = 'Nomor HP darurat minimal 9 digit.'
+    if (!isValidIndonesianPhone(p.emergencyPhone)) {
+      fieldErrors[`${prefix}emergencyPhone`] = 'Nomor HP darurat tidak valid (contoh: 0813xxxxxxxx).'
       if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
   })
@@ -375,31 +385,31 @@ const waitlistForm = reactive({
 const waitlistError = ref('')
 const waitlistSaved = ref(false)
 
-function submitWaitlist(): void {
-  if (waitlistForm.name.trim().length < 2) {
-    waitlistError.value = 'Nama lengkap wajib diisi.'
-    return
-  }
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(waitlistForm.email.trim())) {
-    waitlistError.value = 'Format email tidak valid.'
-    return
-  }
-  if (waitlistForm.phone.replace(/\D/g, '').length < 9) {
-    waitlistError.value = 'Nomor WhatsApp minimal 9 digit.'
-    return
-  }
+const activeOrderInstructions = computed<string[]>(() => {
+  if (!createdOrder.value) return []
+  const ch = store.pgConfig.value.channels.find(
+    (c) => c.id === createdOrder.value?.payment.channelId,
+  )
+  return ch?.instructions ?? []
+})
 
-  waitlistError.value = ''
-  store.addWaitlistEntry({
-    name: waitlistForm.name.trim(),
-    email: waitlistForm.email.trim(),
-    phone: waitlistForm.phone.trim(),
-    categoryId: waitlistForm.categoryId,
-  })
-  waitlistSaved.value = true
-  waitlistForm.name = ''
-  waitlistForm.email = ''
-  waitlistForm.phone = ''
+function submitWaitlist(): void {
+  try {
+    waitlistError.value = ''
+    store.addWaitlistEntry({
+      name: waitlistForm.name,
+      email: waitlistForm.email,
+      phone: waitlistForm.phone,
+      categoryId: waitlistForm.categoryId,
+    })
+    waitlistSaved.value = true
+    waitlistForm.name = ''
+    waitlistForm.email = ''
+    waitlistForm.phone = ''
+  } catch (err) {
+    waitlistError.value =
+      err instanceof Error ? err.message : 'Gagal menyimpan pengingat pembukaan tiket.'
+  }
 }
 </script>
 
@@ -424,7 +434,7 @@ function submitWaitlist(): void {
         <h1>
           {{
             store.effectiveSalesStatus.value === 'COMING_SOON'
-              ? 'Penjualan Tiket JTOWN Fun Run Segera Dibuka'
+              ? 'Penjualan Tiket JTOWN Superhero Run Segera Dibuka'
               : 'Periode Penjualan Tiket Telah Berakhir'
           }}
         </h1>
@@ -444,13 +454,13 @@ function submitWaitlist(): void {
           <div>
             <small>Jadwal Pelaksanaan Acara</small>
             <div class="gate-countdown mono">
-              24 JAN 2027
+              Minggu, 24 Januari 2027
             </div>
             <small>{{ DEFAULT_EVENT_INFO.venue }} &middot; Penjualan Tiket Coming Soon</small>
           </div>
           <div class="gate-preview-prices">
             <div v-for="cat in store.categories.value" :key="cat.id" class="gate-price-chip">
-              <span>{{ cat.name }} ({{ cat.distanceLabel }})</span>
+              <span>{{ cat.name }} &middot; {{ cat.distanceLabel }}</span>
               <strong class="mono">Coming Soon</strong>
             </div>
           </div>
@@ -509,8 +519,8 @@ function submitWaitlist(): void {
           </span>
           <h2>Terima kasih, kontak Anda sudah masuk daftar prioritas.</h2>
           <p class="field-hint">
-            Saat panitia membuka penjualan tiket <strong>Fun Run</strong> atau
-            <strong>Kid Dash</strong>, pemberitahuan langsung dikirimkan ke WhatsApp &amp; email
+            Saat panitia membuka penjualan tiket <strong>Fun Run 5K</strong> atau
+            <strong>Kids Dash 1K</strong>, pemberitahuan langsung dikirimkan ke WhatsApp &amp; email
             Anda serta muncul otomatis di website.
           </p>
           <div class="waitlist-actions">
@@ -1067,10 +1077,13 @@ function submitWaitlist(): void {
         <div v-if="!createdOrder" class="pg-select-layout">
           <div class="card pg-channels-col">
             <div class="pg-col-head">
+              <span class="badge badge-bank">
+                Official Banking Partner &middot; {{ store.pgConfig.value.partnerBankName }}
+              </span>
               <h2>Pilih Metode Pembayaran</h2>
               <p class="field-hint">
-                Pembayaran dilindungi penguncian transaksi tunggal agar saldo tidak terpotong dua
-                kali.
+                Terintegrasi dengan standar <strong>SNAP BI Bank Mandiri</strong> dan proteksi
+                <code>X-Idempotency-Key</code> untuk mencegah penagihan ganda.
               </p>
             </div>
 
@@ -1095,7 +1108,11 @@ function submitWaitlist(): void {
                 <div class="channel-body">
                   <div class="channel-top">
                     <strong>{{ ch.name }}</strong>
+                    <span v-if="ch.bankCode.startsWith('MANDIRI')" class="badge badge-lime">
+                      Partner Resmi
+                    </span>
                   </div>
+                  <small class="field-hint">{{ ch.description }}</small>
                 </div>
                 <div class="channel-fee mono">
                   {{ ch.adminFee === 0 ? 'Gratis Admin' : `+ ${formatIDR(ch.adminFee)}` }}
@@ -1258,7 +1275,12 @@ function submitWaitlist(): void {
 
             <div v-if="createdOrder.payment.vaNumber" class="va-box">
               <div>
-                <small>Nomor Virtual Account ({{ createdOrder.payment.bankCode }})</small>
+                <small>
+                  Nomor Virtual Account ({{ createdOrder.payment.bankCode }})
+                  <template v-if="createdOrder.payment.billerCode">
+                    &middot; Kode Biller: <strong class="mono">{{ createdOrder.payment.billerCode }}</strong>
+                  </template>
+                </small>
                 <div class="va-number mono">{{ createdOrder.payment.vaNumber }}</div>
               </div>
               <button
@@ -1272,10 +1294,17 @@ function submitWaitlist(): void {
               </button>
             </div>
 
+            <div v-if="activeOrderInstructions.length > 0" class="emergency-section">
+              <strong>Panduan Pembayaran ({{ createdOrder.payment.channelName }}):</strong>
+              <ol class="field-hint" style="margin: 0; padding-left: 18px">
+                <li v-for="ins in activeOrderInstructions" :key="ins">{{ ins }}</li>
+              </ol>
+            </div>
+
             <div v-if="createdOrder.payment.qrisPayload" class="qris-center">
               <QrisCode
                 :payload="createdOrder.payment.qrisPayload"
-                merchant-name="JTOWN FUN RUN 2027"
+                merchant-name="JTOWN SUPERHERO RUN 2027"
               />
             </div>
 
@@ -1348,8 +1377,8 @@ function submitWaitlist(): void {
 .gate-hero {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, #04291d 0%, #073d2b 58%, #0b523a 100%) !important;
-  border: 1px solid rgba(74, 222, 128, 0.25);
+  background: linear-gradient(135deg, #04291d 0%, #073d2b 65%, #094934 100%) !important;
+  border: 1px solid rgba(134, 239, 172, 0.2);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
   color: #ffffff !important;
@@ -1367,19 +1396,21 @@ function submitWaitlist(): void {
 
 .gate-inner h1 {
   color: #ffffff !important;
-  font-size: clamp(1.6rem, 3vw, 2.3rem);
+  font-size: clamp(1.55rem, 2.8vw, 2.15rem);
+  letter-spacing: -0.03em;
 }
 
 .gate-desc {
-  color: #d1fae5 !important;
+  color: rgba(226, 248, 236, 0.88) !important;
+  font-size: 0.95rem;
   max-width: 64ch;
 }
 
 .gate-countdown-box {
   width: 100%;
-  background: rgba(3, 25, 17, 0.58);
-  border: 1px solid rgba(167, 243, 208, 0.28);
-  border-radius: 16px;
+  background: rgba(3, 25, 17, 0.5);
+  border: 1px solid rgba(167, 243, 208, 0.22);
+  border-radius: 12px;
   padding: 18px 20px;
   display: flex;
   justify-content: space-between;
@@ -1391,11 +1422,13 @@ function submitWaitlist(): void {
 
 .gate-countdown-box small {
   color: #a7f3d0;
+  font-size: 0.76rem;
 }
 
 .gate-countdown {
-  font-size: 1.85rem;
+  font-size: 1.7rem;
   font-weight: 700;
+  letter-spacing: -0.025em;
   color: #ffffff;
   margin: 4px 0;
 }
@@ -1403,40 +1436,41 @@ function submitWaitlist(): void {
 .gate-preview-prices {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px;
+  gap: 10px;
 }
 
 .gate-price-chip {
-  background: #ffffff;
-  border-radius: 12px;
-  padding: 12px 16px;
-  min-width: 175px;
+  background: rgba(255, 255, 255, 0.96);
+  border-radius: 10px;
+  padding: 11px 16px;
+  min-width: 170px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .gate-price-chip span {
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   color: var(--text-secondary);
 }
 
 .gate-price-chip strong {
-  font-size: 1.05rem;
+  font-size: 0.98rem;
+  font-weight: 600;
   color: var(--bg-dark);
 }
 
 .waitlist-card {
-  padding: 26px;
+  padding: 28px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 20px;
 }
 
 .alert-flow-box {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
@@ -1446,7 +1480,7 @@ function submitWaitlist(): void {
 .alert-flow-steps {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .af-step {
@@ -1455,20 +1489,22 @@ function submitWaitlist(): void {
   gap: 10px;
   font-size: 0.84rem;
   color: var(--text-secondary);
+  line-height: 1.5;
 }
 
 .af-step span {
-  width: 24px;
-  height: 24px;
-  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
   background: var(--bg-dark);
   color: #86efac;
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 0.78rem;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 0.74rem;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .active-alert-banner {
@@ -1961,8 +1997,22 @@ function submitWaitlist(): void {
   gap: 16px;
 }
 
+.pg-col-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .pg-col-head h2 {
-  margin-bottom: 6px;
+  margin: 0;
+}
+
+.channel-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .channel-list {
@@ -2174,6 +2224,92 @@ function submitWaitlist(): void {
   }
 
   .grid-3-tight {
+    grid-template-columns: 1fr;
+  }
+
+  .sticky-preview {
+    position: static;
+  }
+}
+
+@media (max-width: 640px) {
+  .reg-page {
+    padding: 20px 14px 86px;
+    gap: 16px;
+  }
+
+  .gate-hero {
+    padding: 20px;
+  }
+
+  .gate-countdown-box {
+    padding: 14px;
+    gap: 12px;
+  }
+
+  .gate-countdown {
+    font-size: 1.4rem;
+  }
+
+  .gate-preview-prices {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .gate-price-chip {
+    min-width: 0;
+  }
+
+  .waitlist-card {
+    padding: 18px;
+    gap: 14px;
+  }
+
+  .waitlist-form-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .waitlist-actions,
+  .waitlist-left-actions {
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+  }
+
+  .waitlist-actions .btn,
+  .waitlist-left-actions .btn {
+    width: 100%;
+  }
+
+  .stepper {
+    grid-template-columns: 1fr;
+    gap: 8px;
+    padding: 12px;
+  }
+
+  .tier-banner,
+  .summary-bar,
+  .paid-banner {
+    padding: 16px;
+  }
+
+  .bio-form-col {
+    padding: 18px;
+  }
+
+  .form-footer {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .form-footer .btn {
+    width: 100%;
+  }
+
+  .bib-pass-grid {
     grid-template-columns: 1fr;
   }
 }

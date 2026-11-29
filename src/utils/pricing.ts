@@ -1,4 +1,5 @@
 import type { PricingTier, RaceCategoryId } from '@/types/funrun'
+import { sanitizeCsvValue } from '@/utils/security'
 
 export function pad2(n: number): string {
   return String(n).padStart(2, '0')
@@ -91,7 +92,7 @@ export function resolveActiveTier(tiers: PricingTier[], nowMs: number): ActivePr
       id: 'fallback',
       name: 'Harga Reguler',
       tag: 'REGULER',
-      description: 'Tarif normal pendaftaran JTOWN Fun Run',
+      description: 'Tarif normal pendaftaran JTOWN Superhero Run',
       startAt: toLocalDateTimeInput(new Date(nowMs - 3600000)),
       endAt: toLocalDateTimeInput(new Date(nowMs + 86400000 * 30)),
       enabled: true,
@@ -141,7 +142,7 @@ export function formatCountdown(ms: number): string {
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
   if (days > 0) {
-    return `${days}h ${pad2(hours)}j ${pad2(minutes)}m ${pad2(seconds)}d`
+    return `${days} Hari · ${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
   }
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
 }
@@ -165,7 +166,7 @@ export function formatTimeOnlyID(value: string | number): string {
 }
 
 export function escapeCsvCell(val: unknown): string {
-  const str = String(val ?? '')
+  const str = sanitizeCsvValue(val)
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`
   }

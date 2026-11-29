@@ -97,4 +97,13 @@ const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)
   background: transparent;
   color: inherit;
 }
+
+@media (max-width: 640px) {
+  .wa-floating {
+    right: 14px;
+    bottom: 14px;
+    width: 48px;
+    height: 48px;
+  }
+}
 </style>

@@ -62,7 +62,7 @@ const cells = computed(() => {
   <div class="qris-box">
     <div class="qris-header">
       <span class="qris-badge">QRIS</span>
-      <span class="qris-merchant">{{ merchantName || 'JTOWN FUN RUN 2027' }}</span>
+      <span class="qris-merchant">{{ merchantName || 'JTOWN SUPERHERO RUN 2027' }}</span>
     </div>
     <svg
       class="qris-svg"

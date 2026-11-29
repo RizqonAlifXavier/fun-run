@@ -27,9 +27,15 @@ function showNotice(msg: string): void {
 }
 
 function submitPin(): void {
+  if (store.adminLockoutRemainingSec.value > 0) {
+    pinError.value = `Terlalu banyak percobaan gagal. Coba lagi dalam ${store.adminLockoutRemainingSec.value} detik.`
+    return
+  }
   if (store.loginAdmin(pinInput.value)) {
     pinError.value = ''
     pinInput.value = ''
+  } else if (store.adminLockoutRemainingSec.value > 0) {
+    pinError.value = `Batas percobaan PIN terlampaui. Akun dikunci selama ${store.adminLockoutRemainingSec.value} detik.`
   } else {
     pinError.value = `PIN salah. Gunakan PIN demo "${DEFAULT_EVENT_INFO.demoAdminPin}".`
   }
@@ -163,7 +169,7 @@ function downloadCsv(): void {
 
 function savePgSettings(): void {
   store.updatePgConfig(store.pgConfig.value)
-  showNotice('Konfigurasi PG Bank Mitra tersimpan.')
+  showNotice('Konfigurasi SNAP BI Bank Mandiri tersimpan.')
 }
 
 function confirmPendingManually(orderId: string): void {
@@ -244,7 +250,7 @@ const samplePayloadJson = computed(() =>
       <div class="admin-head card">
         <div>
           <span class="badge badge-lime">PANEL KONTROL PANITIA</span>
-          <h1>Pengaturan Harga per Jam, BIB &amp; PG Bank</h1>
+          <h1>Manajemen Jadwal Tiket, BIB &amp; Bank Mandiri SNAP BI</h1>
         </div>
         <div class="admin-head-actions">
           <span v-if="savedNotice" class="badge badge-success">{{ savedNotice }}</span>
@@ -338,7 +344,7 @@ const samplePayloadJson = computed(() =>
           <strong class="mono">{{ stats.funRunPaid }} pelari</strong>
         </div>
         <div class="card kpi-card">
-          <small>Kid Dash (Anak) Lunas</small>
+          <small>Kids Dash (1K) Lunas</small>
           <strong class="mono">{{ stats.kidDashPaid }} anak</strong>
         </div>
         <div class="card kpi-card">
@@ -410,7 +416,7 @@ const samplePayloadJson = computed(() =>
         </div>
 
         <div class="tier-editor-header">
-          <h3>Daftar Jendela Jam &amp; Harga Tiket (Fun Run &amp; Kid Dash)</h3>
+          <h3>Daftar Jendela Jam &amp; Harga Tiket (Fun Run 5K &amp; Kids Dash 1K)</h3>
           <div class="tier-editor-btns">
             <button type="button" class="btn btn-outline btn-sm" @click="store.resetTiersToDefault()">
               Reset Jam Default
@@ -495,7 +501,7 @@ const samplePayloadJson = computed(() =>
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Harga Kid Dash Anak (Rp)</label>
+                <label class="field-label">Harga Kids Dash 1K (Rp)</label>
                 <input
                   v-model.number="tier.prices.kiddash"
                   type="number"
@@ -638,7 +644,7 @@ const samplePayloadJson = computed(() =>
                   <td class="mono">{{ w.phone }}</td>
                   <td>
                     <span class="badge badge-neutral">
-                      {{ w.categoryId === 'kiddash' ? 'Kid Dash (Anak)' : 'Fun Run (Dewasa)' }}
+                      {{ w.categoryId === 'kiddash' ? 'Kids Dash 1K (Anak)' : 'Fun Run 5K (Dewasa)' }}
                     </span>
                   </td>
                   <td>
@@ -667,23 +673,24 @@ const samplePayloadJson = computed(() =>
       <section v-else-if="activeTab === 'pg'" class="tab-content">
         <div class="pg-admin-grid">
           <div class="card pg-form-card">
-            <h3>Pengaturan Koneksi Payment Gateway Bank Partner</h3>
+            <h3>Pengaturan Koneksi SNAP BI — Bank Mandiri</h3>
             <p class="field-hint">
-              Gunakan mode <strong>Sandbox</strong> selama pengujian. Saat bank mitra aktif, ubah
-              ke <strong>Production</strong> dan isi kredensial resmi beserta header
-              <code>X-Idempotency-Key</code>.
+              Gunakan mode <strong>Sandbox</strong> selama pengujian. Saat endpoint Open API Bank
+              Mandiri (Kopra / Multipayment) aktif, ubah ke <strong>Production</strong>. Demi
+              keamanan, <code>Client Secret</code> &amp; <code>RSA Private Key</code> disimpan di
+              environment server backend, bukan di browser.
             </p>
 
             <div class="grid-2">
               <div class="field-group">
                 <label class="field-label">Mode Gateway</label>
                 <select v-model="store.pgConfig.value.mode" class="select" @change="savePgSettings">
-                  <option value="sandbox">Sandbox (Simulasi Lokal)</option>
-                  <option value="production">Production (Live API Bank)</option>
+                  <option value="sandbox">Sandbox (Simulasi SNAP BI Mandiri)</option>
+                  <option value="production">Production (Live API HTTPS)</option>
                 </select>
               </div>
               <div class="field-group">
-                <label class="field-label">Nama Bank Mitra</label>
+                <label class="field-label">Bank Mitra Utama</label>
                 <input
                   v-model="store.pgConfig.value.partnerBankName"
                   type="text"
@@ -692,7 +699,29 @@ const samplePayloadJson = computed(() =>
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">API Base URL</label>
+                <label class="field-label">Kode Biller / Perusahaan Mandiri</label>
+                <input
+                  v-model="store.pgConfig.value.billerCode"
+                  type="text"
+                  maxlength="8"
+                  class="input mono"
+                  placeholder="89508"
+                  @change="savePgSettings"
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label">SNAP BI CHANNEL-ID</label>
+                <input
+                  v-model="store.pgConfig.value.snapChannelId"
+                  type="text"
+                  maxlength="8"
+                  class="input mono"
+                  placeholder="95221"
+                  @change="savePgSettings"
+                />
+              </div>
+              <div class="field-group">
+                <label class="field-label">SNAP API Base URL</label>
                 <input
                   v-model="store.pgConfig.value.apiBaseUrl"
                   type="url"
@@ -701,7 +730,7 @@ const samplePayloadJson = computed(() =>
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Merchant ID</label>
+                <label class="field-label">Partner / Merchant ID (X-PARTNER-ID)</label>
                 <input
                   v-model="store.pgConfig.value.merchantId"
                   type="text"
@@ -710,7 +739,7 @@ const samplePayloadJson = computed(() =>
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Client Key</label>
+                <label class="field-label">Public Client Key (X-CLIENT-KEY)</label>
                 <input
                   v-model="store.pgConfig.value.clientKey"
                   type="text"
@@ -755,10 +784,10 @@ const samplePayloadJson = computed(() =>
           </div>
 
           <div class="card pg-doc-card">
-            <h3>Spesifikasi Integrasi REST / SNAP BI + Idempotency</h3>
+            <h3>Spesifikasi Kontrak API SNAP BI Bank Mandiri</h3>
             <p class="field-hint">
-              Payload pengiriman ke <code>src/services/paymentGateway.ts</code> lengkap dengan
-              <code>X-Idempotency-Key</code> untuk mencegah penagihan ganda di sisi bank:
+              Format payload standar <code>/v1.0/transfer-va/create-va</code> Bank Mandiri dengan
+              <code>X-PARTNER-ID</code>, <code>X-EXTERNAL-ID</code>, dan <code>X-SIGNATURE</code>:
             </p>
             <pre class="payload-pre mono">{{ samplePayloadJson }}</pre>
           </div>

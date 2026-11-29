@@ -31,6 +31,19 @@ import {
   parseLocalDateTime,
   resolveActiveTier,
 } from '@/utils/pricing'
+import {
+  constantTimeEqual,
+  isValidEmail,
+  isValidEndpointUrl,
+  isValidIndonesianPhone,
+  sanitizeBibName,
+  sanitizeEmail,
+  sanitizePhoneDigits,
+  sanitizeText,
+  secureRandomDigits,
+  secureRandomToken,
+  toE164IndonesianPhone,
+} from '@/utils/security'
 
 const STORAGE_KEYS = {
   tiers: 'jtownrun_2027_v5_tiers',
@@ -38,17 +51,23 @@ const STORAGE_KEYS = {
   waitlist: 'jtownrun_2027_v5_waitlist',
   broadcast: 'jtownrun_2027_v5_broadcast',
   myWaitlistId: 'jtownrun_2027_v5_my_waitlist',
-  pgConfig: 'jtownrun_2027_v5_pg_config',
+  pgConfig: 'jtownrun_2027_v6_mandiri_pg_config',
   orders: 'jtownrun_2027_v5_orders',
   categories: 'jtownrun_2027_v6_categories',
   guardLogs: 'jtownrun_2027_v5_guard_logs',
-  adminAuth: 'jtownrun_2027_v5_admin_auth',
-}
+  adminAuth: 'jtownrun_2027_v6_admin_session',
+} as const
 
 const SESSION_KEYS = {
   activeOrderId: 'jtownrun_active_order_id',
   checkoutIdempKey: 'jtownrun_checkout_idemp_key',
-}
+} as const
+
+const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000
+const MAX_ADMIN_PIN_ATTEMPTS = 5
+const ADMIN_LOCKOUT_DURATION_MS = 60 * 1000
+const MAX_WAITLIST_ENTRIES = 500
+const MAX_GUARD_LOGS = 60
 
 function safeLoad<T>(key: string, fallback: () => T): T {
   try {
@@ -72,28 +91,60 @@ function readHashPortalMode(): PortalMode {
   return window.location.hash.toLowerCase().startsWith('#/admin') ? 'admin' : 'buyer'
 }
 
+function readValidAdminSession(): number | null {
+  try {
+    const raw = sessionStorage.getItem(STORAGE_KEYS.adminAuth)
+    if (!raw) return null
+    const expiresAt = Number(raw)
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      sessionStorage.removeItem(STORAGE_KEYS.adminAuth)
+      return null
+    }
+    return expiresAt
+  } catch {
+    return null
+  }
+}
+
 const portalMode = ref<PortalMode>(readHashPortalMode())
 const buyerView = ref<BuyerView>('home')
 const preselectedCategoryId = ref<RaceCategoryId>('funrun')
 const lastCheckedQuery = ref('')
 
-const isAdminAuthenticated = ref<boolean>(
-  (() => {
-    try {
-      return sessionStorage.getItem(STORAGE_KEYS.adminAuth) === '1'
-    } catch {
-      return false
-    }
-  })(),
-)
+const adminSessionExpiresAt = ref<number | null>(readValidAdminSession())
+const isAdminAuthenticated = ref<boolean>(adminSessionExpiresAt.value !== null)
+const adminFailedAttempts = ref<number>(0)
+const adminLockoutUntilMs = ref<number>(0)
 
-const categories = ref<RaceCategory[]>(
-  safeLoad(STORAGE_KEYS.categories, () => structuredClone(DEFAULT_CATEGORIES)),
-)
+function loadNormalizedCategories(): RaceCategory[] {
+  const loaded = safeLoad(STORAGE_KEYS.categories, () => structuredClone(DEFAULT_CATEGORIES))
+  return DEFAULT_CATEGORIES.map((defCat) => {
+    const cached = loaded.find((c) => c.id === defCat.id)
+    if (!cached) return structuredClone(defCat)
+    return {
+      ...structuredClone(defCat),
+      quota: cached.quota || defCat.quota,
+      registeredCount: cached.registeredCount ?? 0,
+    }
+  })
+}
+
+function loadNormalizedPgConfig(): PaymentGatewayConfig {
+  const loaded = safeLoad(STORAGE_KEYS.pgConfig, () => structuredClone(DEFAULT_PG_CONFIG))
+  if (!loaded.billerCode || !loaded.channels?.some((c) => c.id === 'mandiri_va')) {
+    return structuredClone(DEFAULT_PG_CONFIG)
+  }
+  return {
+    ...DEFAULT_PG_CONFIG,
+    ...loaded,
+    billerCode: loaded.billerCode ?? DEFAULT_PG_CONFIG.billerCode,
+    snapChannelId: loaded.snapChannelId ?? DEFAULT_PG_CONFIG.snapChannelId,
+  }
+}
+
+const categories = ref<RaceCategory[]>(loadNormalizedCategories())
 const tiers = ref<PricingTier[]>(safeLoad(STORAGE_KEYS.tiers, () => createDefaultTiers()))
-const pgConfig = ref<PaymentGatewayConfig>(
-  safeLoad(STORAGE_KEYS.pgConfig, () => structuredClone(DEFAULT_PG_CONFIG)),
-)
+const pgConfig = ref<PaymentGatewayConfig>(loadNormalizedPgConfig())
 const orders = ref<RegistrationOrder[]>(
   safeLoad(STORAGE_KEYS.orders, () => createSeedOrders()),
 )
@@ -120,9 +171,17 @@ function ensureInitialized(): void {
   initialized = true
 
   window.setInterval(() => {
-    nowMs.value = Date.now()
+    const currentNow = Date.now()
+    nowMs.value = currentNow
     if (simulatedNowMs.value !== null) {
       simulatedNowMs.value += 1000
+    }
+    if (
+      isAdminAuthenticated.value &&
+      adminSessionExpiresAt.value !== null &&
+      currentNow > adminSessionExpiresAt.value
+    ) {
+      logoutAdmin()
     }
     if (isSalesOpen.value && waitlist.value.some((w) => !w.notifiedAt)) {
       notifyWaitlistNow()
@@ -151,17 +210,20 @@ const myWaitlistEntry = computed<WaitlistEntry | null>(
 const enabledChannels = computed<BankChannel[]>(() =>
   pgConfig.value.channels.filter((c) => c.enabled),
 )
+const adminLockoutRemainingSec = computed<number>(() =>
+  Math.max(0, Math.ceil((adminLockoutUntilMs.value - nowMs.value) / 1000)),
+)
 
 function persistAll(): void {
   safeSave(STORAGE_KEYS.tiers, tiers.value)
   safeSave(STORAGE_KEYS.salesMode, salesMode.value)
-  safeSave(STORAGE_KEYS.waitlist, waitlist.value)
+  safeSave(STORAGE_KEYS.waitlist, waitlist.value.slice(0, MAX_WAITLIST_ENTRIES))
   safeSave(STORAGE_KEYS.broadcast, lastBroadcast.value)
   safeSave(STORAGE_KEYS.myWaitlistId, myWaitlistId.value)
   safeSave(STORAGE_KEYS.pgConfig, pgConfig.value)
   safeSave(STORAGE_KEYS.orders, orders.value)
   safeSave(STORAGE_KEYS.categories, categories.value)
-  safeSave(STORAGE_KEYS.guardLogs, guardLogs.value.slice(0, 60))
+  safeSave(STORAGE_KEYS.guardLogs, guardLogs.value.slice(0, MAX_GUARD_LOGS))
 }
 
 function recordGuardEvent(
@@ -171,15 +233,15 @@ function recordGuardEvent(
   idempotencyKey?: string,
 ): void {
   guardLogs.value.unshift({
-    id: `GRD-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `GRD-${Date.now()}-${secureRandomToken(4)}`,
     timestamp: new Date().toISOString(),
     reason,
     orderId,
     idempotencyKey,
-    message,
+    message: sanitizeText(message, 220),
   })
-  if (guardLogs.value.length > 60) {
-    guardLogs.value.length = 60
+  if (guardLogs.value.length > MAX_GUARD_LOGS) {
+    guardLogs.value.length = MAX_GUARD_LOGS
   }
   safeSave(STORAGE_KEYS.guardLogs, guardLogs.value)
 }
@@ -209,20 +271,41 @@ function startRegistration(categoryId?: RaceCategoryId): void {
 }
 
 function loginAdmin(pin: string): boolean {
-  if (pin.trim() === DEFAULT_EVENT_INFO.demoAdminPin) {
+  const currentNow = Date.now()
+  if (currentNow < adminLockoutUntilMs.value) {
+    return false
+  }
+
+  const cleanPin = sanitizeText(pin, 32)
+  if (constantTimeEqual(cleanPin, DEFAULT_EVENT_INFO.demoAdminPin)) {
+    const expiresAt = currentNow + ADMIN_SESSION_TTL_MS
+    adminSessionExpiresAt.value = expiresAt
     isAdminAuthenticated.value = true
+    adminFailedAttempts.value = 0
+    adminLockoutUntilMs.value = 0
     try {
-      sessionStorage.setItem(STORAGE_KEYS.adminAuth, '1')
+      sessionStorage.setItem(STORAGE_KEYS.adminAuth, String(expiresAt))
     } catch {
       // ignore
     }
     return true
+  }
+
+  adminFailedAttempts.value += 1
+  if (adminFailedAttempts.value >= MAX_ADMIN_PIN_ATTEMPTS) {
+    adminLockoutUntilMs.value = currentNow + ADMIN_LOCKOUT_DURATION_MS
+    adminFailedAttempts.value = 0
+    recordGuardEvent(
+      'RATE_LIMIT_LOCK',
+      'Terlalu banyak percobaan PIN Admin gagal (5x). Login dikunci selama 60 detik.',
+    )
   }
   return false
 }
 
 function logoutAdmin(): void {
   isAdminAuthenticated.value = false
+  adminSessionExpiresAt.value = null
   simulatedNowMs.value = null
   try {
     sessionStorage.removeItem(STORAGE_KEYS.adminAuth)
@@ -232,16 +315,13 @@ function logoutAdmin(): void {
 }
 
 export function generateIdempotencyKey(): string {
-  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${Math.random()
-    .toString(36)
-    .slice(2, 7)
-    .toUpperCase()}`
+  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${secureRandomToken(6)}`
 }
 
 function getOrCreateCheckoutIdempotencyKey(): string {
   try {
     const existing = sessionStorage.getItem(SESSION_KEYS.checkoutIdempKey)
-    if (existing) return existing
+    if (existing && /^IDEMP-JTR-[A-Z0-9-]+$/.test(existing)) return existing
     const fresh = generateIdempotencyKey()
     sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
     return fresh
@@ -288,14 +368,29 @@ function buildBuyerFingerprint(
   categoryId: RaceCategoryId,
   quantity: number,
 ): string {
-  const email = (lead?.email ?? '').trim().toLowerCase()
-  const phone = (lead?.phone ?? '').replace(/\D/g, '')
+  const email = sanitizeEmail(lead?.email ?? '')
+  const phone = sanitizePhoneDigits(lead?.phone ?? '')
   return `${email}|${phone}|${categoryId}|${quantity}`
 }
 
 function generateOrderId(): string {
-  const seq = 1001 + orders.value.length + Math.floor(Math.random() * 50)
-  return `JTR-2027-${seq}`
+  const seq = 1001 + orders.value.length
+  const rand = secureRandomDigits(2)
+  return `JTR-2027-${seq}${rand}`
+}
+
+function sanitizeParticipantBio(p: ParticipantBio): ParticipantBio {
+  const fullName = sanitizeText(p.fullName, 80)
+  const rawBib = p.bibName ? sanitizeBibName(p.bibName) : sanitizeBibName(fullName)
+  return {
+    ...p,
+    fullName,
+    bibName: rawBib || 'RUNNER',
+    email: sanitizeEmail(p.email),
+    phone: sanitizePhoneDigits(p.phone),
+    emergencyName: sanitizeText(p.emergencyName, 80),
+    emergencyPhone: sanitizePhoneDigits(p.emergencyPhone),
+  }
 }
 
 /**
@@ -330,7 +425,7 @@ function assignBibNumbersForOrder(order: RegistrationOrder): ParticipantBio[] {
 }
 
 /**
- * Creates a new order and bank payment session with 3 layers of Anti Double-Payment protection:
+ * Creates a new order and Bank Mandiri SNAP BI payment session with 3 layers of Anti Double-Payment protection:
  * 1. Synchronous in-flight mutex + cooldown lock (`inFlightIdempotencyKeys` & `isPaymentLocked`)
  * 2. Idempotency key match (returns existing order instead of creating a second charge)
  * 3. Active unexpired PENDING order match for the same buyer fingerprint
@@ -349,6 +444,14 @@ async function createOrderAndPayment(params: {
         ? 'Penjualan tiket masih Coming Soon dan belum dibuka.'
         : 'Penjualan tiket sudah ditutup.',
     )
+  }
+
+  if (!params.waiverAccepted) {
+    throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
+  }
+
+  if (params.participants.length < 1 || params.participants.length > 5) {
+    throw new Error('Jumlah peserta per transaksi harus antara 1 hingga 5 orang.')
   }
 
   // Layer 1: Synchronous mutex / double-click guard
@@ -391,9 +494,11 @@ async function createOrderAndPayment(params: {
     }
   }
 
+  const sanitizedParticipants = params.participants.map(sanitizeParticipantBio)
+  const lead = sanitizedParticipants[0]
+
   // Layer 3: Active unexpired PENDING duplicate check by buyer fingerprint
-  const lead = params.participants[0]
-  const fingerprint = buildBuyerFingerprint(lead, params.categoryId, params.participants.length)
+  const fingerprint = buildBuyerFingerprint(lead, params.categoryId, sanitizedParticipants.length)
   const nowEpoch = Date.now()
   const activePending = orders.value.find((o) => {
     if (o.buyerFingerprint !== fingerprint) return false
@@ -421,6 +526,10 @@ async function createOrderAndPayment(params: {
     throw new Error('Kategori tiket tidak ditemukan.')
   }
 
+  if (category.registeredCount + sanitizedParticipants.length > category.quota) {
+    throw new Error(`Kuota kategori ${category.name} tidak mencukupi.`)
+  }
+
   inFlightIdempotencyKeys.add(params.idempotencyKey)
   isPaymentLocked.value = true
 
@@ -428,7 +537,7 @@ async function createOrderAndPayment(params: {
     const activeResolution = pricingState.value
     const lockedTier = activeResolution.activeTier
     const unitPrice = getCategoryPrice(lockedTier, params.categoryId)
-    const quantity = params.participants.length
+    const quantity = sanitizedParticipants.length
     const subtotal = unitPrice * quantity
     const orderId = generateOrderId()
 
@@ -438,9 +547,9 @@ async function createOrderAndPayment(params: {
         idempotencyKey: params.idempotencyKey,
         amount: subtotal,
         channel: params.channel,
-        customerName: lead?.fullName ?? 'Peserta Fun Run',
-        customerEmail: lead?.email ?? 'peserta@jtownfunrun.id',
-        customerPhone: lead?.phone ?? '081200000000',
+        customerName: lead?.fullName || 'Peserta Fun Run',
+        customerEmail: lead?.email || 'info@jtown.id',
+        customerPhone: lead?.phone || '081200000000',
         description: `Pendaftaran ${category.name} (${quantity} tiket) — ${lockedTier.name}`,
         cardLast4: params.cardLast4,
       },
@@ -463,10 +572,7 @@ async function createOrderAndPayment(params: {
       adminFee: paymentSession.adminFee,
       totalAmount: paymentSession.totalAmount,
       waiverAccepted: params.waiverAccepted,
-      participants: params.participants.map((p) => ({
-        ...p,
-        bibName: p.bibName.trim().toUpperCase().slice(0, 14),
-      })),
+      participants: sanitizedParticipants,
       payment: paymentSession,
     }
 
@@ -486,7 +592,7 @@ async function createOrderAndPayment(params: {
 }
 
 /**
- * Processes PG webhook status transitions with strict one-time settlement protection.
+ * Processes Bank Mandiri SNAP BI webhook status transitions with strict one-time settlement protection.
  */
 function handlePaymentWebhook(
   orderId: string,
@@ -539,7 +645,7 @@ function handlePaymentWebhook(
 }
 
 function findOrders(query: string): RegistrationOrder[] {
-  const q = query.trim().toLowerCase()
+  const q = sanitizeText(query, 80).toLowerCase()
   if (!q) return orders.value
   return orders.value.filter((o) => {
     if (o.orderId.toLowerCase().includes(q)) return true
@@ -557,13 +663,25 @@ function findOrders(query: string): RegistrationOrder[] {
 function updateTier(updated: PricingTier): void {
   const idx = tiers.value.findIndex((t) => t.id === updated.id)
   if (idx !== -1) {
-    tiers.value[idx] = { ...updated, prices: { ...updated.prices } }
+    tiers.value[idx] = {
+      ...updated,
+      name: sanitizeText(updated.name, 48) || 'Tier Tiket',
+      tag: sanitizeText(updated.tag, 24).toUpperCase() || 'TIER',
+      prices: {
+        funrun: Math.max(0, Math.round(Number(updated.prices.funrun) || 0)),
+        kiddash: Math.max(0, Math.round(Number(updated.prices.kiddash) || 0)),
+      },
+    }
     persistAll()
   }
 }
 
 function addTier(newTier: PricingTier): void {
-  tiers.value.push(newTier)
+  tiers.value.push({
+    ...newTier,
+    name: sanitizeText(newTier.name, 48) || 'Gelombang Baru',
+    tag: sanitizeText(newTier.tag, 24).toUpperCase() || 'TIER',
+  })
   persistAll()
 }
 
@@ -595,9 +713,28 @@ function jumpToTier(tierId: string): void {
 }
 
 function updatePgConfig(next: PaymentGatewayConfig): void {
+  const safeApiUrl = isValidEndpointUrl(next.apiBaseUrl)
+    ? next.apiBaseUrl.trim()
+    : DEFAULT_PG_CONFIG.apiBaseUrl
+  const safeWebhookUrl = isValidEndpointUrl(next.webhookUrl)
+    ? next.webhookUrl.trim()
+    : DEFAULT_PG_CONFIG.webhookUrl
+
   pgConfig.value = {
     ...next,
-    channels: next.channels.map((c) => ({ ...c, instructions: [...c.instructions] })),
+    partnerBankName: sanitizeText(next.partnerBankName, 60) || 'Bank Mandiri',
+    apiBaseUrl: safeApiUrl,
+    merchantId: sanitizeText(next.merchantId, 40) || DEFAULT_PG_CONFIG.merchantId,
+    clientKey: sanitizeText(next.clientKey, 64) || DEFAULT_PG_CONFIG.clientKey,
+    billerCode: (next.billerCode ?? '89508').replace(/\D/g, '').slice(0, 8) || '89508',
+    snapChannelId: (next.snapChannelId ?? '95221').replace(/\D/g, '').slice(0, 8) || '95221',
+    webhookUrl: safeWebhookUrl,
+    expiryMinutes: Math.max(5, Math.min(1440, Math.round(Number(next.expiryMinutes) || 15))),
+    channels: next.channels.map((c) => ({
+      ...c,
+      adminFee: Math.max(0, Math.round(Number(c.adminFee) || 0)),
+      instructions: c.instructions.map((ins) => sanitizeText(ins, 180)),
+    })),
   }
   persistAll()
 }
@@ -627,21 +764,59 @@ function setSalesMode(mode: SalesMode): void {
 }
 
 function addWaitlistEntry(entry: Omit<WaitlistEntry, 'id' | 'createdAt'>): WaitlistEntry {
+  const cleanName = sanitizeText(entry.name, 80)
+  const cleanEmail = sanitizeEmail(entry.email)
+  const cleanPhone = sanitizePhoneDigits(entry.phone)
+
+  if (cleanName.length < 2) {
+    throw new Error('Nama lengkap minimal 2 karakter.')
+  }
+  if (!isValidEmail(cleanEmail)) {
+    throw new Error('Format email tidak valid.')
+  }
+  if (!isValidIndonesianPhone(cleanPhone)) {
+    throw new Error('Nomor WhatsApp tidak valid.')
+  }
+
+  // Deduplicate existing entry with the same email or phone to prevent spam flooding
+  const existingIdx = waitlist.value.findIndex(
+    (w) => w.email === cleanEmail || w.phone === cleanPhone,
+  )
+  if (existingIdx !== -1) {
+    const existing = waitlist.value[existingIdx]!
+    const updated: WaitlistEntry = {
+      ...existing,
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      categoryId: entry.categoryId,
+    }
+    waitlist.value[existingIdx] = updated
+    myWaitlistId.value = updated.id
+    persistAll()
+    return updated
+  }
+
   const newEntry: WaitlistEntry = {
-    ...entry,
-    id: `WL-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `WL-${Date.now()}-${secureRandomToken(4)}`,
+    name: cleanName,
+    email: cleanEmail,
+    phone: cleanPhone,
+    categoryId: entry.categoryId,
     createdAt: new Date().toISOString(),
   }
   waitlist.value.unshift(newEntry)
+  if (waitlist.value.length > MAX_WAITLIST_ENTRIES) {
+    waitlist.value.length = MAX_WAITLIST_ENTRIES
+  }
   myWaitlistId.value = newEntry.id
   persistAll()
   return newEntry
 }
 
 function formatWaNotificationLink(entry: WaitlistEntry): string {
-  const raw = entry.phone.replace(/\D/g, '')
-  const normalized = raw.startsWith('0') ? `62${raw.slice(1)}` : raw
-  const catLabel = entry.categoryId === 'kiddash' ? 'Kid Dash 1.5K (Anak)' : 'Fun Run 5K (Dewasa)'
+  const normalized = toE164IndonesianPhone(entry.phone)
+  const catLabel = entry.categoryId === 'kiddash' ? 'Kids Dash 1K (Anak)' : 'Fun Run 5K (Dewasa)'
   const text = `Halo ${entry.name}, kabar baik! Penjualan tiket ${DEFAULT_EVENT_INFO.brandName} untuk kategori ${catLabel} di ${DEFAULT_EVENT_INFO.venue} (24 Januari 2027) SUDAH DIBUKA. Yuk amankan slot Anda sekarang!`
   return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
 }
@@ -681,7 +856,7 @@ function exportParticipantsCsv(): string {
     'Kontak Darurat / Wali',
     'HP Darurat',
     'Bank / Channel PG',
-    'Referensi PG',
+    'Referensi SNAP PG',
   ]
 
   const rows: string[] = [headers.map(escapeCsvCell).join(',')]
@@ -726,6 +901,7 @@ export function useFunrunStore() {
     portalMode,
     buyerView,
     isAdminAuthenticated,
+    adminLockoutRemainingSec,
     preselectedCategoryId,
     lastCheckedQuery,
     categories,

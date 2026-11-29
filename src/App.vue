@@ -56,7 +56,8 @@ const store = useFunrunStore()
               <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
             </div>
             <p class="footer-sub">
-              Fun Run 5K (Dewasa) &amp; Kid Dash 1.5K (Anak-anak) dengan atmosfer pahlawan super.
+              Fun Run 5K (Dewasa) &amp; Kids Dash 1K (Anak-anak) bernuansa pahlawan super di
+              JTOWN Food &amp; Entertainment Center.
             </p>
           </div>
 
@@ -154,15 +155,17 @@ const store = useFunrunStore()
   align-items: center;
   gap: 8px;
   color: #ffffff;
-  font-family: var(--font-display);
-  font-size: 1rem;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  font-size: 0.96rem;
+  letter-spacing: -0.02em;
 }
 
 .footer-icon {
   width: 26px;
   height: 26px;
   border-radius: 7px;
-  background: rgba(74, 222, 128, 0.18);
+  background: rgba(74, 222, 128, 0.16);
   display: grid;
   place-items: center;
   color: #86efac;
@@ -171,17 +174,16 @@ const store = useFunrunStore()
 
 .footer-sub {
   font-size: 0.84rem;
-  color: #a7f3d0;
+  color: rgba(209, 250, 229, 0.78);
   max-width: 36ch;
-  line-height: 1.55;
+  line-height: 1.58;
 }
 
 .footer-heading {
-  font-family: var(--font-display);
+  font-family: var(--font-sans);
   font-size: 0.78rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
+  font-weight: 600;
+  letter-spacing: -0.005em;
   color: #86efac;
   margin-bottom: 2px;
 }

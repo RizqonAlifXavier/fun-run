@@ -35,7 +35,7 @@ const activeRoute = computed(
             :class="{ active: selectedRouteId === rt.categoryId }"
             @click="selectedRouteId = rt.categoryId"
           >
-            <span>{{ rt.categoryId === 'funrun' ? 'Fun Run 5K' : 'Kid Dash 1.5K' }}</span>
+            <span>{{ rt.categoryId === 'funrun' ? 'Fun Run' : 'Kids Dash' }}</span>
             <small>{{ rt.distanceLabel }}</small>
           </button>
         </div>
@@ -49,7 +49,7 @@ const activeRoute = computed(
               <Navigation :size="14" />
               {{ activeRoute.title }}
             </span>
-            <span class="map-venue-label">Start / Finish: JTOWN</span>
+            <span class="map-venue-label">Start &amp; Finis &middot; JTOWN</span>
           </div>
 
           <svg
@@ -106,10 +106,10 @@ const activeRoute = computed(
             <!-- JTOWN Start/Finish Hub -->
             <rect x="44" y="226" width="128" height="78" rx="14" fill="#ffffff" />
             <text x="108" y="255" text-anchor="middle" fill="#04291d" font-size="11" font-weight="800">
-              START / FINISH
+              START / FINIS
             </text>
             <text x="108" y="274" text-anchor="middle" fill="#0d6e42" font-size="11" font-weight="700">
-              JTOWN CENTER
+              JTOWN CENTER · 5K
             </text>
 
             <!-- Checkpoint KM 1.8 (Water Station 1) -->
@@ -118,7 +118,7 @@ const activeRoute = computed(
               WS1
             </text>
             <text x="225" y="105" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
-              KM 1.8 • Hidrasi 1
+              KM 1.8 · Hidrasi 1
             </text>
 
             <!-- Checkpoint KM 3.2 (Turn + WS2 + Medis) -->
@@ -127,7 +127,7 @@ const activeRoute = computed(
               WS2
             </text>
             <text x="540" y="205" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
-              KM 3.2 • Hidrasi 2 &amp; Medis
+              KM 3.2 · Hidrasi 2 &amp; Medis
             </text>
           </svg>
 
@@ -136,7 +136,7 @@ const activeRoute = computed(
             viewBox="0 0 640 360"
             class="route-svg"
             role="img"
-            aria-label="Peta Rute Kid Dash 1.5K di JTOWN Food and Entertainment Center"
+            aria-label="Peta Rute Kids Dash 1K di JTOWN Food and Entertainment Center"
           >
             <rect x="0" y="0" width="640" height="360" rx="18" fill="#053525" />
             <g stroke="rgba(167, 243, 208, 0.1)" stroke-width="1">
@@ -160,7 +160,7 @@ const activeRoute = computed(
               stroke-dasharray="6 6"
             />
             <text x="350" y="185" text-anchor="middle" fill="#bbf7d0" font-size="13" font-weight="700">
-              ZONA BEBAS KENDARAAN • JTOWN PROMENADE
+              ZONA BEBAS KENDARAAN · LOOP 1K JTOWN
             </text>
 
             <path
@@ -189,28 +189,28 @@ const activeRoute = computed(
             <!-- JTOWN Start/Finish Hub -->
             <rect x="64" y="205" width="136" height="78" rx="14" fill="#ffffff" />
             <text x="132" y="234" text-anchor="middle" fill="#04291d" font-size="11" font-weight="800">
-              START / FINISH
+              START / FINIS
             </text>
             <text x="132" y="253" text-anchor="middle" fill="#0d6e42" font-size="11" font-weight="700">
-              PLAZA JTOWN
+              PLAZA JTOWN · 1K
             </text>
 
-            <!-- 500m Marker -->
+            <!-- 300m Marker -->
             <circle cx="520" cy="170" r="14" fill="#0f766e" stroke="#ffffff" stroke-width="3" />
             <text x="520" y="174" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">
-              0.5K
+              0.3K
             </text>
             <text x="498" y="160" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
-              Marshal &amp; P3K Anak
+              KM 0.3 · Marshal &amp; P3K Anak
             </text>
 
-            <!-- 1.0K Marker -->
+            <!-- 700m Marker -->
             <circle cx="240" cy="95" r="14" fill="#15803d" stroke="#ffffff" stroke-width="3" />
             <text x="240" y="99" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">
-              1.0K
+              0.7K
             </text>
-            <text x="270" y="78" text-anchor="start" fill="#dcfce7" font-size="11" font-weight="700">
-              Hidrasi &amp; Cheer Zone
+            <text x="266" y="78" text-anchor="start" fill="#dcfce7" font-size="11" font-weight="700">
+              KM 0.7 · Hidrasi &amp; Cheer Zone
             </text>
           </svg>
 
@@ -280,6 +280,7 @@ const activeRoute = computed(
   overflow: hidden;
   padding: 68px 0;
   color: #ffffff;
+  scroll-margin-top: 82px;
 }
 
 .route-container {
@@ -299,54 +300,55 @@ const activeRoute = computed(
 .route-kicker {
   display: inline-block;
   font-size: 0.78rem;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: -0.005em;
   color: #86efac;
   margin-bottom: 6px;
 }
 
 .route-header h2 {
-  font-size: clamp(1.6rem, 2.8vw, 2.2rem);
+  font-size: clamp(1.55rem, 2.6vw, 2.1rem);
+  letter-spacing: -0.03em;
 }
 
 .route-sub {
-  color: #cde8d8;
+  color: rgba(226, 248, 236, 0.84);
+  font-size: 0.95rem;
   margin-top: 8px;
   max-width: 58ch;
 }
 
 .route-tabs {
   display: inline-flex;
-  gap: 6px;
-  padding: 5px;
-  border-radius: 14px;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  border: 1px solid rgba(255, 255, 255, 0.14);
 }
 
 .route-tab {
   border: none;
   background: transparent;
   color: #d1fae5;
-  padding: 9px 14px;
-  border-radius: 10px;
+  padding: 8px 14px;
+  border-radius: 7px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  font-weight: 700;
-  font-size: 0.86rem;
+  font-weight: 600;
+  font-size: 0.85rem;
   white-space: nowrap;
   transition: all 0.16s ease;
 }
 
 .route-tab small {
   padding: 2px 7px;
-  border-radius: 999px;
+  border-radius: 6px;
   background: rgba(255, 255, 255, 0.12);
   font-size: 0.72rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .route-tab.active {
@@ -361,15 +363,15 @@ const activeRoute = computed(
 
 .route-grid {
   display: grid;
-  grid-template-columns: 1.2fr 0.8fr;
+  grid-template-columns: 1.22fr 0.78fr;
   gap: 22px;
   align-items: stretch;
 }
 
 .route-map-card {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(167, 243, 208, 0.18);
-  border-radius: 20px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(167, 243, 208, 0.16);
+  border-radius: var(--radius-lg);
   padding: 18px;
   display: flex;
   flex-direction: column;
@@ -388,35 +390,34 @@ const activeRoute = computed(
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-weight: 700;
-  font-size: 0.88rem;
+  font-weight: 600;
+  font-size: 0.875rem;
   color: #ffffff;
 }
 
 .map-venue-label {
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 500;
   color: #86efac;
 }
 
 .route-svg {
   width: 100%;
   height: auto;
-  border-radius: 14px;
-  border: 1px solid rgba(167, 243, 208, 0.2);
+  border-radius: 10px;
+  border: 1px solid rgba(167, 243, 208, 0.18);
 }
 
 .route-metrics {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
+  border-top: 1px solid rgba(167, 243, 208, 0.16);
+  padding-top: 12px;
+  gap: 12px;
 }
 
 .rm-item {
-  background: rgba(4, 41, 29, 0.75);
-  border: 1px solid rgba(167, 243, 208, 0.16);
-  border-radius: 12px;
-  padding: 10px 12px;
+  padding: 4px 6px;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -425,17 +426,18 @@ const activeRoute = computed(
 
 .rm-item small {
   display: block;
-  font-size: 0.7rem;
-  color: #a7f3d0;
+  font-size: 0.72rem;
+  color: rgba(167, 243, 208, 0.78);
 }
 
 .rm-item strong {
-  font-size: 0.82rem;
+  font-size: 0.84rem;
+  font-weight: 600;
   color: #ffffff;
 }
 
 .route-checkpoints {
-  padding: 22px;
+  padding: 24px;
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
@@ -446,6 +448,8 @@ const activeRoute = computed(
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
 }
 
 .rc-icon {
@@ -455,26 +459,28 @@ const activeRoute = computed(
 }
 
 .rc-head h3 {
-  font-size: 1.15rem;
-  margin-bottom: 4px;
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin-bottom: 3px;
 }
 
 .rc-head p {
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   color: var(--text-secondary);
 }
 
 .cp-list {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .cp-item {
+  position: relative;
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding-bottom: 12px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--border-color);
 }
 
@@ -484,13 +490,14 @@ const activeRoute = computed(
 }
 
 .cp-badge {
-  background: var(--bg-dark);
-  color: #86efac;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-color);
+  color: var(--bg-dark);
   font-size: 0.72rem;
-  font-weight: 700;
+  font-weight: 600;
   padding: 4px 8px;
-  border-radius: 8px;
-  min-width: 60px;
+  border-radius: 6px;
+  min-width: 58px;
   text-align: center;
   flex-shrink: 0;
 }
@@ -519,12 +526,67 @@ const activeRoute = computed(
 }
 
 @media (max-width: 960px) {
+  .route-section {
+    scroll-margin-top: 126px;
+    padding: 52px 0;
+  }
+
   .route-grid {
     grid-template-columns: 1fr;
   }
 
   .route-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .route-section {
+    padding: 44px 0;
+  }
+
+  .route-header {
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+
+  .route-tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .route-tab {
+    width: 100%;
+    justify-content: center;
+    padding: 9px 8px;
+    font-size: 0.8rem;
+    gap: 5px;
+  }
+
+  .route-map-card {
+    padding: 14px;
+    gap: 12px;
+    border-radius: 16px;
+  }
+
+  .route-metrics {
+    gap: 8px;
+  }
+
+  .rm-item {
+    padding: 9px 10px;
+    gap: 8px;
+  }
+
+  .route-checkpoints {
+    padding: 18px;
+    gap: 14px;
+  }
+
+  .cp-top {
+    flex-wrap: wrap;
+    gap: 4px;
   }
 }
 </style>
