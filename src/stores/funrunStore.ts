@@ -6,12 +6,27 @@ import {
   DEFAULT_EVENT_INFO,
   DEFAULT_PG_CONFIG,
 } from '@/data/defaultConfig'
-import { applyGatewayWebhook, createPaymentSession } from '@/services/paymentGateway'
+import {
+  buildETicketEmailHtml,
+  clearSentEmailCache,
+  DEFAULT_EMAIL_CONFIG,
+  dispatchETicketEmail,
+} from '@/services/emailTicketService'
+import {
+  applyGatewayWebhook,
+  clearGatewaySessionCache,
+  createPaymentSession,
+  inquirePaymentSession,
+  registerExistingPaymentSessions,
+} from '@/services/paymentGateway'
 import type {
   BankChannel,
+  BuyerContact,
   BuyerView,
   CreateOrderResult,
   EffectiveSalesStatus,
+  EmailServiceConfig,
+  ETicketRecord,
   GuardEventLog,
   ParticipantBio,
   PaymentGatewayConfig,
@@ -32,7 +47,6 @@ import {
   resolveActiveTier,
 } from '@/utils/pricing'
 import {
-  constantTimeEqual,
   isValidEmail,
   isValidEndpointUrl,
   isValidIndonesianPhone,
@@ -40,10 +54,11 @@ import {
   sanitizeEmail,
   sanitizePhoneDigits,
   sanitizeText,
-  secureRandomDigits,
   secureRandomToken,
   toE164IndonesianPhone,
 } from '@/utils/security'
+
+export const MAX_TICKETS_PER_ORDER = 10
 
 const STORAGE_KEYS = {
   tiers: 'jtownrun_2027_v5_tiers',
@@ -52,10 +67,10 @@ const STORAGE_KEYS = {
   broadcast: 'jtownrun_2027_v5_broadcast',
   myWaitlistId: 'jtownrun_2027_v5_my_waitlist',
   pgConfig: 'jtownrun_2027_v6_mandiri_pg_config',
+  emailConfig: 'jtownrun_2027_v6_email_config',
   orders: 'jtownrun_2027_v5_orders',
   categories: 'jtownrun_2027_v6_categories',
   guardLogs: 'jtownrun_2027_v5_guard_logs',
-  adminAuth: 'jtownrun_2027_v6_admin_session',
 } as const
 
 const SESSION_KEYS = {
@@ -63,15 +78,19 @@ const SESSION_KEYS = {
   checkoutIdempKey: 'jtownrun_checkout_idemp_key',
 } as const
 
-const ADMIN_SESSION_TTL_MS = 30 * 60 * 1000
-const MAX_ADMIN_PIN_ATTEMPTS = 5
-const ADMIN_LOCKOUT_DURATION_MS = 60 * 1000
-const MAX_WAITLIST_ENTRIES = 500
-const MAX_GUARD_LOGS = 60
+const MAX_WAITLIST_ENTRIES = 600
+const MAX_GUARD_LOGS = 80
+
+const hasBrowserStorage = (): boolean =>
+  typeof globalThis !== 'undefined' && typeof globalThis.localStorage !== 'undefined'
+
+const hasSessionStorage = (): boolean =>
+  typeof globalThis !== 'undefined' && typeof globalThis.sessionStorage !== 'undefined'
 
 function safeLoad<T>(key: string, fallback: () => T): T {
+  if (!hasBrowserStorage()) return fallback()
   try {
-    const raw = localStorage.getItem(key)
+    const raw = globalThis.localStorage.getItem(key)
     if (!raw) return fallback()
     return JSON.parse(raw) as T
   } catch {
@@ -79,30 +98,31 @@ function safeLoad<T>(key: string, fallback: () => T): T {
   }
 }
 
-function safeSave<T>(key: string, value: T): void {
+function safeSave<T>(key: string, value: T): boolean {
+  if (!hasBrowserStorage()) return true
+  const serialized = JSON.stringify(value)
   try {
-    localStorage.setItem(key, JSON.stringify(value))
+    globalThis.localStorage.setItem(key, serialized)
+    return true
   } catch {
-    // Ignore quota or storage restriction errors
+    try {
+      globalThis.localStorage.removeItem(STORAGE_KEYS.guardLogs)
+      globalThis.localStorage.setItem(key, serialized)
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
 function readHashPortalMode(): PortalMode {
+  if (typeof window === 'undefined') return 'buyer'
   return window.location.hash.toLowerCase().startsWith('#/admin') ? 'admin' : 'buyer'
 }
 
-function readValidAdminSession(): number | null {
-  try {
-    const raw = sessionStorage.getItem(STORAGE_KEYS.adminAuth)
-    if (!raw) return null
-    const expiresAt = Number(raw)
-    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
-      sessionStorage.removeItem(STORAGE_KEYS.adminAuth)
-      return null
-    }
-    return expiresAt
-  } catch {
-    return null
+function scrollWindowTop(): void {
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 }
 
@@ -111,9 +131,9 @@ const buyerView = ref<BuyerView>('home')
 const preselectedCategoryId = ref<RaceCategoryId>('funrun')
 const lastCheckedQuery = ref('')
 
-const adminSessionExpiresAt = ref<number | null>(readValidAdminSession())
-const isAdminAuthenticated = ref<boolean>(adminSessionExpiresAt.value !== null)
-const adminFailedAttempts = ref<number>(0)
+const adminSessionExpiresAt = ref<number | null>(null)
+const isAdminAuthenticated = ref<boolean>(false)
+const isCheckingAdminSession = ref<boolean>(false)
 const adminLockoutUntilMs = ref<number>(0)
 
 function loadNormalizedCategories(): RaceCategory[] {
@@ -142,12 +162,36 @@ function loadNormalizedPgConfig(): PaymentGatewayConfig {
   }
 }
 
+function loadNormalizedOrders(): RegistrationOrder[] {
+  const rawOrders = safeLoad(STORAGE_KEYS.orders, () => createSeedOrders())
+  return rawOrders.map((ord) => {
+    const lead = ord.participants[0]
+    const bookingCode = ord.bookingCode || `JTR-${ord.orderId.replace(/\D/g, '').slice(-6)}`
+    const buyer: BuyerContact = ord.buyer ?? {
+      fullName: lead?.fullName ?? 'Pemesan Tiket',
+      email: lead?.email ?? 'info@jtown.id',
+      phone: lead?.phone ?? '081200000000',
+    }
+    return {
+      ...ord,
+      bookingCode,
+      buyer,
+      participants: ord.participants.map((p) => ({
+        ...p,
+        categoryId: p.categoryId ?? ord.categoryId,
+        categoryName: p.categoryName ?? ord.categoryName,
+      })),
+    }
+  })
+}
+
 const categories = ref<RaceCategory[]>(loadNormalizedCategories())
 const tiers = ref<PricingTier[]>(safeLoad(STORAGE_KEYS.tiers, () => createDefaultTiers()))
 const pgConfig = ref<PaymentGatewayConfig>(loadNormalizedPgConfig())
-const orders = ref<RegistrationOrder[]>(
-  safeLoad(STORAGE_KEYS.orders, () => createSeedOrders()),
+const emailConfig = ref<EmailServiceConfig>(
+  safeLoad(STORAGE_KEYS.emailConfig, () => structuredClone(DEFAULT_EMAIL_CONFIG)),
 )
+const orders = ref<RegistrationOrder[]>(loadNormalizedOrders())
 const guardLogs = ref<GuardEventLog[]>(safeLoad(STORAGE_KEYS.guardLogs, () => []))
 const salesMode = ref<SalesMode>(safeLoad(STORAGE_KEYS.salesMode, () => 'coming_soon'))
 const waitlist = ref<WaitlistEntry[]>(safeLoad(STORAGE_KEYS.waitlist, () => []))
@@ -156,41 +200,85 @@ const lastBroadcast = ref<WaitlistBroadcast | null>(
 )
 const myWaitlistId = ref<string | null>(safeLoad(STORAGE_KEYS.myWaitlistId, () => null))
 
-// Anti Double-Payment synchronous locks
+registerExistingPaymentSessions(orders.value)
+
+function reconcileRegisteredCountsFromOrders(): void {
+  const paidCounts: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
+  for (const order of orders.value) {
+    if (order.payment.status !== 'PAID') continue
+    for (const p of order.participants) {
+      const pCat = p.categoryId ?? order.categoryId
+      paidCounts[pCat] += 1
+    }
+  }
+  for (const cat of categories.value) {
+    if (cat.registeredCount < paidCounts[cat.id]) {
+      cat.registeredCount = paidCounts[cat.id]
+    }
+  }
+}
+reconcileRegisteredCountsFromOrders()
+
+// Per-key and per-buyer synchronous anti-double-payment locks
 const inFlightIdempotencyKeys = new Set<string>()
+const inFlightFingerprints = new Set<string>()
 const settlingOrderIds = new Set<string>()
+const inFlightReservedSeats: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
 const isPaymentLocked = ref(false)
 
-// Live 1-second clock & optional time simulator (Admin-only)
+let orderSequenceCounter = (() => {
+  let maxSeq = 1000
+  for (const existing of orders.value) {
+    const match = /^JTR-2027-(\d+)/.exec(existing.orderId)
+    const parsed = match?.[1] ? Number(match[1]) : 0
+    if (Number.isFinite(parsed) && parsed > maxSeq) {
+      maxSeq = parsed
+    }
+  }
+  return maxSeq
+})()
+
 const nowMs = ref<number>(Date.now())
 const simulatedNowMs = ref<number | null>(null)
 let initialized = false
+let intervalHandle: ReturnType<typeof globalThis.setInterval> | null = null
 
 function ensureInitialized(): void {
   if (initialized) return
   initialized = true
 
-  window.setInterval(() => {
-    const currentNow = Date.now()
-    nowMs.value = currentNow
-    if (simulatedNowMs.value !== null) {
-      simulatedNowMs.value += 1000
-    }
-    if (
-      isAdminAuthenticated.value &&
-      adminSessionExpiresAt.value !== null &&
-      currentNow > adminSessionExpiresAt.value
-    ) {
-      logoutAdmin()
-    }
-    if (isSalesOpen.value && waitlist.value.some((w) => !w.notifiedAt)) {
-      notifyWaitlistNow()
-    }
-  }, 1000)
+  if (typeof window !== 'undefined') {
+    intervalHandle = globalThis.setInterval(() => {
+      const currentNow = Date.now()
+      nowMs.value = currentNow
+      if (simulatedNowMs.value !== null) {
+        simulatedNowMs.value += 1000
+      }
+      if (
+        isAdminAuthenticated.value &&
+        adminSessionExpiresAt.value !== null &&
+        currentNow > adminSessionExpiresAt.value
+      ) {
+        logoutAdmin()
+      }
+      sweepExpiredPendingOrders(currentNow)
+      if (isSalesOpen.value && waitlist.value.some((w) => !w.notifiedAt)) {
+        notifyWaitlistNow()
+      }
+    }, 1000)
 
-  window.addEventListener('hashchange', () => {
-    portalMode.value = readHashPortalMode()
-  })
+    window.addEventListener('hashchange', () => {
+      portalMode.value = readHashPortalMode()
+    })
+  }
+}
+
+export function stopStoreClock(): void {
+  if (intervalHandle !== null) {
+    globalThis.clearInterval(intervalHandle)
+    intervalHandle = null
+  }
+  initialized = false
 }
 
 const effectiveNowMs = computed<number>(() => simulatedNowMs.value ?? nowMs.value)
@@ -215,14 +303,15 @@ const adminLockoutRemainingSec = computed<number>(() =>
 )
 
 function persistAll(): void {
+  safeSave(STORAGE_KEYS.orders, orders.value)
+  safeSave(STORAGE_KEYS.categories, categories.value)
   safeSave(STORAGE_KEYS.tiers, tiers.value)
   safeSave(STORAGE_KEYS.salesMode, salesMode.value)
   safeSave(STORAGE_KEYS.waitlist, waitlist.value.slice(0, MAX_WAITLIST_ENTRIES))
   safeSave(STORAGE_KEYS.broadcast, lastBroadcast.value)
   safeSave(STORAGE_KEYS.myWaitlistId, myWaitlistId.value)
   safeSave(STORAGE_KEYS.pgConfig, pgConfig.value)
-  safeSave(STORAGE_KEYS.orders, orders.value)
-  safeSave(STORAGE_KEYS.categories, categories.value)
+  safeSave(STORAGE_KEYS.emailConfig, emailConfig.value)
   safeSave(STORAGE_KEYS.guardLogs, guardLogs.value.slice(0, MAX_GUARD_LOGS))
 }
 
@@ -246,13 +335,74 @@ function recordGuardEvent(
   safeSave(STORAGE_KEYS.guardLogs, guardLogs.value)
 }
 
+function sweepExpiredPendingOrders(referenceNowMs: number = Date.now()): number {
+  let expiredCount = 0
+  for (let i = 0; i < orders.value.length; i++) {
+    const ord = orders.value[i]
+    if (!ord || ord.payment.status !== 'PENDING') continue
+    if (settlingOrderIds.has(ord.orderId)) continue
+
+    const expiresMs = new Date(ord.payment.expiresAt).getTime()
+    if (Number.isFinite(expiresMs) && referenceNowMs >= expiresMs) {
+      const updatedPayment = applyGatewayWebhook(
+        ord.payment,
+        'EXPIRED',
+        'Batas waktu pembayaran berakhir otomatis. Silakan buat ulang pembayaran baru.',
+      )
+      orders.value[i] = {
+        ...ord,
+        payment: updatedPayment,
+      }
+      expiredCount += 1
+    }
+  }
+
+  if (expiredCount > 0) {
+    persistAll()
+  }
+  return expiredCount
+}
+
+/**
+ * Counts seats currently held by active (unexpired) `PENDING` orders + in-flight requests per category.
+ */
+function getReservedPendingCount(
+  categoryId: RaceCategoryId,
+  referenceNowMs: number = Date.now(),
+): number {
+  let reserved = inFlightReservedSeats[categoryId] ?? 0
+  for (const ord of orders.value) {
+    if (ord.payment.status !== 'PENDING') continue
+    const expMs = new Date(ord.payment.expiresAt).getTime()
+    if (expMs <= referenceNowMs) continue
+    for (const p of ord.participants) {
+      if ((p.categoryId ?? ord.categoryId) === categoryId) {
+        reserved += 1
+      }
+    }
+  }
+  return reserved
+}
+
+function getAvailableQuota(
+  categoryId: RaceCategoryId,
+  referenceNowMs: number = Date.now(),
+): number {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  if (!cat) return 0
+  const reserved = getReservedPendingCount(categoryId, referenceNowMs)
+  return Math.max(0, cat.quota - cat.registeredCount - reserved)
+}
+
 function switchPortal(mode: PortalMode): void {
   portalMode.value = mode
-  const targetHash = mode === 'admin' ? '#/admin' : '#/'
-  if (window.location.hash !== targetHash) {
-    window.location.hash = targetHash
+  if (typeof window !== 'undefined') {
+    const targetHash = mode === 'admin' ? '#/admin' : '#/'
+    if (window.location.hash !== targetHash) {
+      window.location.hash = targetHash
+    }
   }
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  scrollWindowTop()
 }
 
 function setBuyerView(view: BuyerView): void {
@@ -260,7 +410,7 @@ function setBuyerView(view: BuyerView): void {
     switchPortal('buyer')
   }
   buyerView.value = view
-  window.scrollTo({ top: 0, behavior: 'smooth' })
+  scrollWindowTop()
 }
 
 function startRegistration(categoryId?: RaceCategoryId): void {
@@ -270,60 +420,131 @@ function startRegistration(categoryId?: RaceCategoryId): void {
   setBuyerView('register')
 }
 
-function loginAdmin(pin: string): boolean {
-  const currentNow = Date.now()
-  if (currentNow < adminLockoutUntilMs.value) {
+async function checkAdminSession(): Promise<boolean> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+    isAdminAuthenticated.value = false
+    adminSessionExpiresAt.value = null
     return false
   }
 
-  const cleanPin = sanitizeText(pin, 32)
-  if (constantTimeEqual(cleanPin, DEFAULT_EVENT_INFO.demoAdminPin)) {
-    const expiresAt = currentNow + ADMIN_SESSION_TTL_MS
-    adminSessionExpiresAt.value = expiresAt
-    isAdminAuthenticated.value = true
-    adminFailedAttempts.value = 0
-    adminLockoutUntilMs.value = 0
-    try {
-      sessionStorage.setItem(STORAGE_KEYS.adminAuth, String(expiresAt))
-    } catch {
-      // ignore
+  isCheckingAdminSession.value = true
+  try {
+    const res = await fetch('/api/admin-auth', {
+      method: 'GET',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' },
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      authenticated?: boolean
+      expiresAt?: number | null
     }
-    return true
+    if (res.ok && data.authenticated) {
+      isAdminAuthenticated.value = true
+      adminSessionExpiresAt.value = typeof data.expiresAt === 'number' ? data.expiresAt : null
+      return true
+    }
+    isAdminAuthenticated.value = false
+    adminSessionExpiresAt.value = null
+    return false
+  } catch {
+    isAdminAuthenticated.value = false
+    adminSessionExpiresAt.value = null
+    return false
+  } finally {
+    isCheckingAdminSession.value = false
   }
-
-  adminFailedAttempts.value += 1
-  if (adminFailedAttempts.value >= MAX_ADMIN_PIN_ATTEMPTS) {
-    adminLockoutUntilMs.value = currentNow + ADMIN_LOCKOUT_DURATION_MS
-    adminFailedAttempts.value = 0
-    recordGuardEvent(
-      'RATE_LIMIT_LOCK',
-      'Terlalu banyak percobaan PIN Admin gagal (5x). Login dikunci selama 60 detik.',
-    )
-  }
-  return false
 }
 
-function logoutAdmin(): void {
+async function loginAdmin(
+  pin: string,
+): Promise<{ ok: boolean; error?: string; lockoutSec?: number }> {
+  const currentNow = Date.now()
+  if (currentNow < adminLockoutUntilMs.value) {
+    const remaining = Math.max(1, Math.ceil((adminLockoutUntilMs.value - currentNow) / 1000))
+    return {
+      ok: false,
+      lockoutSec: remaining,
+      error: `Terlalu banyak percobaan gagal. Coba lagi dalam ${remaining} detik.`,
+    }
+  }
+
+  const cleanPin = sanitizeText(pin, 64)
+  if (!cleanPin) {
+    return { ok: false, error: 'Masukkan PIN Admin terlebih dahulu.' }
+  }
+
+  try {
+    const res = await fetch('/api/admin-auth', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'login', pin: cleanPin }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      authenticated?: boolean
+      expiresAt?: number | null
+      lockoutSec?: number
+      error?: string
+    }
+
+    if (res.ok && data.ok && data.authenticated) {
+      isAdminAuthenticated.value = true
+      adminSessionExpiresAt.value = typeof data.expiresAt === 'number' ? data.expiresAt : null
+      adminLockoutUntilMs.value = 0
+      return { ok: true }
+    }
+
+    if (typeof data.lockoutSec === 'number' && data.lockoutSec > 0) {
+      adminLockoutUntilMs.value = Date.now() + data.lockoutSec * 1000
+      recordGuardEvent(
+        'RATE_LIMIT_LOCK',
+        `Terlalu banyak percobaan PIN Admin gagal. Login dikunci selama ${data.lockoutSec} detik.`,
+      )
+    }
+
+    return {
+      ok: false,
+      lockoutSec: data.lockoutSec,
+      error: data.error || 'PIN Admin tidak sesuai.',
+    }
+  } catch {
+    return {
+      ok: false,
+      error: 'Gagal terhubung ke server autentikasi Admin. Pastikan server API berjalan.',
+    }
+  }
+}
+
+async function logoutAdmin(): Promise<void> {
   isAdminAuthenticated.value = false
   adminSessionExpiresAt.value = null
   simulatedNowMs.value = null
-  try {
-    sessionStorage.removeItem(STORAGE_KEYS.adminAuth)
-  } catch {
-    // ignore
+  if (typeof window !== 'undefined' && typeof fetch === 'function') {
+    try {
+      await fetch('/api/admin-auth', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'logout' }),
+      })
+    } catch {
+      // ignore network errors during logout cleanup
+    }
   }
 }
 
 export function generateIdempotencyKey(): string {
-  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${secureRandomToken(6)}`
+  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${secureRandomToken(8)}`
 }
 
 function getOrCreateCheckoutIdempotencyKey(): string {
+  if (!hasSessionStorage()) return generateIdempotencyKey()
   try {
-    const existing = sessionStorage.getItem(SESSION_KEYS.checkoutIdempKey)
+    const existing = globalThis.sessionStorage.getItem(SESSION_KEYS.checkoutIdempKey)
     if (existing && /^IDEMP-JTR-[A-Z0-9-]+$/.test(existing)) return existing
     const fresh = generateIdempotencyKey()
-    sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
+    globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
     return fresh
   } catch {
     return generateIdempotencyKey()
@@ -332,106 +553,214 @@ function getOrCreateCheckoutIdempotencyKey(): string {
 
 function rotateCheckoutIdempotencyKey(): string {
   const fresh = generateIdempotencyKey()
-  try {
-    sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
-    sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
-  } catch {
-    // ignore
+  if (hasSessionStorage()) {
+    try {
+      globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
+      globalThis.sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
+    } catch {
+      // ignore
+    }
   }
   return fresh
 }
 
 function saveActiveOrderId(orderId: string | null): void {
+  if (!hasSessionStorage()) return
   try {
     if (orderId) {
-      sessionStorage.setItem(SESSION_KEYS.activeOrderId, orderId)
+      globalThis.sessionStorage.setItem(SESSION_KEYS.activeOrderId, orderId)
     } else {
-      sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
+      globalThis.sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
     }
   } catch {
     // ignore
   }
 }
 
+function getOrderById(orderId: string): RegistrationOrder | null {
+  if (!orderId) return null
+  return orders.value.find((o) => o.orderId === orderId) ?? null
+}
+
 function getActiveSessionOrder(): RegistrationOrder | null {
+  if (!hasSessionStorage()) return null
   try {
-    const activeId = sessionStorage.getItem(SESSION_KEYS.activeOrderId)
+    const activeId = globalThis.sessionStorage.getItem(SESSION_KEYS.activeOrderId)
     if (!activeId) return null
-    return orders.value.find((o) => o.orderId === activeId) ?? null
+    return getOrderById(activeId)
   } catch {
     return null
   }
 }
 
 function buildBuyerFingerprint(
-  lead: ParticipantBio | undefined,
-  categoryId: RaceCategoryId,
-  quantity: number,
+  buyer: BuyerContact,
+  categoryBreakdownKey: string,
 ): string {
-  const email = sanitizeEmail(lead?.email ?? '')
-  const phone = sanitizePhoneDigits(lead?.phone ?? '')
-  return `${email}|${phone}|${categoryId}|${quantity}`
+  const email = sanitizeEmail(buyer.email)
+  const phone = sanitizePhoneDigits(buyer.phone)
+  return `${email}|${phone}|${categoryBreakdownKey}`
 }
 
-function generateOrderId(): string {
-  const seq = 1001 + orders.value.length
-  const rand = secureRandomDigits(2)
-  return `JTR-2027-${seq}${rand}`
+function allocateUniqueOrderId(): string {
+  const existingIds = new Set(orders.value.map((o) => o.orderId))
+  while (true) {
+    orderSequenceCounter += 1
+    const candidate = `JTR-2027-${orderSequenceCounter}-${secureRandomToken(2)}`
+    if (!existingIds.has(candidate)) {
+      return candidate
+    }
+  }
 }
 
-function sanitizeParticipantBio(p: ParticipantBio): ParticipantBio {
+function allocateUniqueBookingCode(): string {
+  const existingCodes = new Set(orders.value.map((o) => o.bookingCode))
+  while (true) {
+    const candidate = `JTR-${secureRandomToken(6)}`
+    if (!existingCodes.has(candidate)) {
+      return candidate
+    }
+  }
+}
+
+function sanitizeParticipantBio(
+  p: ParticipantBio,
+  fallbackCategoryId: RaceCategoryId,
+  fallbackBuyer: BuyerContact,
+  activeTier: PricingTier,
+): ParticipantBio {
+  const catId = p.categoryId ?? fallbackCategoryId
+  const catObj = categories.value.find((c) => c.id === catId)
   const fullName = sanitizeText(p.fullName, 80)
   const rawBib = p.bibName ? sanitizeBibName(p.bibName) : sanitizeBibName(fullName)
+  const cleanEmail = sanitizeEmail(p.email) || sanitizeEmail(fallbackBuyer.email)
+  const cleanPhone = sanitizePhoneDigits(p.phone) || sanitizePhoneDigits(fallbackBuyer.phone)
+
   return {
     ...p,
+    categoryId: catId,
+    categoryName: catObj?.name ?? (catId === 'kiddash' ? 'Kids Dash (Anak-anak)' : 'Fun Run (Dewasa)'),
+    unitPrice: getCategoryPrice(activeTier, catId),
     fullName,
     bibName: rawBib || 'RUNNER',
-    email: sanitizeEmail(p.email),
-    phone: sanitizePhoneDigits(p.phone),
-    emergencyName: sanitizeText(p.emergencyName, 80),
-    emergencyPhone: sanitizePhoneDigits(p.emergencyPhone),
+    email: cleanEmail,
+    phone: cleanPhone,
+    emergencyName: sanitizeText(p.emergencyName, 80) || sanitizeText(fallbackBuyer.fullName, 80),
+    emergencyPhone: sanitizePhoneDigits(p.emergencyPhone) || cleanPhone,
   }
 }
 
 /**
- * Generates sequential, collision-free BIB numbers per category (`FR-1001`, `KD-2001`).
+ * Generates sequential, strictly collision-free BIB numbers (`FR-1001..`, `KD-2001..`)
+ * AND individual E-Ticket numbers (`ETK-...-01`) per participant category!
  */
-function assignBibNumbersForOrder(order: RegistrationOrder): ParticipantBio[] {
-  const category = categories.value.find((c) => c.id === order.categoryId)
-  const prefix = category?.bibPrefix ?? (order.categoryId === 'kiddash' ? 'KD' : 'FR')
-  const baseNumber = category?.bibStartNumber ?? 1001
+function assignBibAndTicketNumbersForOrder(order: RegistrationOrder): ParticipantBio[] {
+  const usedBibsByCat: Record<RaceCategoryId, Set<string>> = {
+    funrun: new Set<string>(),
+    kiddash: new Set<string>(),
+  }
+  const highestByCat: Record<RaceCategoryId, number> = {
+    funrun: (categories.value.find((c) => c.id === 'funrun')?.bibStartNumber ?? 1001) - 1,
+    kiddash: (categories.value.find((c) => c.id === 'kiddash')?.bibStartNumber ?? 2001) - 1,
+  }
 
-  let highestUsed = baseNumber - 1
   for (const existing of orders.value) {
-    if (existing.categoryId !== order.categoryId) continue
     for (const p of existing.participants) {
       if (!p.assignedBibNumber) continue
+      const pCat = p.categoryId ?? existing.categoryId
+      usedBibsByCat[pCat].add(p.assignedBibNumber)
       const parts = p.assignedBibNumber.split('-')
       const numPart = Number(parts[1])
-      if (!Number.isNaN(numPart) && numPart > highestUsed) {
-        highestUsed = numPart
+      if (!Number.isNaN(numPart) && numPart > highestByCat[pCat]) {
+        highestByCat[pCat] = numPart
       }
     }
   }
 
-  return order.participants.map((p) => {
-    if (p.assignedBibNumber) return p
-    highestUsed += 1
+  const orderDigits = order.orderId.replace(/\D/g, '').slice(-6) || '202701'
+
+  return order.participants.map((p, idx) => {
+    const pCat = p.categoryId ?? order.categoryId
+    const catConfig = categories.value.find((c) => c.id === pCat)
+    const prefix = catConfig?.bibPrefix ?? (pCat === 'kiddash' ? 'KD' : 'FR')
+
+    let bib = p.assignedBibNumber ?? ''
+    if (!bib) {
+      do {
+        highestByCat[pCat] += 1
+        bib = `${prefix}-${highestByCat[pCat]}`
+      } while (usedBibsByCat[pCat].has(bib))
+      usedBibsByCat[pCat].add(bib)
+    }
+
+    const seq = String(idx + 1).padStart(2, '0')
+    const ticketNumber = p.ticketNumber ?? `ETK-${orderDigits}-${seq}`
+    const qrPayload =
+      p.ticketQrPayload ??
+      `JTOWN2027|BOOK:${order.bookingCode}|ETK:${ticketNumber}|BIB:${bib}|NAME:${p.bibName}`
+
     return {
       ...p,
-      assignedBibNumber: `${prefix}-${highestUsed}`,
+      categoryId: pCat,
+      assignedBibNumber: bib,
+      ticketNumber,
+      ticketQrPayload: qrPayload,
     }
   })
 }
 
+function buildImmediateETicketRecord(order: RegistrationOrder): ETicketRecord {
+  const primaryRecipient = sanitizeEmail(order.buyer.email)
+  const ccSet = new Set<string>()
+  for (const p of order.participants) {
+    const pMail = sanitizeEmail(p.email)
+    if (isValidEmail(pMail) && pMail !== primaryRecipient) {
+      ccSet.add(pMail)
+    }
+  }
+  const ccEmails = Array.from(ccSet)
+  const subject = `[E-Ticket Resmi] ${DEFAULT_EVENT_INFO.brandName} — Kode Booking ${order.bookingCode} (${order.participants.length} Tiket)`
+  const emailHtml = buildETicketEmailHtml(order)
+  const isBrowserRuntime = typeof window !== 'undefined'
+  const sentAt = new Date().toISOString()
+
+  return {
+    bookingCode: order.bookingCode,
+    status: isBrowserRuntime || emailConfig.value.mode === 'production' ? 'SENDING' : 'SENT',
+    recipientEmail: primaryRecipient,
+    ccEmails,
+    subject,
+    messageId: `ETK-MAIL-${order.bookingCode}-${secureRandomToken(4)}`,
+    sentAt: isBrowserRuntime || emailConfig.value.mode === 'production' ? undefined : sentAt,
+    attempts: 1,
+    deliveryMode: isBrowserRuntime ? 'smtp_relay' : 'sandbox_outbox',
+    lastNote: isBrowserRuntime
+      ? `Sedang mengirim E-Ticket ke ${primaryRecipient}...`
+      : `E-Ticket resmi (${order.participants.length} tiket) otomatis terkirim ke ${primaryRecipient}${ccEmails.length > 0 ? ` (+${ccEmails.length} email peserta)` : ''}.`,
+    emailHtml,
+  }
+}
+
+function summarizeCategoryCounts(counts: Record<RaceCategoryId, number>): string {
+  const parts: string[] = []
+  if (counts.funrun > 0) {
+    parts.push(counts.funrun === 1 ? 'Fun Run (Dewasa)' : `${counts.funrun}x Fun Run (Dewasa)`)
+  }
+  if (counts.kiddash > 0) {
+    parts.push(
+      counts.kiddash === 1 ? 'Kids Dash (Anak-anak)' : `${counts.kiddash}x Kids Dash (Anak-anak)`,
+    )
+  }
+  return parts.join(' + ') || 'Fun Run (Dewasa)'
+}
+
 /**
- * Creates a new order and Bank Mandiri SNAP BI payment session with 3 layers of Anti Double-Payment protection:
- * 1. Synchronous in-flight mutex + cooldown lock (`inFlightIdempotencyKeys` & `isPaymentLocked`)
- * 2. Idempotency key match (returns existing order instead of creating a second charge)
- * 3. Active unexpired PENDING order match for the same buyer fingerprint
+ * Creates a multi-ticket / multi-passenger booking (up to 10 tickets with distinct names & categories)
+ * for 1 Buyer/Booker, protected against double-clicks, idempotency replays, and quota overbooking.
  */
 async function createOrderAndPayment(params: {
   categoryId: RaceCategoryId
+  buyer?: BuyerContact
   participants: ParticipantBio[]
   waiverAccepted: boolean
   channel: BankChannel
@@ -450,15 +779,45 @@ async function createOrderAndPayment(params: {
     throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
   }
 
-  if (params.participants.length < 1 || params.participants.length > 5) {
-    throw new Error('Jumlah peserta per transaksi harus antara 1 hingga 5 orang.')
+  if (params.participants.length < 1 || params.participants.length > MAX_TICKETS_PER_ORDER) {
+    throw new Error(
+      `Jumlah tiket per pemesanan harus antara 1 hingga ${MAX_TICKETS_PER_ORDER} peserta.`,
+    )
   }
 
-  // Layer 1: Synchronous mutex / double-click guard
-  if (isPaymentLocked.value || inFlightIdempotencyKeys.has(params.idempotencyKey)) {
+  const nowEpoch = Date.now()
+  sweepExpiredPendingOrders(nowEpoch)
+
+  const activeResolution = pricingState.value
+  const lockedTier = activeResolution.activeTier
+
+  const rawLead = params.participants[0]
+  const resolvedBuyer: BuyerContact = {
+    fullName: sanitizeText(params.buyer?.fullName ?? rawLead?.fullName ?? '', 80),
+    email: sanitizeEmail(params.buyer?.email ?? rawLead?.email ?? ''),
+    phone: sanitizePhoneDigits(params.buyer?.phone ?? rawLead?.phone ?? ''),
+  }
+
+  const sanitizedParticipants = params.participants.map((p) =>
+    sanitizeParticipantBio(p, params.categoryId, resolvedBuyer, lockedTier),
+  )
+
+  const requestedByCat: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
+  for (const p of sanitizedParticipants) {
+    requestedByCat[p.categoryId ?? params.categoryId] += 1
+  }
+
+  const breakdownKey = `FR:${requestedByCat.funrun}|KD:${requestedByCat.kiddash}`
+  const fingerprint = buildBuyerFingerprint(resolvedBuyer, breakdownKey)
+
+  // Layer 1: Per-key & per-buyer in-flight double-click guard
+  if (
+    inFlightIdempotencyKeys.has(params.idempotencyKey) ||
+    inFlightFingerprints.has(fingerprint)
+  ) {
     recordGuardEvent(
       'IN_FLIGHT_CLICK',
-      'Klik ganda terdeteksi saat transaksi sedang diproses. Permintaan kedua diblokir.',
+      'Klik ganda terdeteksi saat pemesanan peserta yang sama sedang diproses. Permintaan kedua diblokir.',
       undefined,
       params.idempotencyKey,
     )
@@ -471,7 +830,9 @@ async function createOrderAndPayment(params: {
           'Permintaan pembayaran sedang diproses. Tombol dikunci untuk mencegah pemotongan saldo ganda.',
       }
     }
-    throw new Error('Transaksi sedang diproses, mohon tunggu sebentar agar tidak terjadi double bayar.')
+    throw new Error(
+      'Pemesanan Anda sedang diproses, mohon tunggu sebentar agar tidak terjadi pembayaran ganda.',
+    )
   }
 
   // Layer 2: Idempotency key check against existing orders
@@ -489,17 +850,12 @@ async function createOrderAndPayment(params: {
       blockedDuplicate: true,
       guardMessage:
         byIdemp.payment.status === 'PAID'
-          ? `Order ${byIdemp.orderId} sudah LUNAS. Sistem memblokir pembayaran ulang agar saldo tidak terpotong dua kali.`
+          ? `Order ${byIdemp.orderId} sudah LUNAS dan E-Ticket telah dikirim ke ${byIdemp.buyer.email}.`
           : `Tagihan aktif ${byIdemp.orderId} sudah tersedia. Menampilkan transaksi yang sama tanpa membuat tagihan baru.`,
     }
   }
 
-  const sanitizedParticipants = params.participants.map(sanitizeParticipantBio)
-  const lead = sanitizedParticipants[0]
-
   // Layer 3: Active unexpired PENDING duplicate check by buyer fingerprint
-  const fingerprint = buildBuyerFingerprint(lead, params.categoryId, sanitizedParticipants.length)
-  const nowEpoch = Date.now()
   const activePending = orders.value.find((o) => {
     if (o.buyerFingerprint !== fingerprint) return false
     if (o.payment.status !== 'PENDING') return false
@@ -509,7 +865,7 @@ async function createOrderAndPayment(params: {
   if (activePending) {
     recordGuardEvent(
       'ACTIVE_PENDING_ORDER',
-      `Peserta dengan kontak sama masih memiliki tagihan PENDING aktif (${activePending.orderId}). Tagihan baru diblokir.`,
+      `Pemesan dengan kontak sama masih memiliki tagihan PENDING aktif (${activePending.orderId}). Tagihan baru diblokir.`,
       activePending.orderId,
       params.idempotencyKey,
     )
@@ -521,25 +877,50 @@ async function createOrderAndPayment(params: {
     }
   }
 
-  const category = categories.value.find((c) => c.id === params.categoryId)
-  if (!category) {
-    throw new Error('Kategori tiket tidak ditemukan.')
+  // Layer 4: Atomic Quota & Pending Reservation Guard per category
+  for (const catId of ['funrun', 'kiddash'] as const) {
+    const needed = requestedByCat[catId]
+    if (needed <= 0) continue
+    const cat = categories.value.find((c) => c.id === catId)
+    if (!cat) {
+      throw new Error('Kategori tiket tidak ditemukan.')
+    }
+    const availableSeats = getAvailableQuota(catId, nowEpoch)
+    if (needed > availableSeats) {
+      recordGuardEvent(
+        'QUOTA_RESERVATION_GUARD',
+        `Permintaan ${needed} tiket ${cat.name} ditolak karena sisa slot tersedia tinggal ${availableSeats}.`,
+        undefined,
+        params.idempotencyKey,
+      )
+      throw new Error(
+        availableSeats <= 0
+          ? `Mohon maaf, kuota kategori ${cat.name} sudah penuh (termasuk tagihan aktif peserta lain).`
+          : `Sisa kuota tersedia untuk ${cat.name} tinggal ${availableSeats} tiket.`,
+      )
+    }
   }
 
-  if (category.registeredCount + sanitizedParticipants.length > category.quota) {
-    throw new Error(`Kuota kategori ${category.name} tidak mencukupi.`)
-  }
-
+  // Synchronously lock buyer + idempotency key + per-category seat reservations BEFORE any `await`
   inFlightIdempotencyKeys.add(params.idempotencyKey)
-  isPaymentLocked.value = true
+  inFlightFingerprints.add(fingerprint)
+  inFlightReservedSeats.funrun += requestedByCat.funrun
+  inFlightReservedSeats.kiddash += requestedByCat.kiddash
+  isPaymentLocked.value = inFlightIdempotencyKeys.size > 0
+
+  const orderId = allocateUniqueOrderId()
+  const bookingCode = allocateUniqueBookingCode()
 
   try {
-    const activeResolution = pricingState.value
-    const lockedTier = activeResolution.activeTier
-    const unitPrice = getCategoryPrice(lockedTier, params.categoryId)
     const quantity = sanitizedParticipants.length
-    const subtotal = unitPrice * quantity
-    const orderId = generateOrderId()
+    const subtotal = sanitizedParticipants.reduce(
+      (sum, p) => sum + (p.unitPrice ?? getCategoryPrice(lockedTier, p.categoryId ?? params.categoryId)),
+      0,
+    )
+    const primaryCatId: RaceCategoryId =
+      requestedByCat.funrun >= requestedByCat.kiddash ? 'funrun' : 'kiddash'
+    const categorySummary = summarizeCategoryCounts(requestedByCat)
+    const unitPriceRepresentative = Math.round(subtotal / quantity)
 
     const paymentSession = await createPaymentSession(
       {
@@ -547,10 +928,10 @@ async function createOrderAndPayment(params: {
         idempotencyKey: params.idempotencyKey,
         amount: subtotal,
         channel: params.channel,
-        customerName: lead?.fullName || 'Peserta Fun Run',
-        customerEmail: lead?.email || 'info@jtown.id',
-        customerPhone: lead?.phone || '081200000000',
-        description: `Pendaftaran ${category.name} (${quantity} tiket) — ${lockedTier.name}`,
+        customerName: resolvedBuyer.fullName || 'Pemesan Tiket',
+        customerEmail: resolvedBuyer.email || 'info@jtown.id',
+        customerPhone: resolvedBuyer.phone || '081200000000',
+        description: `Booking ${bookingCode} — ${categorySummary} (${lockedTier.name})`,
         cardLast4: params.cardLast4,
       },
       pgConfig.value,
@@ -558,15 +939,17 @@ async function createOrderAndPayment(params: {
 
     const newOrder: RegistrationOrder = {
       orderId,
+      bookingCode,
       idempotencyKey: params.idempotencyKey,
       buyerFingerprint: fingerprint,
+      buyer: resolvedBuyer,
       createdAt: new Date().toISOString(),
       pricingTimestampUsed: new Date(effectiveNowMs.value).toISOString(),
-      categoryId: category.id,
-      categoryName: category.name,
+      categoryId: primaryCatId,
+      categoryName: categorySummary,
       tierId: lockedTier.id,
       tierName: lockedTier.name,
-      unitPrice,
+      unitPrice: unitPriceRepresentative,
       quantity,
       subtotal,
       adminFee: paymentSession.adminFee,
@@ -584,30 +967,52 @@ async function createOrderAndPayment(params: {
       blockedDuplicate: false,
     }
   } finally {
+    inFlightReservedSeats.funrun = Math.max(0, inFlightReservedSeats.funrun - requestedByCat.funrun)
+    inFlightReservedSeats.kiddash = Math.max(
+      0,
+      inFlightReservedSeats.kiddash - requestedByCat.kiddash,
+    )
     inFlightIdempotencyKeys.delete(params.idempotencyKey)
-    window.setTimeout(() => {
-      isPaymentLocked.value = false
-    }, 1500)
+    inFlightFingerprints.delete(fingerprint)
+    isPaymentLocked.value = inFlightIdempotencyKeys.size > 0
   }
 }
 
 /**
- * Processes Bank Mandiri SNAP BI webhook status transitions with strict one-time settlement protection.
+ * Processes Bank Mandiri SNAP BI webhook / settlement transitions:
+ * - Issues unique BIB numbers & individual E-Ticket numbers per participant
+ * - Automatically generates & dispatches the official E-Ticket email to `order.buyer.email`
  */
 function handlePaymentWebhook(
   orderId: string,
   nextStatus: PaymentStatus,
   note?: string,
+  options?: { paidAmount?: number },
 ): { order: RegistrationOrder | null; blocked: boolean; message?: string } {
   const idx = orders.value.findIndex((o) => o.orderId === orderId)
-  if (idx === -1) return { order: null, blocked: false }
+  if (idx === -1) return { order: null, blocked: false, message: 'Order ID tidak ditemukan.' }
 
   const existing = orders.value[idx]
   if (!existing) return { order: null, blocked: false }
 
   if (existing.payment.status === 'PAID') {
-    const msg = `Transaksi ${orderId} sudah berstatus LUNAS. Pembayaran ulang diblokir agar saldo tidak terpotong berkali-kali.`
+    if (nextStatus === 'PAID') {
+      const msg = `Transaksi ${orderId} sudah berstatus LUNAS. Webhook/settlement duplikat diabaikan agar kuota, BIB & E-Ticket tidak terbit ganda.`
+      recordGuardEvent('ALREADY_PAID_LOCK', msg, orderId, existing.idempotencyKey)
+      return { order: existing, blocked: true, message: msg }
+    }
+    const msg = `Transaksi ${orderId} sudah LUNAS dan tidak dapat diubah kembali menjadi ${nextStatus}.`
     recordGuardEvent('ALREADY_PAID_LOCK', msg, orderId, existing.idempotencyKey)
+    return { order: existing, blocked: true, message: msg }
+  }
+
+  if (
+    nextStatus === 'PAID' &&
+    options?.paidAmount !== undefined &&
+    Math.round(options.paidAmount) !== Math.round(existing.totalAmount)
+  ) {
+    const msg = `Nominal webhook (${options.paidAmount}) tidak sesuai dengan tagihan ${orderId} (${existing.totalAmount}). Settlement ditolak.`
+    recordGuardEvent('WEBHOOK_SECURITY_REJECT', msg, orderId, existing.idempotencyKey)
     return { order: existing, blocked: true, message: msg }
   }
 
@@ -619,14 +1024,60 @@ function handlePaymentWebhook(
 
   settlingOrderIds.add(orderId)
   try {
+    const wasExpiredOrFailed =
+      existing.payment.status === 'EXPIRED' || existing.payment.status === 'FAILED'
+
     const updatedPayment = applyGatewayWebhook(existing.payment, nextStatus, note)
 
     let updatedParticipants = existing.participants
+    let eticketRecord = existing.eticket
+
     if (nextStatus === 'PAID') {
-      updatedParticipants = assignBibNumbersForOrder(existing)
-      const cat = categories.value.find((c) => c.id === existing.categoryId)
-      if (cat) {
-        cat.registeredCount += existing.participants.length
+      const alreadyHadBibs = existing.participants.every((p) => Boolean(p.assignedBibNumber))
+      const draftOrder: RegistrationOrder = {
+        ...existing,
+        payment: updatedPayment,
+      }
+      updatedParticipants = assignBibAndTicketNumbersForOrder(draftOrder)
+
+      if (!alreadyHadBibs) {
+        for (const p of updatedParticipants) {
+          const pCatId = p.categoryId ?? existing.categoryId
+          const cat = categories.value.find((c) => c.id === pCatId)
+          if (cat) {
+            cat.registeredCount += 1
+          }
+        }
+      }
+
+      const settledOrderDraft: RegistrationOrder = {
+        ...draftOrder,
+        participants: updatedParticipants,
+      }
+      eticketRecord = buildImmediateETicketRecord(settledOrderDraft)
+
+      // In browser or production mode, always dispatch real email via /api/send-eticket SMTP/Resend relay!
+      if (typeof window !== 'undefined' || emailConfig.value.mode === 'production') {
+        void dispatchETicketEmail(settledOrderDraft, emailConfig.value).then((delivered) => {
+          const targetIdx = orders.value.findIndex((o) => o.orderId === orderId)
+          const currentOrd = targetIdx !== -1 ? orders.value[targetIdx] : undefined
+          if (currentOrd && targetIdx !== -1) {
+            orders.value[targetIdx] = {
+              ...currentOrd,
+              eticket: delivered,
+            }
+            persistAll()
+          }
+        })
+      }
+
+      if (wasExpiredOrFailed) {
+        recordGuardEvent(
+          'LATE_PAID_RECONCILED',
+          `Pembayaran ${orderId} masuk setelah status ${existing.payment.status}. Dana terverifikasi — E-Ticket & BIB tetap diterbitkan otomatis ke ${existing.buyer.email}.`,
+          orderId,
+          existing.idempotencyKey,
+        )
       }
     }
 
@@ -634,6 +1085,7 @@ function handlePaymentWebhook(
       ...existing,
       participants: updatedParticipants,
       payment: updatedPayment,
+      eticket: eticketRecord,
     }
 
     orders.value[idx] = updatedOrder
@@ -644,20 +1096,119 @@ function handlePaymentWebhook(
   }
 }
 
+/**
+ * Resends (or forwards) the official E-Ticket email for a `PAID` order.
+ */
+async function resendOrderETicketEmail(
+  orderId: string,
+  overrideRecipientEmail?: string,
+): Promise<{ ok: boolean; message: string; eticket?: ETicketRecord }> {
+  const idx = orders.value.findIndex((o) => o.orderId === orderId)
+  const existing = idx !== -1 ? orders.value[idx] : undefined
+  if (!existing || idx === -1) {
+    return { ok: false, message: 'Pesanan tidak ditemukan.' }
+  }
+  if (existing.payment.status !== 'PAID') {
+    return { ok: false, message: 'E-Ticket hanya diterbitkan setelah pembayaran berstatus LUNAS.' }
+  }
+
+  const delivered = await dispatchETicketEmail(existing, emailConfig.value, {
+    overrideRecipientEmail,
+    forceResend: true,
+  })
+  orders.value[idx] = {
+    ...existing,
+    eticket: delivered,
+  }
+  persistAll()
+  return {
+    ok: delivered.status === 'SENT',
+    message: delivered.lastNote,
+    eticket: delivered,
+  }
+}
+
+async function syncOrderPaymentStatus(orderId: string): Promise<{
+  order: RegistrationOrder | null
+  changed: boolean
+  message: string
+}> {
+  const existing = getOrderById(orderId)
+  if (!existing) {
+    return {
+      order: null,
+      changed: false,
+      message: 'Nomor pesanan tidak ditemukan.',
+    }
+  }
+
+  if (existing.payment.status === 'PAID') {
+    return {
+      order: existing,
+      changed: false,
+      message: `Pesanan ${orderId} sudah LUNAS dan E-Ticket telah dikirim ke ${existing.buyer.email}.`,
+    }
+  }
+
+  const inquiry = await inquirePaymentSession(
+    orderId,
+    existing.payment,
+    pgConfig.value,
+    Date.now(),
+  )
+
+  if (inquiry.status !== existing.payment.status) {
+    const applied = handlePaymentWebhook(orderId, inquiry.status, inquiry.statusNote)
+    return {
+      order: applied.order,
+      changed: true,
+      message:
+        inquiry.status === 'PAID'
+          ? `Pembayaran ${orderId} terkonfirmasi LUNAS! E-Ticket resmi telah dikirim ke ${existing.buyer.email}.`
+          : inquiry.statusNote,
+    }
+  }
+
+  return {
+    order: existing,
+    changed: false,
+    message:
+      existing.payment.status === 'PENDING'
+        ? 'Tagihan masih menunggu pembayaran. Jika baru saja membayar, silakan cek kembali beberapa detik lagi.'
+        : inquiry.statusNote,
+  }
+}
+
 function findOrders(query: string): RegistrationOrder[] {
   const q = sanitizeText(query, 80).toLowerCase()
   if (!q) return orders.value
+  const qDigits = sanitizePhoneDigits(query)
+
   return orders.value.filter((o) => {
     if (o.orderId.toLowerCase().includes(q)) return true
+    if (o.bookingCode.toLowerCase().includes(q)) return true
+    if (o.buyer.email.toLowerCase().includes(q)) return true
+    if (o.buyer.fullName.toLowerCase().includes(q)) return true
+    if (qDigits.length >= 6 && o.buyer.phone.includes(qDigits)) return true
+    if (o.payment.vaNumber && o.payment.vaNumber.includes(q)) return true
     return o.participants.some(
       (p) =>
         p.email.toLowerCase().includes(q) ||
         p.fullName.toLowerCase().includes(q) ||
         p.bibName.toLowerCase().includes(q) ||
-        p.phone.toLowerCase().includes(q) ||
+        (p.ticketNumber?.toLowerCase().includes(q) ?? false) ||
+        (qDigits.length >= 6 && p.phone.includes(qDigits)) ||
         (p.assignedBibNumber?.toLowerCase().includes(q) ?? false),
     )
   })
+}
+
+function updateCategoryQuota(categoryId: RaceCategoryId, nextQuota: number): void {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  if (!cat) return
+  const minAllowed = Math.max(1, cat.registeredCount)
+  cat.quota = Math.max(minAllowed, Math.round(Number(nextQuota) || minAllowed))
+  persistAll()
 }
 
 function updateTier(updated: PricingTier): void {
@@ -739,6 +1290,18 @@ function updatePgConfig(next: PaymentGatewayConfig): void {
   persistAll()
 }
 
+function updateEmailConfig(next: EmailServiceConfig): void {
+  emailConfig.value = {
+    ...next,
+    apiEndpoint: isValidEndpointUrl(next.apiEndpoint)
+      ? next.apiEndpoint.trim()
+      : DEFAULT_EMAIL_CONFIG.apiEndpoint,
+    senderName: sanitizeText(next.senderName, 60) || DEFAULT_EMAIL_CONFIG.senderName,
+    senderEmail: sanitizeEmail(next.senderEmail) || DEFAULT_EMAIL_CONFIG.senderEmail,
+  }
+  persistAll()
+}
+
 function notifyWaitlistNow(): number {
   const pending = waitlist.value.filter((w) => !w.notifiedAt)
   if (pending.length === 0) return 0
@@ -778,7 +1341,6 @@ function addWaitlistEntry(entry: Omit<WaitlistEntry, 'id' | 'createdAt'>): Waitl
     throw new Error('Nomor WhatsApp tidak valid.')
   }
 
-  // Deduplicate existing entry with the same email or phone to prevent spam flooding
   const existingIdx = waitlist.value.findIndex(
     (w) => w.email === cleanEmail || w.phone === cleanPhone,
   )
@@ -822,6 +1384,16 @@ function formatWaNotificationLink(entry: WaitlistEntry): string {
 }
 
 function resetDemoData(): void {
+  clearGatewaySessionCache()
+  clearSentEmailCache()
+  inFlightIdempotencyKeys.clear()
+  inFlightFingerprints.clear()
+  settlingOrderIds.clear()
+  inFlightReservedSeats.funrun = 0
+  inFlightReservedSeats.kiddash = 0
+  isPaymentLocked.value = false
+  orderSequenceCounter = 1000
+
   categories.value = structuredClone(DEFAULT_CATEGORIES)
   tiers.value = createDefaultTiers()
   salesMode.value = 'coming_soon'
@@ -829,6 +1401,7 @@ function resetDemoData(): void {
   lastBroadcast.value = null
   myWaitlistId.value = null
   pgConfig.value = structuredClone(DEFAULT_PG_CONFIG)
+  emailConfig.value = structuredClone(DEFAULT_EMAIL_CONFIG)
   orders.value = createSeedOrders()
   guardLogs.value = []
   simulatedNowMs.value = null
@@ -838,17 +1411,20 @@ function resetDemoData(): void {
 
 function exportParticipantsCsv(): string {
   const headers = [
+    'Kode Booking',
     'Order ID',
-    'Idempotency Key',
+    'No. E-Ticket',
     'Status Pembayaran',
+    'Email E-Ticket Terkirim',
     'BIB Number',
-    'Kategori',
+    'Kategori Tiket',
     'Tier Harga',
     'Harga Tiket',
-    'Nama Lengkap',
-    'Nama Hero di BIB',
-    'Email',
-    'WhatsApp',
+    'Nama Pemesan',
+    'Email Pemesan',
+    'WA Pemesan',
+    'Nama Peserta (Pemegang Tiket)',
+    'Nama di BIB',
     'Gender',
     'Tanggal Lahir',
     'Golongan Darah',
@@ -865,17 +1441,20 @@ function exportParticipantsCsv(): string {
     for (const p of order.participants) {
       rows.push(
         [
+          order.bookingCode,
           order.orderId,
-          order.idempotencyKey,
+          p.ticketNumber ?? 'BELUM TERBIT',
           order.payment.status,
+          order.eticket?.status === 'SENT' ? `TERKIRIM (${order.eticket.recipientEmail})` : 'BELUM',
           p.assignedBibNumber ?? 'BELUM TERBIT',
-          order.categoryName,
+          p.categoryName ?? order.categoryName,
           order.tierName,
-          order.unitPrice,
+          p.unitPrice ?? order.unitPrice,
+          order.buyer.fullName,
+          order.buyer.email,
+          order.buyer.phone,
           p.fullName,
           p.bibName,
-          p.email,
-          p.phone,
           p.gender,
           p.birthDate,
           p.bloodType,
@@ -901,12 +1480,14 @@ export function useFunrunStore() {
     portalMode,
     buyerView,
     isAdminAuthenticated,
+    isCheckingAdminSession,
     adminLockoutRemainingSec,
     preselectedCategoryId,
     lastCheckedQuery,
     categories,
     tiers,
     pgConfig,
+    emailConfig,
     enabledChannels,
     orders,
     guardLogs,
@@ -921,9 +1502,13 @@ export function useFunrunStore() {
     simulatedNowMs,
     effectiveNowMs,
     pricingState,
+    getReservedPendingCount,
+    getAvailableQuota,
+    sweepExpiredPendingOrders,
     switchPortal,
     setBuyerView,
     startRegistration,
+    checkAdminSession,
     loginAdmin,
     logoutAdmin,
     setSalesMode,
@@ -933,10 +1518,14 @@ export function useFunrunStore() {
     getOrCreateCheckoutIdempotencyKey,
     rotateCheckoutIdempotencyKey,
     saveActiveOrderId,
+    getOrderById,
     getActiveSessionOrder,
     createOrderAndPayment,
     handlePaymentWebhook,
+    resendOrderETicketEmail,
+    syncOrderPaymentStatus,
     findOrders,
+    updateCategoryQuota,
     updateTier,
     addTier,
     deleteTier,
@@ -944,6 +1533,7 @@ export function useFunrunStore() {
     setSimulatedTime,
     jumpToTier,
     updatePgConfig,
+    updateEmailConfig,
     resetDemoData,
     exportParticipantsCsv,
   }

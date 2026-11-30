@@ -9,19 +9,31 @@ import {
   Clock,
   Copy,
   CreditCard,
+  Download,
+  Eye,
+  Mail,
   Minus,
   Plus,
+  Printer,
   QrCode,
+  RefreshCw,
+  Search,
+  Send,
   ShieldCheck,
+  Ticket,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-vue-next'
 import QrisCode from '@/components/QrisCode.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
 import { ADULT_JERSEY_CHART, DEFAULT_EVENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'
-import { useFunrunStore } from '@/stores/funrunStore'
+import { buildETicketEmailHtml } from '@/services/emailTicketService'
+import { MAX_TICKETS_PER_ORDER, useFunrunStore } from '@/stores/funrunStore'
 import type {
   BankChannelId,
   BloodType,
+  BuyerContact,
   Gender,
   JerseySize,
   ParticipantBio,
@@ -36,6 +48,10 @@ import {
   getNormalPrice,
 } from '@/utils/pricing'
 import {
+  downloadAllETicketsPng,
+  downloadIndividualETicketPng,
+} from '@/utils/eticketDownload'
+import {
   isValidEmail,
   isValidIndonesianPhone,
   sanitizeBibName,
@@ -45,19 +61,33 @@ import {
 const store = useFunrunStore()
 
 const step = ref<1 | 2 | 3>(1)
-const selectedCategoryId = ref<RaceCategoryId>(store.preselectedCategoryId.value)
-const quantity = ref<number>(1)
-const activeParticipantIdx = ref<number>(0)
 const showSizeChart = ref(false)
 const waiverAccepted = ref(false)
+
+// Airline-style multi-category ticket counters in 1 booking
+const ticketCounts = reactive<Record<RaceCategoryId, number>>({
+  funrun: store.preselectedCategoryId.value === 'funrun' ? 1 : 0,
+  kiddash: store.preselectedCategoryId.value === 'kiddash' ? 1 : 0,
+})
+
+// Primary Booker / Buyer Contact (receives invoice & all E-Tickets via email)
+const buyerContact = reactive<BuyerContact>({
+  fullName: '',
+  email: '',
+  phone: '',
+})
+const firstTicketSameAsBuyer = ref(true)
 
 function defaultJerseyFor(catId: RaceCategoryId): JerseySize {
   return catId === 'kiddash' ? 'Kids M' : 'M'
 }
 
 function createBlankParticipant(idx: number, catId: RaceCategoryId): ParticipantBio {
+  const catObj = store.categories.value.find((c) => c.id === catId)
   return {
     id: `p-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 6)}`,
+    categoryId: catId,
+    categoryName: catObj?.name ?? (catId === 'kiddash' ? 'Kids Dash (Anak-anak)' : 'Fun Run (Dewasa)'),
     fullName: '',
     bibName: '',
     email: '',
@@ -71,9 +101,80 @@ function createBlankParticipant(idx: number, catId: RaceCategoryId): Participant
   }
 }
 
-const participants = ref<ParticipantBio[]>([
-  createBlankParticipant(0, selectedCategoryId.value),
-])
+const participants = ref<ParticipantBio[]>([])
+
+function syncParticipantsWithCounts(): void {
+  const existingByCat: Record<RaceCategoryId, ParticipantBio[]> = {
+    funrun: participants.value.filter((p) => (p.categoryId ?? 'funrun') === 'funrun'),
+    kiddash: participants.value.filter((p) => p.categoryId === 'kiddash'),
+  }
+
+  const nextList: ParticipantBio[] = []
+  for (const catId of ['funrun', 'kiddash'] as const) {
+    const desired = ticketCounts[catId]
+    const pool = existingByCat[catId]
+    for (let i = 0; i < desired; i++) {
+      const existing = pool[i]
+      if (existing) {
+        nextList.push(existing)
+      } else {
+        nextList.push(createBlankParticipant(nextList.length, catId))
+      }
+    }
+  }
+  participants.value = nextList
+
+  if (firstTicketSameAsBuyer.value && participants.value[0]) {
+    applyBuyerToFirstParticipant()
+  }
+}
+
+syncParticipantsWithCounts()
+
+watch(
+  () => [ticketCounts.funrun, ticketCounts.kiddash],
+  () => {
+    syncParticipantsWithCounts()
+  },
+)
+
+watch(
+  () => store.preselectedCategoryId.value,
+  (val) => {
+    if (step.value === 1 && totalTickets.value <= 1) {
+      ticketCounts.funrun = val === 'funrun' ? 1 : 0
+      ticketCounts.kiddash = val === 'kiddash' ? 1 : 0
+    }
+  },
+)
+
+function applyBuyerToFirstParticipant(): void {
+  const first = participants.value[0]
+  if (!first || !firstTicketSameAsBuyer.value) return
+  if (buyerContact.fullName.trim()) {
+    first.fullName = buyerContact.fullName
+    if (!first.bibName.trim()) {
+      first.bibName = sanitizeBibName(buyerContact.fullName)
+    }
+  }
+  first.email = buyerContact.email
+  first.phone = buyerContact.phone
+}
+
+watch(
+  () => [buyerContact.fullName, buyerContact.email, buyerContact.phone, firstTicketSameAsBuyer.value],
+  () => {
+    if (firstTicketSameAsBuyer.value) {
+      applyBuyerToFirstParticipant()
+    }
+  },
+)
+
+function copyBuyerAsEmergency(p: ParticipantBio): void {
+  p.emergencyName = buyerContact.fullName
+  p.emergencyPhone = buyerContact.phone
+}
+
 const fieldErrors = reactive<Record<string, string>>({})
 const selectedChannelId = ref<BankChannelId>(
   store.enabledChannels.value[0]?.id ?? 'mandiri_va',
@@ -82,11 +183,26 @@ const cardLast4 = ref('4242')
 
 const checkoutIdempotencyKey = ref(store.getOrCreateCheckoutIdempotencyKey())
 const isSubmittingOrder = ref(false)
+const isCheckingStatus = ref(false)
 const cooldownSeconds = ref(0)
 const submitError = ref('')
 const guardAlert = ref('')
-const createdOrder = ref<RegistrationOrder | null>(null)
+const syncFeedback = ref('')
+const activeOrderId = ref<string | null>(null)
+const createdOrder = computed<RegistrationOrder | null>(() =>
+  activeOrderId.value ? store.getOrderById(activeOrderId.value) : null,
+)
 const copiedVa = ref(false)
+
+// E-Ticket Email Preview & Resend Controls
+const showEmailPreview = ref(false)
+const showResendBox = ref(false)
+const resendEmailInput = ref('')
+const resendNotice = ref('')
+const isResendingEmail = ref(false)
+
+const orderLookupQuery = ref('')
+const orderLookupError = ref('')
 
 let cooldownTimer: number | null = null
 
@@ -109,73 +225,43 @@ function startCooldown(sec: number): void {
 }
 
 onMounted(() => {
+  store.sweepExpiredPendingOrders()
   const existingSessionOrder = store.getActiveSessionOrder()
-  if (existingSessionOrder && existingSessionOrder.payment.status === 'PENDING') {
+  if (!existingSessionOrder) return
+
+  if (existingSessionOrder.payment.status === 'PAID') {
+    activeOrderId.value = existingSessionOrder.orderId
+    resendEmailInput.value = existingSessionOrder.buyer.email
+    step.value = 3
+    return
+  }
+
+  if (existingSessionOrder.payment.status === 'PENDING') {
     const notExpired =
       new Date(existingSessionOrder.payment.expiresAt).getTime() > Date.now()
     if (notExpired) {
-      createdOrder.value = existingSessionOrder
-      selectedCategoryId.value = existingSessionOrder.categoryId
+      activeOrderId.value = existingSessionOrder.orderId
       step.value = 3
-      guardAlert.value = `Transaksi aktif (${existingSessionOrder.orderId}) dipulihkan otomatis agar tidak terjadi pembayaran ganda.`
+      guardAlert.value = `Pemesanan aktif (${existingSessionOrder.bookingCode}) dipulihkan otomatis agar tidak terjadi pembayaran ganda.`
     }
   }
 })
-
-watch(
-  () => store.preselectedCategoryId.value,
-  (val) => {
-    if (step.value === 1) {
-      selectedCategoryId.value = val
-    }
-  },
-)
-
-watch(selectedCategoryId, (newCat) => {
-  const validSizes =
-    newCat === 'kiddash'
-      ? KIDS_JERSEY_CHART.map((j) => j.size as JerseySize)
-      : ADULT_JERSEY_CHART.map((j) => j.size as JerseySize)
-
-  for (const p of participants.value) {
-    if (!validSizes.includes(p.jerseySize)) {
-      p.jerseySize = defaultJerseyFor(newCat)
-    }
-    if (newCat === 'kiddash' && p.birthDate.startsWith('199')) {
-      p.birthDate = '2018-06-15'
-    } else if (newCat === 'funrun' && p.birthDate.startsWith('201')) {
-      p.birthDate = '1996-01-15'
-    }
-  }
-})
-
-watch(quantity, (newQty) => {
-  const safeQty = Math.min(5, Math.max(1, newQty))
-  while (participants.value.length < safeQty) {
-    participants.value.push(
-      createBlankParticipant(participants.value.length, selectedCategoryId.value),
-    )
-  }
-  if (participants.value.length > safeQty) {
-    participants.value.splice(safeQty)
-  }
-  if (activeParticipantIdx.value >= participants.value.length) {
-    activeParticipantIdx.value = Math.max(0, participants.value.length - 1)
-  }
-})
-
-const selectedCategory = computed(
-  () =>
-    store.categories.value.find((c) => c.id === selectedCategoryId.value) ??
-    store.categories.value[0]!,
-)
 
 const activeTier = computed(() => store.pricingState.value.activeTier)
-const unitPrice = computed(() => getCategoryPrice(activeTier.value, selectedCategoryId.value))
-const normalUnitPrice = computed(() =>
-  getNormalPrice(store.tiers.value, selectedCategoryId.value),
-)
-const subtotal = computed(() => unitPrice.value * participants.value.length)
+const totalTickets = computed(() => ticketCounts.funrun + ticketCounts.kiddash)
+
+const subtotal = computed(() => {
+  const frPrice = getCategoryPrice(activeTier.value, 'funrun') * ticketCounts.funrun
+  const kdPrice = getCategoryPrice(activeTier.value, 'kiddash') * ticketCounts.kiddash
+  return frPrice + kdPrice
+})
+
+const bookingCategorySummary = computed(() => {
+  const parts: string[] = []
+  if (ticketCounts.funrun > 0) parts.push(`${ticketCounts.funrun}x Fun Run 5K`)
+  if (ticketCounts.kiddash > 0) parts.push(`${ticketCounts.kiddash}x Kids Dash 1K`)
+  return parts.join(' + ') || 'Belum ada tiket dipilih'
+})
 
 const selectedChannel = computed(
   () =>
@@ -184,20 +270,6 @@ const selectedChannel = computed(
 )
 const adminFee = computed(() => selectedChannel.value?.adminFee ?? 0)
 const grandTotal = computed(() => subtotal.value + adminFee.value)
-
-const currentParticipant = computed<ParticipantBio | undefined>(
-  () => participants.value[activeParticipantIdx.value],
-)
-
-const availableJerseySizes = computed<JerseySize[]>(() =>
-  selectedCategoryId.value === 'kiddash'
-    ? KIDS_JERSEY_CHART.map((j) => j.size)
-    : ADULT_JERSEY_CHART.map((j) => j.size),
-)
-
-const activeSizeChart = computed(() =>
-  selectedCategoryId.value === 'kiddash' ? KIDS_JERSEY_CHART : ADULT_JERSEY_CHART,
-)
 
 const paymentRemainingMs = computed(() => {
   if (!createdOrder.value) return 0
@@ -213,8 +285,26 @@ const isPayButtonDisabled = computed(
     createdOrder.value !== null,
 )
 
-function changeQuantity(delta: number): void {
-  quantity.value = Math.min(5, Math.max(1, quantity.value + delta))
+function jerseySizesFor(catId: RaceCategoryId | undefined): JerseySize[] {
+  return catId === 'kiddash'
+    ? KIDS_JERSEY_CHART.map((j) => j.size)
+    : ADULT_JERSEY_CHART.map((j) => j.size)
+}
+
+function adjustCategoryCount(catId: RaceCategoryId, delta: number): void {
+  const nextVal = Math.max(0, ticketCounts[catId] + delta)
+  const otherCat: RaceCategoryId = catId === 'funrun' ? 'kiddash' : 'funrun'
+  if (nextVal + ticketCounts[otherCat] > MAX_TICKETS_PER_ORDER) return
+  const maxAvail = store.getAvailableQuota(catId)
+  if (delta > 0 && nextVal > maxAvail) return
+  ticketCounts[catId] = nextVal
+}
+
+function goToStep2(): void {
+  if (totalTickets.value < 1) return
+  syncParticipantsWithCounts()
+  step.value = 2
+  window.scrollTo({ top: 0, behavior: 'smooth' })
 }
 
 function syncBibNameSuggestion(p: ParticipantBio): void {
@@ -229,62 +319,62 @@ function clearErrors(): void {
   }
 }
 
-function validateParticipants(): boolean {
+function validateBookingAndParticipants(): boolean {
   clearErrors()
-  let firstInvalidIdx = -1
+
+  buyerContact.fullName = sanitizeText(buyerContact.fullName, 80)
+  if (buyerContact.fullName.length < 3) {
+    fieldErrors.buyer_fullName = 'Nama lengkap pemesan minimal 3 karakter.'
+  }
+  if (!isValidEmail(buyerContact.email)) {
+    fieldErrors.buyer_email = 'Masukkan email aktif untuk pengiriman E-Ticket resmi.'
+  }
+  if (!isValidIndonesianPhone(buyerContact.phone)) {
+    fieldErrors.buyer_phone = 'Nomor WhatsApp pemesan tidak valid (contoh: 0812xxxxxxxx).'
+  }
+
+  if (firstTicketSameAsBuyer.value) {
+    applyBuyerToFirstParticipant()
+  }
 
   participants.value.forEach((p, idx) => {
     const prefix = `p${idx}_`
     p.fullName = sanitizeText(p.fullName, 80)
-    p.bibName = sanitizeBibName(p.bibName)
+    p.bibName = p.bibName ? sanitizeBibName(p.bibName) : sanitizeBibName(p.fullName)
     p.emergencyName = sanitizeText(p.emergencyName, 80)
 
     if (p.fullName.length < 3) {
-      fieldErrors[`${prefix}fullName`] = 'Nama lengkap minimal 3 karakter.'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
+      fieldErrors[`${prefix}fullName`] = `Nama lengkap pemegang Tiket #${idx + 1} wajib diisi.`
     }
     if (!p.bibName) {
-      fieldErrors[`${prefix}bibName`] = 'Nama Hero di BIB wajib diisi (maks 14 karakter).'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
+      fieldErrors[`${prefix}bibName`] = 'Nama di BIB wajib diisi (maks 14 karakter).'
     }
-    if (!isValidEmail(p.email)) {
-      fieldErrors[`${prefix}email`] = 'Format email tidak valid.'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
-    }
-    if (!isValidIndonesianPhone(p.phone)) {
-      fieldErrors[`${prefix}phone`] = 'Nomor WhatsApp tidak valid (contoh: 0812xxxxxxxx).'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
+    if (p.email.trim() && !isValidEmail(p.email)) {
+      fieldErrors[`${prefix}email`] = 'Format email peserta tidak valid.'
     }
     if (!p.birthDate) {
       fieldErrors[`${prefix}birthDate`] = 'Tanggal lahir wajib diisi.'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
     if (p.emergencyName.length < 2) {
       fieldErrors[`${prefix}emergencyName`] =
-        selectedCategoryId.value === 'kiddash'
-          ? 'Nama Orang Tua / Wali wajib diisi.'
+        p.categoryId === 'kiddash'
+          ? 'Nama Orang Tua / Wali pendamping wajib diisi.'
           : 'Nama kontak darurat wajib diisi.'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
     }
     if (!isValidIndonesianPhone(p.emergencyPhone)) {
-      fieldErrors[`${prefix}emergencyPhone`] = 'Nomor HP darurat tidak valid (contoh: 0813xxxxxxxx).'
-      if (firstInvalidIdx === -1) firstInvalidIdx = idx
+      fieldErrors[`${prefix}emergencyPhone`] = 'Nomor HP darurat / wali tidak valid.'
     }
   })
 
   if (!waiverAccepted.value) {
-    fieldErrors.waiver = 'Setujui pernyataan peserta sebelum melanjutkan ke pembayaran.'
-  }
-
-  if (firstInvalidIdx !== -1) {
-    activeParticipantIdx.value = firstInvalidIdx
+    fieldErrors.waiver = 'Setujui pernyataan kesehatan & ketentuan acara untuk seluruh peserta.'
   }
 
   return Object.keys(fieldErrors).length === 0
 }
 
 function goToStep3(): void {
-  if (validateParticipants()) {
+  if (validateBookingAndParticipants()) {
     step.value = 3
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
@@ -306,9 +396,13 @@ async function submitAndCreatePayment(): Promise<void> {
   isSubmittingOrder.value = true
   startCooldown(5)
 
+  const primaryCat: RaceCategoryId =
+    ticketCounts.funrun >= ticketCounts.kiddash ? 'funrun' : 'kiddash'
+
   try {
     const result = await store.createOrderAndPayment({
-      categoryId: selectedCategoryId.value,
+      categoryId: primaryCat,
+      buyer: { ...buyerContact },
       participants: participants.value,
       waiverAccepted: waiverAccepted.value,
       channel: selectedChannel.value,
@@ -316,7 +410,9 @@ async function submitAndCreatePayment(): Promise<void> {
       cardLast4: cardLast4.value,
     })
 
-    createdOrder.value = result.order
+    activeOrderId.value = result.order.orderId
+    resendEmailInput.value = result.order.buyer.email
+    syncFeedback.value = ''
     if (result.blockedDuplicate && result.guardMessage) {
       guardAlert.value = result.guardMessage
     }
@@ -329,21 +425,91 @@ async function submitAndCreatePayment(): Promise<void> {
   }
 }
 
+async function checkPaymentStatusNow(): Promise<void> {
+  if (!createdOrder.value || isCheckingStatus.value) return
+  isCheckingStatus.value = true
+  syncFeedback.value = ''
+  try {
+    const res = await store.syncOrderPaymentStatus(createdOrder.value.orderId)
+    syncFeedback.value = res.message
+  } catch (err) {
+    syncFeedback.value =
+      err instanceof Error ? err.message : 'Gagal menyinkronkan status pembayaran.'
+  } finally {
+    isCheckingStatus.value = false
+  }
+}
+
+async function handleResendEmail(): Promise<void> {
+  if (!createdOrder.value || isResendingEmail.value) return
+  const target = resendEmailInput.value.trim() || createdOrder.value.buyer.email
+  if (!isValidEmail(target)) {
+    resendNotice.value = 'Masukkan alamat email yang valid.'
+    return
+  }
+  isResendingEmail.value = true
+  resendNotice.value = ''
+  try {
+    const res = await store.resendOrderETicketEmail(createdOrder.value.orderId, target)
+    resendNotice.value = res.message
+  } finally {
+    isResendingEmail.value = false
+  }
+}
+
+function printETickets(): void {
+  window.print()
+}
+
+function handleDownloadAllETickets(): void {
+  if (!createdOrder.value) return
+  downloadAllETicketsPng(createdOrder.value)
+}
+
+function handleDownloadSingleETicket(participant: ParticipantBio, idx: number): void {
+  if (!createdOrder.value) return
+  downloadIndividualETicketPng(createdOrder.value, participant, idx)
+}
+
+function lookupExistingOrder(): void {
+  orderLookupError.value = ''
+  const q = orderLookupQuery.value.trim()
+  if (q.length < 4) {
+    orderLookupError.value = 'Masukkan Kode Booking, Order ID, email, atau nomor WA.'
+    return
+  }
+  const matches = store.findOrders(q)
+  const found = matches[0]
+  if (!found) {
+    orderLookupError.value =
+      'Pemesanan tidak ditemukan. Pastikan Kode Booking, Order ID, email, atau nomor WA sesuai.'
+    return
+  }
+  activeOrderId.value = found.orderId
+  resendEmailInput.value = found.buyer.email
+  store.saveActiveOrderId(found.orderId)
+  guardAlert.value = ''
+  syncFeedback.value = `Menampilkan pesanan ${found.bookingCode} (${found.participants.length} tiket).`
+  step.value = 3
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+
 function triggerSimulatedWebhook(status: 'PAID' | 'FAILED' | 'EXPIRED'): void {
   if (!createdOrder.value) return
   const res = store.handlePaymentWebhook(createdOrder.value.orderId, status)
   if (res.blocked && res.message) {
     guardAlert.value = res.message
   }
-  if (res.order) {
-    createdOrder.value = res.order
+  if (res.order?.buyer.email) {
+    resendEmailInput.value = res.order.buyer.email
   }
 }
 
 function retryWithNewMethod(): void {
   if (!createdOrder.value || createdOrder.value.payment.status === 'PAID') return
-  createdOrder.value = null
+  activeOrderId.value = null
   guardAlert.value = ''
+  syncFeedback.value = ''
   checkoutIdempotencyKey.value = store.rotateCheckoutIdempotencyKey()
 }
 
@@ -361,12 +527,20 @@ async function copyVa(va: string): Promise<void> {
 
 function startNewOrder(): void {
   step.value = 1
-  quantity.value = 1
-  participants.value = [createBlankParticipant(0, selectedCategoryId.value)]
-  activeParticipantIdx.value = 0
+  ticketCounts.funrun = 1
+  ticketCounts.kiddash = 0
+  buyerContact.fullName = ''
+  buyerContact.email = ''
+  buyerContact.phone = ''
+  firstTicketSameAsBuyer.value = true
+  participants.value = [createBlankParticipant(0, 'funrun')]
   waiverAccepted.value = false
-  createdOrder.value = null
+  activeOrderId.value = null
+  showEmailPreview.value = false
+  showResendBox.value = false
+  resendNotice.value = ''
   guardAlert.value = ''
+  syncFeedback.value = ''
   submitError.value = ''
   checkoutIdempotencyKey.value = store.rotateCheckoutIdempotencyKey()
   clearErrors()
@@ -374,6 +548,14 @@ function startNewOrder(): void {
 
 const bloodOptions: BloodType[] = ['A', 'B', 'AB', 'O', 'Tidak Tahu']
 const genderOptions: Gender[] = ['Laki-laki', 'Perempuan']
+
+const activeOrderInstructions = computed<string[]>(() => {
+  if (!createdOrder.value) return []
+  const ch = store.pgConfig.value.channels.find(
+    (c) => c.id === createdOrder.value?.payment.channelId,
+  )
+  return ch?.instructions ?? []
+})
 
 // Coming Soon Waitlist state
 const waitlistForm = reactive({
@@ -384,14 +566,6 @@ const waitlistForm = reactive({
 })
 const waitlistError = ref('')
 const waitlistSaved = ref(false)
-
-const activeOrderInstructions = computed<string[]>(() => {
-  if (!createdOrder.value) return []
-  const ch = store.pgConfig.value.channels.find(
-    (c) => c.id === createdOrder.value?.payment.channelId,
-  )
-  return ch?.instructions ?? []
-})
 
 function submitWaitlist(): void {
   try {
@@ -419,52 +593,50 @@ function submitWaitlist(): void {
     <section v-if="!store.isSalesOpen.value" class="coming-soon-gate">
       <div class="gate-hero track-surface">
         <div class="gate-inner">
-        <span
-          class="badge"
-          :class="store.effectiveSalesStatus.value === 'COMING_SOON' ? 'badge-lime' : 'badge-danger'"
-        >
-          <Clock :size="13" />
-          {{
-            store.effectiveSalesStatus.value === 'COMING_SOON'
-              ? 'Penjualan Tiket Coming Soon'
-              : 'Penjualan Tiket Ditutup'
-          }}
-        </span>
+          <span
+            class="badge"
+            :class="store.effectiveSalesStatus.value === 'COMING_SOON' ? 'badge-lime' : 'badge-danger'"
+          >
+            <Clock :size="13" />
+            {{
+              store.effectiveSalesStatus.value === 'COMING_SOON'
+                ? 'Penjualan Tiket Coming Soon'
+                : 'Penjualan Tiket Ditutup'
+            }}
+          </span>
 
-        <h1>
-          {{
-            store.effectiveSalesStatus.value === 'COMING_SOON'
-              ? 'Penjualan Tiket JTOWN Superhero Run Segera Dibuka'
-              : 'Periode Penjualan Tiket Telah Berakhir'
-          }}
-        </h1>
+          <h1>
+            {{
+              store.effectiveSalesStatus.value === 'COMING_SOON'
+                ? 'Penjualan Tiket JTOWN Superhero Run Segera Dibuka'
+                : 'Periode Penjualan Tiket Telah Berakhir'
+            }}
+          </h1>
 
-        <p class="gate-desc">
-          {{
-            store.effectiveSalesStatus.value === 'COMING_SOON'
-              ? `Pendaftaran untuk acara ${DEFAULT_EVENT_INFO.eventDateLabel} di ${DEFAULT_EVENT_INFO.venue} belum dibuka. Daftarkan kontak Anda untuk menerima pengingat pertama saat tiket mulai dijual.`
-              : `Terima kasih atas antusiasme Anda pada ${DEFAULT_EVENT_INFO.brandName} di ${DEFAULT_EVENT_INFO.venue}.`
-          }}
-        </p>
+          <p class="gate-desc">
+            {{
+              store.effectiveSalesStatus.value === 'COMING_SOON'
+                ? `Pendaftaran untuk acara ${DEFAULT_EVENT_INFO.eventDateLabel} di ${DEFAULT_EVENT_INFO.venue} belum dibuka. Satu pemesan nantinya dapat membeli beberapa tiket sekaligus untuk keluarga/komunitas dan menerima E-Ticket langsung via email.`
+                : `Terima kasih atas antusiasme Anda pada ${DEFAULT_EVENT_INFO.brandName} di ${DEFAULT_EVENT_INFO.venue}.`
+            }}
+          </p>
 
-        <div
-          v-if="store.effectiveSalesStatus.value === 'COMING_SOON'"
-          class="gate-countdown-box"
-        >
-          <div>
-            <small>Jadwal Pelaksanaan Acara</small>
-            <div class="gate-countdown mono">
-              Minggu, 24 Januari 2027
+          <div
+            v-if="store.effectiveSalesStatus.value === 'COMING_SOON'"
+            class="gate-countdown-box"
+          >
+            <div>
+              <small>Jadwal Pelaksanaan Acara</small>
+              <div class="gate-countdown mono">Minggu, 24 Januari 2027</div>
+              <small>{{ DEFAULT_EVENT_INFO.venue }} &middot; Penjualan Tiket Coming Soon</small>
             </div>
-            <small>{{ DEFAULT_EVENT_INFO.venue }} &middot; Penjualan Tiket Coming Soon</small>
-          </div>
-          <div class="gate-preview-prices">
-            <div v-for="cat in store.categories.value" :key="cat.id" class="gate-price-chip">
-              <span>{{ cat.name }} &middot; {{ cat.distanceLabel }}</span>
-              <strong class="mono">Coming Soon</strong>
+            <div class="gate-preview-prices">
+              <div v-for="cat in store.categories.value" :key="cat.id" class="gate-price-chip">
+                <span>{{ cat.name }} &middot; {{ cat.distanceLabel }}</span>
+                <strong class="mono">Coming Soon</strong>
+              </div>
             </div>
           </div>
-        </div>
         </div>
       </div>
 
@@ -472,7 +644,6 @@ function submitWaitlist(): void {
         v-if="store.effectiveSalesStatus.value === 'COMING_SOON'"
         class="card waitlist-card"
       >
-        <!-- FLOW PENJELASAN REMINDER / ALERT -->
         <div class="alert-flow-box">
           <strong>Alur Pemberitahuan Otomatis Saat Tiket Dibuka:</strong>
           <div class="alert-flow-steps">
@@ -569,7 +740,7 @@ function submitWaitlist(): void {
                   :class="{ active: waitlistForm.categoryId === cat.id }"
                   @click="waitlistForm.categoryId = cat.id"
                 >
-                  {{ cat.name }}
+                  {{ cat.name }} &middot; {{ cat.distanceLabel }}
                 </button>
               </div>
             </div>
@@ -621,7 +792,7 @@ function submitWaitlist(): void {
     </section>
 
     <template v-else>
-      <!-- BREATHABLE 3-STEP PROGRESS BAR -->
+      <!-- AIRLINE-STYLE 3-STEP BOOKING BAR -->
       <div class="stepper card no-print">
         <button
           type="button"
@@ -634,7 +805,10 @@ function submitWaitlist(): void {
             <Check v-if="step > 1" :size="15" />
             <template v-else>1</template>
           </span>
-          <strong>Pilih Tiket</strong>
+          <div>
+            <strong>Pilih Jumlah Tiket</strong>
+            <small class="step-sub">Bisa beli banyak &amp; lintas kategori</small>
+          </div>
         </button>
 
         <button
@@ -648,7 +822,10 @@ function submitWaitlist(): void {
             <Check v-if="step > 2" :size="15" />
             <template v-else>2</template>
           </span>
-          <strong>Isi Biodata BIB</strong>
+          <div>
+            <strong>Data Pemesan &amp; Peserta</strong>
+            <small class="step-sub">Nama berbeda tiap tiket</small>
+          </div>
         </button>
 
         <div
@@ -659,403 +836,567 @@ function submitWaitlist(): void {
             <Check v-if="createdOrder?.payment.status === 'PAID'" :size="15" />
             <template v-else>3</template>
           </span>
-          <strong>Pembayaran &amp; Konfirmasi</strong>
+          <div>
+            <strong>Pembayaran &amp; E-Ticket</strong>
+            <small class="step-sub">Otomatis terkirim ke email</small>
+          </div>
         </div>
       </div>
 
-      <!-- STEP 1: PILIH TIKET -->
+      <!-- STEP 1: MULTI-CATEGORY TICKET COUNTER (SEPERTI TIKET PESAWAT: DEWASA + ANAK) -->
       <section v-if="step === 1" class="step-panel">
         <div class="tier-banner card">
           <div>
             <span class="badge badge-lime">{{ activeTier.tag }} Aktif</span>
-            <h2>{{ activeTier.name }}</h2>
+            <h2>Pilih Kategori &amp; Jumlah Tiket</h2>
             <p class="field-hint">
-              Berlaku {{ formatDateTimeID(activeTier.startAt) }} sampai
-              {{ formatDateTimeID(activeTier.endAt) }}
+              Satu pemesan dapat membeli hingga {{ MAX_TICKETS_PER_ORDER }} tiket sekaligus (termasuk
+              gabungan dewasa &amp; anak) dengan nama peserta berbeda-beda dalam satu kali bayar.
             </p>
           </div>
 
-          <div class="qty-stepper-wrap">
-            <span class="field-label">Jumlah Tiket</span>
-            <div class="qty-stepper">
-              <button
-                type="button"
-                class="qty-btn"
-                :disabled="quantity <= 1"
-                aria-label="Kurangi jumlah tiket"
-                @click="changeQuantity(-1)"
-              >
-                <Minus :size="16" />
-              </button>
-              <strong class="mono">{{ quantity }} Peserta</strong>
-              <button
-                type="button"
-                class="qty-btn"
-                :disabled="quantity >= 5"
-                aria-label="Tambah jumlah tiket"
-                @click="changeQuantity(1)"
-              >
-                <Plus :size="16" />
-              </button>
-            </div>
+          <div class="tier-window-pill">
+            <small>Periode Tarif {{ activeTier.name }}</small>
+            <strong class="mono">s/d {{ formatDateTimeID(activeTier.endAt) }}</strong>
           </div>
         </div>
 
         <div class="grid-2">
-          <button
+          <div
             v-for="cat in store.categories.value"
             :key="cat.id"
-            type="button"
             class="cat-select-card card"
-            :class="{ selected: selectedCategoryId === cat.id }"
-            @click="selectedCategoryId = cat.id"
+            :class="{ selected: ticketCounts[cat.id] > 0 }"
           >
             <div class="cat-select-thumb">
-              <img
-                :src="cat.imageUrl"
-                :alt="cat.name"
-                loading="lazy"
-              />
+              <img :src="cat.imageUrl" :alt="cat.name" loading="lazy" />
             </div>
+
             <div class="cat-select-body">
               <div class="cat-select-top">
-                <span class="cat-badge">{{ cat.audienceLabel }} | {{ cat.distanceLabel }}</span>
-                <span v-if="selectedCategoryId === cat.id" class="badge badge-coral">
-                  <Check :size="12" /> Dipilih
+                <span class="cat-badge">{{ cat.audienceLabel }} &middot; {{ cat.distanceLabel }}</span>
+                <span v-if="ticketCounts[cat.id] > 0" class="badge badge-lime">
+                  {{ ticketCounts[cat.id] }} Tiket Dipilih
                 </span>
               </div>
+
               <h3>{{ cat.name }}</h3>
               <p class="cat-sub">{{ cat.subtitle }}</p>
-              <div class="cat-price-row">
-                <strong class="mono">{{ formatIDR(getCategoryPrice(activeTier, cat.id)) }}</strong>
-                <small>/ peserta</small>
+
+              <div class="cat-counter-row">
+                <div class="cat-price-col">
+                  <strong class="cat-price-num mono">
+                    {{ formatIDR(getCategoryPrice(activeTier, cat.id)) }}
+                  </strong>
+                  <small>
+                    / tiket
+                    <span
+                      v-if="getNormalPrice(store.tiers.value, cat.id) > getCategoryPrice(activeTier, cat.id)"
+                      class="strike-inline mono"
+                    >
+                      {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                    </span>
+                  </small>
+                </div>
+
+                <div class="qty-stepper">
+                  <button
+                    type="button"
+                    class="qty-btn"
+                    :disabled="ticketCounts[cat.id] <= 0"
+                    :aria-label="`Kurangi tiket ${cat.name}`"
+                    @click="adjustCategoryCount(cat.id, -1)"
+                  >
+                    <Minus :size="16" />
+                  </button>
+                  <strong class="qty-count mono">{{ ticketCounts[cat.id] }}</strong>
+                  <button
+                    type="button"
+                    class="qty-btn"
+                    :disabled="
+                      totalTickets >= MAX_TICKETS_PER_ORDER ||
+                      ticketCounts[cat.id] >= store.getAvailableQuota(cat.id)
+                    "
+                    :aria-label="`Tambah tiket ${cat.name}`"
+                    @click="adjustCategoryCount(cat.id, 1)"
+                  >
+                    <Plus :size="16" />
+                  </button>
+                </div>
               </div>
+
               <div class="cat-meta-foot">
                 <span>{{ cat.ageRequirement }}</span>
-                <span>Sisa {{ cat.quota - cat.registeredCount }} slot</span>
+                <span>Sisa {{ store.getAvailableQuota(cat.id) }} slot</span>
               </div>
             </div>
-          </button>
+          </div>
         </div>
 
         <div class="summary-bar card-elevated">
           <div>
             <div class="field-hint">
-              Total Tiket ({{ selectedCategory.name }} &times; {{ quantity }} peserta)
+              Ringkasan Pilihan: <strong>{{ bookingCategorySummary }}</strong>
+              ({{ totalTickets }} peserta)
             </div>
             <div class="summary-total mono">{{ formatIDR(subtotal) }}</div>
           </div>
-          <button type="button" class="btn btn-primary btn-lg" @click="step = 2">
-            <span>Lanjut Isi Biodata BIB</span>
+          <button
+            type="button"
+            class="btn btn-primary btn-lg"
+            :disabled="totalTickets < 1"
+            @click="goToStep2"
+          >
+            <span>Isi Data Pemesan &amp; {{ totalTickets }} Peserta</span>
             <ArrowRight :size="17" />
           </button>
         </div>
+
+        <form class="card lookup-bar" @submit.prevent="lookupExistingOrder">
+          <div class="lookup-copy">
+            <strong>Sudah memesan tiket? Cek E-Ticket &amp; Status Pembayaran</strong>
+            <span class="field-hint">
+              Masukkan Kode Booking (contoh: JTR-XXXXXX), Order ID, email pemesan, atau No. WA.
+            </span>
+          </div>
+          <div class="lookup-controls">
+            <input
+              v-model="orderLookupQuery"
+              type="search"
+              class="input"
+              placeholder="Kode Booking, email, atau No. WA..."
+            />
+            <button type="submit" class="btn btn-outline">
+              <Search :size="15" />
+              <span>Cek E-Ticket</span>
+            </button>
+          </div>
+          <p v-if="orderLookupError" class="field-error lookup-err">{{ orderLookupError }}</p>
+        </form>
       </section>
 
-      <!-- STEP 2: ISI BIODATA BIB -->
+      <!-- STEP 2: DATA PEMESAN (PENERIMA EMAIL E-TICKET) + DAFTAR PENUMPANG/PESERTA NAMA BERBEDA -->
       <section v-else-if="step === 2" class="bio-layout">
-        <div class="bio-form-col card">
-          <div class="bio-header">
+        <div class="passenger-stack">
+          <!-- CARD A: DATA PEMESAN (SEPERTI PEMESAN TIKET PESAWAT) -->
+          <div class="card buyer-contact-card">
+            <div class="card-section-head">
+              <div class="head-icon-wrap">
+                <Mail :size="18" />
+              </div>
+              <div>
+                <span class="badge badge-bank">Kontak Utama Pemesan</span>
+                <h2>Data Pemesan &amp; Tujuan Pengiriman E-Ticket</h2>
+                <p class="field-hint">
+                  Seluruh E-Ticket peserta dalam pemesanan ini beserta bukti pembayaran resmi akan
+                  dikirimkan otomatis ke alamat email pemesan di bawah ini.
+                </p>
+              </div>
+            </div>
+
+            <div class="buyer-fields-grid">
+              <div class="field-group buyer-name-span">
+                <label class="field-label">
+                  <span>Nama Lengkap Pemesan <span class="field-required">*</span></span>
+                </label>
+                <input
+                  v-model="buyerContact.fullName"
+                  type="text"
+                  class="input"
+                  :class="{ 'has-error': fieldErrors.buyer_fullName }"
+                  placeholder="Contoh: Budi Santoso"
+                />
+                <span v-if="fieldErrors.buyer_fullName" class="field-error">
+                  {{ fieldErrors.buyer_fullName }}
+                </span>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">
+                  <span>Email Penerima E-Ticket <span class="field-required">*</span></span>
+                </label>
+                <input
+                  v-model="buyerContact.email"
+                  type="email"
+                  class="input"
+                  :class="{ 'has-error': fieldErrors.buyer_email }"
+                  placeholder="budi@email.com"
+                />
+                <span v-if="fieldErrors.buyer_email" class="field-error">
+                  {{ fieldErrors.buyer_email }}
+                </span>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">
+                  <span>No. WhatsApp Pemesan <span class="field-required">*</span></span>
+                </label>
+                <input
+                  v-model="buyerContact.phone"
+                  type="tel"
+                  class="input"
+                  :class="{ 'has-error': fieldErrors.buyer_phone }"
+                  placeholder="0812xxxxxxxx"
+                />
+                <span v-if="fieldErrors.buyer_phone" class="field-error">
+                  {{ fieldErrors.buyer_phone }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- PANDUAN UKURAN JERSEY -->
+          <div class="size-guide-bar card">
             <div>
-              <span class="badge badge-coral">{{ selectedCategory.name }}</span>
-              <h2>Isi Biodata untuk Nomor BIB</h2>
+              <strong>Panduan Ukuran Jersey Resmi (Dewasa &amp; Anak)</strong>
+              <span class="field-hint">
+                Pastikan ukuran tiap peserta sesuai sebelum melanjutkan ke pembayaran.
+              </span>
             </div>
             <button
               type="button"
               class="btn btn-outline btn-sm"
               @click="showSizeChart = !showSizeChart"
             >
-              {{ showSizeChart ? 'Tutup Size Chart' : 'Lihat Ukuran Jersey' }}
+              {{ showSizeChart ? 'Sembunyikan Tabel Ukuran' : 'Lihat Tabel Ukuran Jersey' }}
             </button>
-          </div>
 
-          <div v-if="showSizeChart" class="size-chart">
-            <table>
-              <thead>
-                <tr>
-                  <th>Ukuran</th>
-                  <th>Lebar Dada</th>
-                  <th>Panjang Baju</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="row in activeSizeChart" :key="row.size">
-                  <td><strong>{{ row.size }}</strong></td>
-                  <td>{{ row.chestCm }}</td>
-                  <td>{{ row.lengthCm }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div v-if="participants.length > 1" class="participant-tabs">
-            <button
-              v-for="(p, idx) in participants"
-              :key="p.id"
-              type="button"
-              class="btn btn-sm"
-              :class="activeParticipantIdx === idx ? 'btn-dark' : 'btn-outline'"
-              @click="activeParticipantIdx = idx"
-            >
-              Peserta #{{ idx + 1 }} {{ p.bibName ? `(${p.bibName})` : '' }}
-            </button>
-          </div>
-
-          <div v-if="currentParticipant" class="form-fields">
-            <div class="grid-2">
-              <div class="field-group">
-                <label class="field-label">
-                  <span>Nama Lengkap Peserta <span class="field-required">*</span></span>
-                </label>
-                <input
-                  v-model="currentParticipant.fullName"
-                  type="text"
-                  class="input"
-                  :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_fullName`] }"
-                  :placeholder="
-                    selectedCategoryId === 'kiddash'
-                      ? 'Contoh: Arka Putra Kusuma'
-                      : 'Contoh: Budi Santoso'
-                  "
-                  @blur="syncBibNameSuggestion(currentParticipant)"
-                />
-                <span v-if="fieldErrors[`p${activeParticipantIdx}_fullName`]" class="field-error">
-                  {{ fieldErrors[`p${activeParticipantIdx}_fullName`] }}
-                </span>
+            <div v-if="showSizeChart" class="size-chart-dual">
+              <div class="size-chart">
+                <strong>Fun Run 5K (Dewasa)</strong>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ukuran</th>
+                      <th>Lebar Dada</th>
+                      <th>Panjang</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in ADULT_JERSEY_CHART" :key="row.size">
+                      <td><strong>{{ row.size }}</strong></td>
+                      <td>{{ row.chestCm }}</td>
+                      <td>{{ row.lengthCm }}</td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
 
-              <div class="field-group">
-                <label class="field-label">
-                  <span>Nama di BIB <span class="field-required">*</span></span>
-                  <small class="field-hint">Maks 14 huruf</small>
-                </label>
-                <input
-                  v-model="currentParticipant.bibName"
-                  type="text"
-                  maxlength="14"
-                  class="input mono"
-                  :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_bibName`] }"
-                  placeholder="BUDI S."
-                  @input="currentParticipant.bibName = currentParticipant.bibName.toUpperCase()"
-                />
-                <span v-if="fieldErrors[`p${activeParticipantIdx}_bibName`]" class="field-error">
-                  {{ fieldErrors[`p${activeParticipantIdx}_bibName`] }}
-                </span>
+              <div class="size-chart">
+                <strong>Kids Dash 1K (Anak-anak)</strong>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Ukuran</th>
+                      <th>Lebar Dada</th>
+                      <th>Panjang</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr v-for="row in KIDS_JERSEY_CHART" :key="row.size">
+                      <td><strong>{{ row.size }}</strong></td>
+                      <td>{{ row.chestCm }}</td>
+                      <td>{{ row.lengthCm }}</td>
+                    </tr>
+                  </tbody>
+                </table>
               </div>
             </div>
+          </div>
 
-            <div class="grid-2">
-              <div class="field-group">
-                <label class="field-label">
-                  <span>
-                    {{
-                      selectedCategoryId === 'kiddash'
-                        ? 'Email Orang Tua / Wali'
-                        : 'Email Peserta'
-                    }}
-                    <span class="field-required">*</span>
+          <!-- CARD B: DAFTAR TIAP PEMEGANG TIKET (1 KARTU PER PESERTA SEPERTI DATA PENUMPANG) -->
+          <div
+            v-for="(p, idx) in participants"
+            :key="p.id"
+            class="card passenger-card"
+          >
+            <div class="passenger-card-head">
+              <div class="passenger-title-row">
+                <span class="passenger-num mono">TIKET #{{ idx + 1 }}</span>
+                <div>
+                  <h3>
+                    {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K (Anak-anak)' : 'Fun Run 5K (Dewasa)' }}
+                  </h3>
+                  <span class="field-hint">
+                    Isi identitas peserta pemegang tiket ke-{{ idx + 1 }} (nama dapat berbeda dari
+                    pemesan)
                   </span>
-                </label>
-                <input
-                  v-model="currentParticipant.email"
-                  type="email"
-                  class="input"
-                  :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_email`] }"
-                  placeholder="nama@email.com"
-                />
-                <span v-if="fieldErrors[`p${activeParticipantIdx}_email`]" class="field-error">
-                  {{ fieldErrors[`p${activeParticipantIdx}_email`] }}
-                </span>
-              </div>
-
-              <div class="field-group">
-                <label class="field-label">
-                  <span>No. WhatsApp <span class="field-required">*</span></span>
-                </label>
-                <input
-                  v-model="currentParticipant.phone"
-                  type="tel"
-                  class="input"
-                  :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_phone`] }"
-                  placeholder="0812xxxxxxxx"
-                />
-                <span v-if="fieldErrors[`p${activeParticipantIdx}_phone`]" class="field-error">
-                  {{ fieldErrors[`p${activeParticipantIdx}_phone`] }}
-                </span>
-              </div>
-            </div>
-
-            <div class="grid-2">
-              <div class="field-group">
-                <label class="field-label"><span>Jenis Kelamin</span></label>
-                <div class="chip-row">
-                  <button
-                    v-for="g in genderOptions"
-                    :key="g"
-                    type="button"
-                    class="choice-chip"
-                    :class="{ active: currentParticipant.gender === g }"
-                    @click="currentParticipant.gender = g"
-                  >
-                    {{ g }}
-                  </button>
                 </div>
               </div>
 
-              <div class="field-group">
-                <label class="field-label">
-                  <span>Tanggal Lahir <span class="field-required">*</span></span>
-                </label>
-                <input
-                  v-model="currentParticipant.birthDate"
-                  type="date"
-                  class="input"
-                  :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_birthDate`] }"
-                />
-                <span v-if="fieldErrors[`p${activeParticipantIdx}_birthDate`]" class="field-error">
-                  {{ fieldErrors[`p${activeParticipantIdx}_birthDate`] }}
-                </span>
-              </div>
+              <label v-if="idx === 0" class="same-buyer-toggle">
+                <input v-model="firstTicketSameAsBuyer" type="checkbox" />
+                <span>Sama dengan Pemesan</span>
+              </label>
             </div>
 
-            <div class="field-group">
-              <label class="field-label"><span>Pilih Ukuran Jersey</span></label>
-              <div class="chip-row">
-                <button
-                  v-for="sz in availableJerseySizes"
-                  :key="sz"
-                  type="button"
-                  class="choice-chip"
-                  :class="{ active: currentParticipant.jerseySize === sz }"
-                  @click="currentParticipant.jerseySize = sz"
-                >
-                  {{ sz }}
-                </button>
-              </div>
-            </div>
-
-            <div class="emergency-section">
-              <strong>
-                {{
-                  selectedCategoryId === 'kiddash'
-                    ? 'Data Orang Tua / Wali Pendamping & Keselamatan Anak'
-                    : 'Kontak Darurat & Keselamatan Pelari (Tercetak di BIB)'
-                }}
-              </strong>
-              <div class="grid-3-tight">
+            <div class="form-fields">
+              <div class="grid-2">
                 <div class="field-group">
                   <label class="field-label">
-                    <span>
-                      {{
-                        selectedCategoryId === 'kiddash'
-                          ? 'Nama Orang Tua / Wali'
-                          : 'Nama Kontak Darurat'
-                      }}
-                      <span class="field-required">*</span>
-                    </span>
+                    <span>Nama Lengkap Peserta #{{ idx + 1 }} <span class="field-required">*</span></span>
                   </label>
                   <input
-                    v-model="currentParticipant.emergencyName"
+                    v-model="p.fullName"
                     type="text"
                     class="input"
-                    :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_emergencyName`] }"
-                    placeholder="Nama keluarga/wali"
+                    :class="{ 'has-error': fieldErrors[`p${idx}_fullName`] }"
+                    :placeholder="
+                      p.categoryId === 'kiddash'
+                        ? 'Contoh: Arka Putra Santoso'
+                        : 'Contoh: Siti Rahmawati'
+                    "
+                    @input="idx === 0 && (firstTicketSameAsBuyer = false)"
+                    @blur="syncBibNameSuggestion(p)"
                   />
-                  <span
-                    v-if="fieldErrors[`p${activeParticipantIdx}_emergencyName`]"
-                    class="field-error"
-                  >
-                    {{ fieldErrors[`p${activeParticipantIdx}_emergencyName`] }}
+                  <span v-if="fieldErrors[`p${idx}_fullName`]" class="field-error">
+                    {{ fieldErrors[`p${idx}_fullName`] }}
                   </span>
                 </div>
 
                 <div class="field-group">
                   <label class="field-label">
-                    <span>No. HP Darurat / Wali <span class="field-required">*</span></span>
+                    <span>Nama Tercetak di BIB <span class="field-required">*</span></span>
+                    <small class="field-hint">Maks 14 karakter</small>
                   </label>
                   <input
-                    v-model="currentParticipant.emergencyPhone"
-                    type="tel"
-                    class="input"
-                    :class="{ 'has-error': fieldErrors[`p${activeParticipantIdx}_emergencyPhone`] }"
-                    placeholder="0813xxxxxxxx"
+                    v-model="p.bibName"
+                    type="text"
+                    maxlength="14"
+                    class="input mono"
+                    :class="{ 'has-error': fieldErrors[`p${idx}_bibName`] }"
+                    placeholder="SITI R."
+                    @input="p.bibName = p.bibName.toUpperCase()"
                   />
-                  <span
-                    v-if="fieldErrors[`p${activeParticipantIdx}_emergencyPhone`]"
-                    class="field-error"
-                  >
-                    {{ fieldErrors[`p${activeParticipantIdx}_emergencyPhone`] }}
+                  <span v-if="fieldErrors[`p${idx}_bibName`]" class="field-error">
+                    {{ fieldErrors[`p${idx}_bibName`] }}
                   </span>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label class="field-label">
+                    <span>Tanggal Lahir <span class="field-required">*</span></span>
+                  </label>
+                  <input
+                    v-model="p.birthDate"
+                    type="date"
+                    class="input"
+                    :class="{ 'has-error': fieldErrors[`p${idx}_birthDate`] }"
+                  />
+                  <span v-if="fieldErrors[`p${idx}_birthDate`]" class="field-error">
+                    {{ fieldErrors[`p${idx}_birthDate`] }}
+                  </span>
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label">
+                    <span>Email Peserta</span>
+                    <small class="field-hint">Opsional (CC E-Ticket)</small>
+                  </label>
+                  <input
+                    v-model="p.email"
+                    type="email"
+                    class="input"
+                    :class="{ 'has-error': fieldErrors[`p${idx}_email`] }"
+                    placeholder="Kosongkan jika cukup ke email pemesan"
+                  />
+                  <span v-if="fieldErrors[`p${idx}_email`]" class="field-error">
+                    {{ fieldErrors[`p${idx}_email`] }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label class="field-label"><span>Jenis Kelamin</span></label>
+                  <div class="chip-row">
+                    <button
+                      v-for="g in genderOptions"
+                      :key="g"
+                      type="button"
+                      class="choice-chip"
+                      :class="{ active: p.gender === g }"
+                      @click="p.gender = g"
+                    >
+                      {{ g }}
+                    </button>
+                  </div>
                 </div>
 
                 <div class="field-group">
                   <label class="field-label"><span>Golongan Darah</span></label>
-                  <select v-model="currentParticipant.bloodType" class="select">
+                  <select v-model="p.bloodType" class="select">
                     <option v-for="bt in bloodOptions" :key="bt" :value="bt">{{ bt }}</option>
                   </select>
                 </div>
               </div>
-            </div>
 
+              <div class="field-group">
+                <label class="field-label">
+                  <span>
+                    Ukuran Jersey ({{ p.categoryId === 'kiddash' ? 'Anak' : 'Dewasa' }})
+                  </span>
+                </label>
+                <div class="chip-row">
+                  <button
+                    v-for="sz in jerseySizesFor(p.categoryId)"
+                    :key="sz"
+                    type="button"
+                    class="choice-chip"
+                    :class="{ active: p.jerseySize === sz }"
+                    @click="p.jerseySize = sz"
+                  >
+                    {{ sz }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="emergency-section">
+                <div class="emergency-head">
+                  <div class="emergency-title-group">
+                    <strong>
+                      {{
+                        p.categoryId === 'kiddash'
+                          ? 'Data Orang Tua / Wali Pendamping'
+                          : 'Kontak Darurat Peserta'
+                      }}
+                    </strong>
+                    <span class="emergency-sub">
+                      Dihubungi panitia apabila diperlukan kondisi darurat saat lomba
+                    </span>
+                  </div>
+                  <button
+                    v-if="buyerContact.fullName && buyerContact.phone"
+                    type="button"
+                    class="btn-autofill"
+                    @click="copyBuyerAsEmergency(p)"
+                  >
+                    <UserCheck :size="14" />
+                    <span>Gunakan Kontak Pemesan</span>
+                  </button>
+                </div>
+
+                <div class="grid-2">
+                  <div class="field-group">
+                    <label class="field-label">
+                      <span>
+                        {{
+                          p.categoryId === 'kiddash'
+                            ? 'Nama Orang Tua / Wali'
+                            : 'Nama Kontak Darurat'
+                        }}
+                        <span class="field-required">*</span>
+                      </span>
+                    </label>
+                    <input
+                      v-model="p.emergencyName"
+                      type="text"
+                      class="input"
+                      :class="{ 'has-error': fieldErrors[`p${idx}_emergencyName`] }"
+                      placeholder="Contoh: Deden"
+                    />
+                    <span v-if="fieldErrors[`p${idx}_emergencyName`]" class="field-error">
+                      {{ fieldErrors[`p${idx}_emergencyName`] }}
+                    </span>
+                  </div>
+
+                  <div class="field-group">
+                    <label class="field-label">
+                      <span>No. HP / WhatsApp Darurat <span class="field-required">*</span></span>
+                    </label>
+                    <input
+                      v-model="p.emergencyPhone"
+                      type="tel"
+                      class="input"
+                      :class="{ 'has-error': fieldErrors[`p${idx}_emergencyPhone`] }"
+                      placeholder="Contoh: 0895xxxxxxxx"
+                    />
+                    <span v-if="fieldErrors[`p${idx}_emergencyPhone`]" class="field-error">
+                      {{ fieldErrors[`p${idx}_emergencyPhone`] }}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- PERNYATAAN & TOMBOL LANJUT -->
+          <div class="card waiver-submit-card">
             <label class="waiver-box">
               <input v-model="waiverAccepted" type="checkbox" />
               <span>
-                Saya menyatakan data peserta benar dan peserta dalam kondisi sehat untuk mengikuti
-                <strong>{{ selectedCategory.name }}</strong> di {{ DEFAULT_EVENT_INFO.venue }}.
+                Saya menyatakan seluruh data pemesan dan
+                <strong>{{ participants.length }} peserta</strong> di atas benar, serta seluruh
+                peserta dalam kondisi sehat untuk mengikuti acara di {{ DEFAULT_EVENT_INFO.venue }}.
               </span>
             </label>
             <span v-if="fieldErrors.waiver" class="field-error">{{ fieldErrors.waiver }}</span>
-          </div>
 
-          <div class="form-footer">
-            <button type="button" class="btn btn-outline" @click="step = 1">
-              <ArrowLeft :size="16" />
-              <span>Ganti Tiket</span>
-            </button>
-            <button type="button" class="btn btn-primary btn-lg" @click="goToStep3">
-              <span>Lanjut ke Pembayaran</span>
-              <ArrowRight :size="17" />
-            </button>
+            <div class="form-footer">
+              <button type="button" class="btn btn-outline" @click="step = 1">
+                <ArrowLeft :size="16" />
+                <span>Ubah Jumlah Tiket</span>
+              </button>
+              <button type="button" class="btn btn-primary btn-lg" @click="goToStep3">
+                <span>Lanjut ke Pembayaran ({{ participants.length }} Tiket)</span>
+                <ArrowRight :size="17" />
+              </button>
+            </div>
           </div>
         </div>
 
-        <!-- STICKY RACE PACK & BIB SUMMARY -->
+        <!-- STICKY MANIFEST & BOOKING RECAP SIDEBAR -->
         <aside class="bib-preview-col">
           <div class="sticky-preview">
             <div class="preview-summary card-elevated">
               <div class="preview-caption">
-                <strong>Ringkasan Data Race Pack</strong>
-                <span>Jersey &amp; Nomor BIB fisik diambil di {{ DEFAULT_EVENT_INFO.venue }}</span>
+                <div class="manifest-title">
+                  <Users :size="16" />
+                  <strong>Ringkasan Pemesanan</strong>
+                </div>
+                <span>E-Ticket dikirim otomatis ke email pemesan setelah lunas</span>
               </div>
-              <div v-if="currentParticipant" class="rp-detail-list">
-                <div class="ps-row">
-                  <span>Nama Peserta</span>
-                  <strong>{{ currentParticipant.fullName || '-' }}</strong>
-                </div>
-                <div class="ps-row">
-                  <span>Nama di BIB</span>
-                  <strong class="mono">{{ currentParticipant.bibName || '-' }}</strong>
-                </div>
-                <div class="ps-row">
-                  <span>Ukuran Jersey</span>
-                  <strong>{{ currentParticipant.jerseySize }}</strong>
-                </div>
-                <div class="ps-row">
-                  <span>Golongan Darah</span>
-                  <strong>{{ currentParticipant.bloodType }}</strong>
-                </div>
+
+              <div class="ps-row">
+                <span>Pemesan</span>
+                <strong>{{ buyerContact.fullName || '-' }}</strong>
               </div>
+              <div class="ps-row">
+                <span>Email E-Ticket</span>
+                <strong class="truncate-email">{{ buyerContact.email || '-' }}</strong>
+              </div>
+
               <div class="ps-divider"></div>
-              <div class="ps-row">
-                <span>Kategori</span>
-                <strong>{{ selectedCategory.name }}</strong>
+
+              <div class="manifest-list">
+                <div
+                  v-for="(p, i) in participants"
+                  :key="p.id"
+                  class="manifest-item"
+                >
+                  <div>
+                    <strong>{{ i + 1 }}. {{ p.fullName || `Peserta #${i + 1}` }}</strong>
+                    <small>
+                      {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Fun Run 5K' }} &middot;
+                      Jersey {{ p.jerseySize }}
+                    </small>
+                  </div>
+                  <span class="mono manifest-price">
+                    {{ formatIDR(getCategoryPrice(activeTier, p.categoryId ?? 'funrun')) }}
+                  </span>
+                </div>
               </div>
+
+              <div class="ps-divider"></div>
+
               <div class="ps-row">
-                <span>Tarif Jam</span>
+                <span>Gelombang Tarif</span>
                 <span class="badge badge-coral">{{ activeTier.tag }}</span>
               </div>
-              <div class="ps-row">
-                <span>Subtotal ({{ quantity }} tiket)</span>
+              <div class="ps-row ps-total">
+                <span>Subtotal ({{ participants.length }} tiket)</span>
                 <strong class="mono">{{ formatIDR(subtotal) }}</strong>
               </div>
             </div>
@@ -1063,17 +1404,17 @@ function submitWaitlist(): void {
         </aside>
       </section>
 
-      <!-- STEP 3: PEMBAYARAN & KONFIRMASI -->
+      <!-- STEP 3: PEMBAYARAN BANK MANDIRI & PENERBITAN E-TICKET OTOMATIS KE EMAIL -->
       <section v-else-if="step === 3" class="checkout-section">
         <div v-if="guardAlert" class="guard-alert card no-print">
           <div class="guard-alert-head">
             <ShieldCheck :size="18" />
-            <strong>Proteksi Pembayaran Ganda Aktif</strong>
+            <strong>Proteksi Pemesanan &amp; Pembayaran Aktif</strong>
           </div>
           <p>{{ guardAlert }}</p>
         </div>
 
-        <!-- STATE A: PILIH METODE BAYAR -->
+        <!-- STATE A: PILIH METODE PEMBAYARAN -->
         <div v-if="!createdOrder" class="pg-select-layout">
           <div class="card pg-channels-col">
             <div class="pg-col-head">
@@ -1082,8 +1423,9 @@ function submitWaitlist(): void {
               </span>
               <h2>Pilih Metode Pembayaran</h2>
               <p class="field-hint">
-                Terintegrasi dengan standar <strong>SNAP BI Bank Mandiri</strong> dan proteksi
-                <code>X-Idempotency-Key</code> untuk mencegah penagihan ganda.
+                Satu tagihan terpadu untuk <strong>{{ participants.length }} tiket</strong>. Begitu
+                pembayaran terverifikasi, E-Ticket resmi langsung dikirim otomatis ke
+                <strong>{{ buyerContact.email }}</strong>.
               </p>
             </div>
 
@@ -1141,7 +1483,7 @@ function submitWaitlist(): void {
                 @click="step = 2"
               >
                 <ArrowLeft :size="16" />
-                <span>Ubah Biodata</span>
+                <span>Ubah Data Peserta</span>
               </button>
               <button
                 type="button"
@@ -1149,98 +1491,267 @@ function submitWaitlist(): void {
                 :disabled="isPayButtonDisabled"
                 @click="submitAndCreatePayment"
               >
-                <template v-if="isSubmittingOrder">Memproses Tagihan...</template>
+                <template v-if="isSubmittingOrder">Membuat Kode Booking &amp; VA...</template>
                 <template v-else-if="cooldownSeconds > 0">
                   Terkunci Anti Double-Pay ({{ cooldownSeconds }}d)
                 </template>
-                <template v-else>Bayar Sekarang ({{ formatIDR(grandTotal) }})</template>
+                <template v-else>Bayar {{ participants.length }} Tiket ({{ formatIDR(grandTotal) }})</template>
               </button>
             </div>
           </div>
 
           <aside class="card order-recap-col">
-            <h3>Ringkasan Tiket</h3>
+            <h3>Manifest Pemesanan</h3>
             <div class="recap-list">
               <div class="ps-row">
-                <span>Kategori</span>
-                <strong>{{ selectedCategory.name }}</strong>
+                <span>Pemesan</span>
+                <strong>{{ buyerContact.fullName }}</strong>
               </div>
               <div class="ps-row">
-                <span>Tarif Jam</span>
+                <span>Email Tujuan E-Ticket</span>
+                <strong class="truncate-email">{{ buyerContact.email }}</strong>
+              </div>
+              <div class="ps-row">
+                <span>Gelombang Tarif</span>
                 <strong>{{ activeTier.name }}</strong>
               </div>
               <div class="ps-row">
-                <span>Harga / Peserta</span>
-                <span class="mono">
-                  {{ formatIDR(unitPrice) }}
-                  <small v-if="normalUnitPrice > unitPrice" class="strike-inline">
-                    ({{ formatIDR(normalUnitPrice) }})
-                  </small>
-                </span>
-              </div>
-              <div class="ps-row">
-                <span>Jumlah</span>
-                <strong>{{ quantity }} peserta</strong>
+                <span>Subtotal ({{ participants.length }} tiket)</span>
+                <strong class="mono">{{ formatIDR(subtotal) }}</strong>
               </div>
               <div class="ps-row">
                 <span>Biaya Layanan</span>
                 <strong class="mono">{{ formatIDR(adminFee) }}</strong>
               </div>
               <div class="ps-row ps-total">
-                <span>Total Bayar</span>
+                <span>Total Tagihan</span>
                 <strong class="mono">{{ formatIDR(grandTotal) }}</strong>
               </div>
             </div>
 
             <div class="recap-runners">
-              <small>Peserta Terdaftar:</small>
+              <small>Daftar Pemegang Tiket ({{ participants.length }} orang):</small>
               <div v-for="(p, i) in participants" :key="p.id" class="recap-runner-item">
-                <span>{{ i + 1 }}. {{ p.fullName }}</span>
+                <div>
+                  <strong>{{ i + 1 }}. {{ p.fullName }}</strong>
+                  <div class="field-hint">
+                    {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Fun Run 5K' }}
+                  </div>
+                </div>
                 <span class="badge badge-neutral">{{ p.bibName }} &middot; {{ p.jerseySize }}</span>
               </div>
             </div>
           </aside>
         </div>
 
-        <!-- STATE B: LUNAS -> KONFIRMASI PENGAMBILAN RACE PACK -->
+        <!-- STATE B: PEMBAYARAN LUNAS -> E-TICKET RESMI TERBIT & LANGSUNG TERKIRIM KE EMAIL -->
         <div v-else-if="createdOrder.payment.status === 'PAID'" class="paid-view">
-          <div class="paid-banner card-elevated">
-            <div>
-              <span class="badge badge-lime">
-                <Check :size="13" /> Pembayaran Lunas
-              </span>
-              <h2>Pendaftaran Berhasil &amp; Terkonfirmasi</h2>
+          <!-- KONFIRMASI PENGIRIMAN EMAIL OTOMATIS -->
+          <div class="email-dispatched-banner card-elevated no-print">
+            <div class="edb-main">
+              <div class="edb-badges">
+                <span
+                  class="badge"
+                  :class="
+                    createdOrder.eticket?.status === 'SENT'
+                      ? 'badge-success'
+                      : createdOrder.eticket?.status === 'SENDING'
+                        ? 'badge-bank'
+                        : 'badge-warning'
+                  "
+                >
+                  <Mail :size="13" />
+                  {{
+                    createdOrder.eticket?.status === 'SENT'
+                      ? 'Email E-Ticket Terkirim ke Inbox'
+                      : createdOrder.eticket?.status === 'SENDING'
+                        ? 'Sedang Mengirim Email...'
+                        : 'E-Ticket Siap Diunduh / Dicetak'
+                  }}
+                </span>
+              </div>
+
+              <h2>
+                {{
+                  createdOrder.eticket?.status === 'SENT'
+                    ? 'E-Ticket Resmi Telah Terbit & Terkirim ke Email Anda'
+                    : 'E-Ticket Resmi Anda Telah Terbit'
+                }}
+              </h2>
               <p class="field-hint">
-                Order ID <strong class="mono">{{ createdOrder.orderId }}</strong> &middot; Ambil
-                Jersey dan Nomor Dada (BIB) fisik di
-                <strong>{{ DEFAULT_EVENT_INFO.racePackLocation }}</strong>
+                Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &middot;
+                Tujuan Email:
+                <strong>{{ createdOrder.eticket?.recipientEmail ?? createdOrder.buyer.email }}</strong>
+                <template v-if="createdOrder.eticket?.ccEmails?.length">
+                  (CC: {{ createdOrder.eticket.ccEmails.join(', ') }})
+                </template>
               </p>
+
+              <div
+                v-if="createdOrder.eticket && createdOrder.eticket.status !== 'SENT' && createdOrder.eticket.status !== 'SENDING'"
+                class="smtp-hint-alert"
+              >
+                <strong>Info Pengiriman Email:</strong> {{ createdOrder.eticket.lastNote }}
+                <span>
+                  Anda tetap dapat langsung mengunduh E-Ticket (PNG), melihat format email, atau
+                  mencetak / menyimpan PDF dari halaman ini.
+                </span>
+              </div>
             </div>
+
             <div class="paid-actions">
-              <button type="button" class="btn btn-primary" @click="startNewOrder">
-                Selesai / Daftar Lagi
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                @click="handleDownloadAllETickets"
+              >
+                <Download :size="15" />
+                <span>
+                  {{
+                    createdOrder.participants.length > 1
+                      ? `Download Semua E-Ticket (${createdOrder.participants.length} Tiket)`
+                      : 'Download E-Ticket (PNG)'
+                  }}
+                </span>
               </button>
+              <button type="button" class="btn btn-dark btn-sm" @click="printETickets">
+                <Printer :size="15" />
+                <span>Cetak / PDF</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="showEmailPreview = !showEmailPreview"
+              >
+                <Eye :size="15" />
+                <span>{{ showEmailPreview ? 'Tutup Preview Email' : 'Lihat Email Terkirim' }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="showResendBox = !showResendBox"
+              >
+                <Send :size="15" />
+                <span>Kirim Ulang Email</span>
+              </button>
+              <button type="button" class="btn btn-outline btn-sm" @click="startNewOrder">
+                <span>Pesan Tiket Baru</span>
+              </button>
+            </div>
+
+            <!-- PANEL KIRIM ULANG / FORWARD KE EMAIL LAIN -->
+            <form
+              v-if="showResendBox"
+              class="resend-email-row"
+              @submit.prevent="handleResendEmail"
+            >
+              <input
+                v-model="resendEmailInput"
+                type="email"
+                class="input"
+                placeholder="Masukkan alamat email tujuan..."
+              />
+              <button type="submit" class="btn btn-primary btn-sm" :disabled="isResendingEmail">
+                <Send :size="14" />
+                <span>{{ isResendingEmail ? 'Mengirim...' : 'Kirim E-Ticket Sekarang' }}</span>
+              </button>
+              <span v-if="resendNotice" class="field-hint">{{ resendNotice }}</span>
+            </form>
+
+            <!-- PREVIEW EMAIL E-TICKET YANG MASUK KE INBOX PEMESAN -->
+            <div v-if="showEmailPreview" class="email-inbox-preview">
+              <div class="eip-meta">
+                <div>
+                  <strong>Subjek:</strong> {{ createdOrder.eticket?.subject }}
+                </div>
+                <div>
+                  <strong>Kepada:</strong> {{ createdOrder.eticket?.recipientEmail ?? createdOrder.buyer.email }}
+                  <span v-if="createdOrder.eticket?.sentAt" class="mono">
+                    &middot; {{ formatDateTimeID(createdOrder.eticket.sentAt) }}
+                  </span>
+                </div>
+              </div>
+              <iframe
+                class="eip-frame"
+                title="Preview Email E-Ticket"
+                sandbox=""
+                :srcdoc="buildETicketEmailHtml(createdOrder)"
+              />
             </div>
           </div>
 
-          <div class="card racepack-confirm-list">
-            <h3>Daftar Nomor BIB &amp; Race Pack Peserta</h3>
-            <div
-              v-for="p in createdOrder.participants"
+          <!-- LEMBAR E-TICKET INDIVIDU PER NAMA PESERTA (BOARDING PASS STYLE) -->
+          <div class="eticket-stack">
+            <article
+              v-for="(p, idx) in createdOrder.participants"
               :key="p.id"
-              class="racepack-confirm-item"
+              class="boarding-ticket card"
             >
-              <div>
-                <strong>{{ p.fullName }}</strong>
-                <div class="field-hint">
-                  BIB: <span class="mono">{{ p.bibName }}</span> &middot; Jersey:
-                  <strong>{{ p.jerseySize }}</strong> &middot; Gol. Darah: {{ p.bloodType }}
+              <div class="bt-main">
+                <div class="bt-top-bar">
+                  <div class="bt-brand">
+                    <Ticket :size="16" />
+                    <span>E-TICKET RESMI &middot; {{ DEFAULT_EVENT_INFO.brandName }}</span>
+                  </div>
+                  <span class="bt-seq mono">
+                    TIKET {{ idx + 1 }} DARI {{ createdOrder.participants.length }}
+                  </span>
+                </div>
+
+                <div class="bt-holder-row">
+                  <div>
+                    <small class="bt-label">Nama Pemegang Tiket</small>
+                    <h3 class="bt-holder-name">{{ p.fullName }}</h3>
+                  </div>
+                  <div class="bt-pnr-box">
+                    <small class="bt-label">Kode Booking</small>
+                    <strong class="bt-pnr mono">{{ createdOrder.bookingCode }}</strong>
+                  </div>
+                </div>
+
+                <div class="bt-info-grid">
+                  <div>
+                    <small class="bt-label">No. E-Ticket</small>
+                    <strong class="mono">{{ p.ticketNumber || '-' }}</strong>
+                  </div>
+                  <div>
+                    <small class="bt-label">Kategori Lari</small>
+                    <strong>{{ p.categoryName || createdOrder.categoryName }}</strong>
+                  </div>
+                  <div>
+                    <small class="bt-label">Ukuran Jersey</small>
+                    <strong>{{ p.jerseySize }}</strong>
+                  </div>
+                  <div>
+                    <small class="bt-label">Alokasi BIB &amp; Nama</small>
+                    <strong class="mono">{{ p.assignedBibNumber }} ({{ p.bibName }})</strong>
+                  </div>
+                </div>
+
+                <div class="bt-footer-note">
+                  <span>
+                    <strong>Pengambilan Race Pack (Jersey &amp; BIB Fisik):</strong>
+                    {{ DEFAULT_EVENT_INFO.racePackLocation }}
+                  </span>
                 </div>
               </div>
-              <span class="badge badge-bank mono">
-                {{ p.assignedBibNumber || 'TERDAFTAR' }}
-              </span>
-            </div>
+
+              <div class="bt-stub">
+                <QrisCode
+                  variant="eticket"
+                  :payload="p.ticketQrPayload || `${createdOrder.bookingCode}-${p.assignedBibNumber}`"
+                  :caption="p.assignedBibNumber || 'VERIFIED'"
+                />
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm bt-dl-btn no-print"
+                  @click="handleDownloadSingleETicket(p, idx)"
+                >
+                  <Download :size="14" />
+                  <span>Download Tiket</span>
+                </button>
+              </div>
+            </article>
           </div>
         </div>
 
@@ -1259,7 +1770,11 @@ function submitWaitlist(): void {
                 </span>
                 <h2>{{ createdOrder.payment.channelName }}</h2>
                 <p class="field-hint">
-                  Order <strong class="mono">{{ createdOrder.orderId }}</strong>
+                  Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &middot;
+                  Order <strong class="mono">{{ createdOrder.orderId }}</strong> ({{
+                    createdOrder.participants.length
+                  }}
+                  tiket)
                 </p>
               </div>
               <div v-if="createdOrder.payment.status === 'PENDING'" class="expiry-box">
@@ -1269,7 +1784,12 @@ function submitWaitlist(): void {
             </div>
 
             <div class="amount-banner">
-              <span>Total Tagihan (Terkunci 1x Bayar)</span>
+              <div>
+                <span>Total Tagihan ({{ createdOrder.participants.length }} Tiket)</span>
+                <small class="amount-email-note">
+                  E-Ticket akan dikirim otomatis ke {{ createdOrder.buyer.email }}
+                </small>
+              </div>
               <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong>
             </div>
 
@@ -1278,7 +1798,8 @@ function submitWaitlist(): void {
                 <small>
                   Nomor Virtual Account ({{ createdOrder.payment.bankCode }})
                   <template v-if="createdOrder.payment.billerCode">
-                    &middot; Kode Biller: <strong class="mono">{{ createdOrder.payment.billerCode }}</strong>
+                    &middot; Kode Biller:
+                    <strong class="mono">{{ createdOrder.payment.billerCode }}</strong>
                   </template>
                 </small>
                 <div class="va-number mono">{{ createdOrder.payment.vaNumber }}</div>
@@ -1315,13 +1836,43 @@ function submitWaitlist(): void {
               </div>
               <span class="badge badge-bank">Terproteksi</span>
             </div>
+
+            <div class="sync-status-bar">
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                :disabled="isCheckingStatus"
+                @click="checkPaymentStatusNow"
+              >
+                <RefreshCw :size="14" />
+                <span>
+                  {{
+                    isCheckingStatus
+                      ? 'Mengecek ke Sistem Bank...'
+                      : 'Cek / Sinkronkan Status Pembayaran'
+                  }}
+                </span>
+              </button>
+
+              <button
+                v-if="createdOrder.payment.status !== 'PENDING'"
+                type="button"
+                class="btn btn-primary btn-sm"
+                @click="retryWithNewMethod"
+              >
+                <span>Buat Ulang Pembayaran / Ganti Metode</span>
+              </button>
+            </div>
+
+            <p v-if="syncFeedback" class="field-hint">{{ syncFeedback }}</p>
           </div>
 
-          <aside class="card simulator-card">
-            <span class="badge badge-bank">Konfirmasi Pembayaran</span>
-            <h3>Simulasi Status Pembayaran</h3>
+          <aside v-if="store.pgConfig.value.mode === 'sandbox'" class="card simulator-card">
+            <span class="badge badge-bank">Mode Sandbox Pengujian</span>
+            <h3>Simulasi Callback SNAP BI</h3>
             <p class="field-hint">
-              Gunakan tombol di bawah untuk menguji status pembayaran dan menerbitkan nomor BIB.
+              Klik tombol di bawah untuk menyimulasikan pembayaran lunas di Bank Mandiri dan melihat
+              penerbitan E-Ticket otomatis ke <strong>{{ createdOrder.buyer.email }}</strong>.
             </p>
 
             <div class="sim-action-stack">
@@ -1353,13 +1904,17 @@ function submitWaitlist(): void {
                 <span>Simulasikan Tagihan Kedaluwarsa</span>
               </button>
             </div>
+          </aside>
 
-            <div v-if="createdOrder.payment.status !== 'PENDING'" class="retry-box">
-              <p class="field-error">{{ createdOrder.payment.statusNote }}</p>
-              <button type="button" class="btn btn-primary btn-sm" @click="retryWithNewMethod">
-                Buat Ulang Pembayaran (Metode Baru)
-              </button>
-            </div>
+          <aside v-else class="card simulator-card">
+            <span class="badge badge-bank">Verifikasi Otomatis SNAP BI</span>
+            <h3>Pengiriman E-Ticket Otomatis</h3>
+            <p class="field-hint">
+              Segera setelah pembayaran terverifikasi oleh Bank Mandiri, E-Ticket untuk seluruh
+              <strong>{{ createdOrder.participants.length }} peserta</strong> akan otomatis dikirim
+              ke <strong>{{ createdOrder.buyer.email }}</strong> dan ditampilkan di layar ini.
+            </p>
+            <WhatsAppBadge label="Bantuan Pembayaran via WA" />
           </aside>
         </div>
       </section>
@@ -1426,7 +1981,7 @@ function submitWaitlist(): void {
 }
 
 .gate-countdown {
-  font-size: 1.7rem;
+  font-size: 1.65rem;
   font-weight: 700;
   letter-spacing: -0.025em;
   color: #ffffff;
@@ -1498,7 +2053,6 @@ function submitWaitlist(): void {
   border-radius: 6px;
   background: var(--bg-dark);
   color: #86efac;
-  font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.74rem;
   display: grid;
@@ -1510,7 +2064,7 @@ function submitWaitlist(): void {
 .active-alert-banner {
   background: #ecfdf5;
   border: 1px solid #86efac;
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 14px 16px;
   display: flex;
   justify-content: space-between;
@@ -1538,12 +2092,6 @@ function submitWaitlist(): void {
   gap: 10px;
 }
 
-@media (max-width: 780px) {
-  .alert-flow-steps {
-    grid-template-columns: 1fr;
-  }
-}
-
 .waitlist-form,
 .waitlist-success {
   display: flex;
@@ -1560,28 +2108,29 @@ function submitWaitlist(): void {
 }
 
 .reg-page {
-  padding: 32px 20px 68px;
+  padding: 32px 20px 76px;
   display: flex;
   flex-direction: column;
   gap: 22px;
 }
 
+/* Airline Stepper */
 .stepper {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
-  padding: 12px 16px;
+  padding: 14px 18px;
 }
 
 .step-item {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   background: transparent;
   border: none;
   padding: 4px;
   color: var(--text-muted);
-  font-size: 0.9rem;
+  font-size: 0.88rem;
   cursor: pointer;
   text-align: left;
 }
@@ -1590,13 +2139,20 @@ function submitWaitlist(): void {
   cursor: default;
 }
 
+.step-sub {
+  display: block;
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
 .step-circle {
   width: 30px;
   height: 30px;
-  border-radius: 50%;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  font-weight: 800;
+  font-weight: 700;
   background: var(--bg-muted);
   color: var(--text-secondary);
   flex-shrink: 0;
@@ -1639,58 +2195,43 @@ function submitWaitlist(): void {
   margin: 6px 0 4px;
 }
 
-.qty-stepper-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.qty-stepper {
-  display: inline-flex;
-  align-items: center;
-  gap: 14px;
-  padding: 6px 10px;
-  border-radius: 12px;
+.tier-window-pill {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: right;
 }
 
-.qty-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  border: 1px solid var(--border-strong);
-  background: #ffffff;
-  color: var(--text-primary);
-  display: grid;
-  place-items: center;
-  cursor: pointer;
+.tier-window-pill small {
+  font-size: 0.74rem;
+  color: var(--text-muted);
 }
 
-.qty-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.tier-window-pill strong {
+  font-size: 0.84rem;
+  color: var(--bg-dark);
 }
 
 .cat-select-card {
   padding: 0;
   overflow: hidden;
-  text-align: left;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
-  border: 2px solid var(--border-color);
-  transition: all 0.18s var(--ease-out);
+  border: 1.5px solid var(--border-color);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
 }
 
 .cat-select-card.selected {
   border-color: var(--hero-red);
-  box-shadow: 0 14px 28px -12px rgba(21, 128, 61, 0.3);
-  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
 }
 
 .cat-select-thumb {
-  aspect-ratio: 16 / 9;
+  aspect-ratio: 16 / 8.5;
   background: var(--bg-dark);
   overflow: hidden;
 }
@@ -1704,10 +2245,11 @@ function submitWaitlist(): void {
 }
 
 .cat-select-body {
-  padding: 20px;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
 }
 
 .cat-select-top {
@@ -1718,9 +2260,8 @@ function submitWaitlist(): void {
 }
 
 .cat-badge {
-  font-family: var(--font-display);
-  font-weight: 700;
-  font-size: 0.82rem;
+  font-weight: 600;
+  font-size: 0.78rem;
   color: var(--hero-red);
 }
 
@@ -1729,16 +2270,62 @@ function submitWaitlist(): void {
   color: var(--text-secondary);
 }
 
-.cat-price-row {
+.cat-counter-row {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
-  font-size: 1.48rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 0 6px;
+  margin-top: auto;
 }
 
-.cat-price-row small {
-  font-size: 0.8rem;
+.cat-price-col {
+  display: flex;
+  flex-direction: column;
+}
+
+.cat-price-num {
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.cat-price-col small {
+  font-size: 0.78rem;
   color: var(--text-muted);
+}
+
+.qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: var(--bg-muted);
+  border: 1px solid var(--border-color);
+}
+
+.qty-count {
+  min-width: 24px;
+  text-align: center;
+  font-size: 1rem;
+}
+
+.qty-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--text-primary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.qty-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
 .cat-meta-foot {
@@ -1762,82 +2349,169 @@ function submitWaitlist(): void {
 }
 
 .summary-total {
-  font-size: 1.55rem;
-  font-weight: 800;
+  font-size: 1.5rem;
+  font-weight: 700;
 }
 
+/* Step 2: Booker + Passenger Stack */
 .bio-layout {
   display: grid;
-  grid-template-columns: 1.35fr 0.85fr;
+  grid-template-columns: 1.42fr 0.78fr;
   gap: 24px;
   align-items: start;
 }
 
-.bio-form-col {
-  padding: 24px;
+.passenger-stack {
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
 
-.bio-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-.bio-header h2 {
-  margin-top: 6px;
-}
-
-.size-chart {
-  background: var(--bg-muted);
-  border-radius: 12px;
-  padding: 12px;
-  overflow-x: auto;
-}
-
-.size-chart table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.84rem;
-}
-
-.size-chart th,
-.size-chart td {
-  padding: 6px 10px;
-  text-align: left;
-  border-bottom: 1px solid var(--border-color);
-}
-
-.participant-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.form-fields {
+.buyer-contact-card,
+.passenger-card,
+.waiver-submit-card {
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
+.card-section-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.head-icon-wrap {
+  width: 38px;
+  height: 38px;
+  border-radius: 9px;
+  background: var(--bg-dark);
+  color: #86efac;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.card-section-head h2 {
+  font-size: 1.18rem;
+  margin: 5px 0 4px;
+}
+
+.size-guide-bar {
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.size-guide-bar strong {
+  display: block;
+  font-size: 0.9rem;
+}
+
+.size-chart-dual {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  padding-top: 8px;
+}
+
+.size-chart {
+  background: var(--bg-muted);
+  border-radius: 10px;
+  padding: 12px;
+  overflow-x: auto;
+}
+
+.size-chart strong {
+  font-size: 0.82rem;
+  margin-bottom: 6px;
+}
+
+.size-chart table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.size-chart th,
+.size-chart td {
+  padding: 5px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.passenger-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.passenger-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.passenger-num {
+  background: var(--bg-dark);
+  color: #86efac;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 7px;
+  white-space: nowrap;
+}
+
+.passenger-title-row h3 {
+  font-size: 1.06rem;
+  margin-bottom: 2px;
+}
+
+.same-buyer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--hero-red);
+  background: var(--bg-muted);
+  border: 1px solid var(--border-color);
+  padding: 6px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.form-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
 .chip-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 7px;
 }
 
 .choice-chip {
-  padding: 8px 14px;
-  border-radius: 10px;
-  border: 1.5px solid var(--border-color);
+  padding: 7px 13px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
   background: #ffffff;
   color: var(--text-secondary);
-  font-size: 0.86rem;
-  font-weight: 700;
+  font-size: 0.84rem;
+  font-weight: 600;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -1853,6 +2527,16 @@ function submitWaitlist(): void {
   color: #ffffff;
 }
 
+.buyer-fields-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 18px;
+}
+
+.buyer-name-span {
+  grid-column: 1 / -1;
+}
+
 .grid-3-tight {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -1860,13 +2544,74 @@ function submitWaitlist(): void {
 }
 
 .emergency-section {
-  background: var(--bg-muted);
+  background: #edf5f0;
   border: 1px solid var(--border-color);
-  border-radius: 14px;
-  padding: 16px;
+  border-radius: 12px;
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
+}
+
+.emergency-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid rgba(13, 66, 44, 0.1);
+}
+
+.emergency-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.emergency-title-group strong {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.emergency-sub {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.btn-autofill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  color: var(--hero-red);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-autofill:hover {
+  background: #f5faf7;
+  border-color: var(--hero-red);
+}
+
+.smtp-hint-alert {
+  margin-top: 10px;
+  padding: 11px 14px;
+  border-radius: 9px;
+  background: #fffbeb;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 .waiver-box {
@@ -1875,8 +2620,8 @@ function submitWaitlist(): void {
   gap: 10px;
   background: var(--bg-muted);
   padding: 12px 14px;
-  border-radius: 12px;
-  font-size: 0.85rem;
+  border-radius: 10px;
+  font-size: 0.86rem;
   cursor: pointer;
 }
 
@@ -1894,59 +2639,81 @@ function submitWaitlist(): void {
   border-top: 1px solid var(--border-color);
 }
 
+/* Sticky Manifest Sidebar */
 .sticky-preview {
   position: sticky;
   top: 88px;
+}
+
+.preview-summary {
+  padding: 18px 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
+  font-size: 0.86rem;
+}
+
+.manifest-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.95rem;
+  color: var(--text-primary);
 }
 
 .preview-caption {
   display: flex;
   flex-direction: column;
-  font-size: 0.82rem;
+  gap: 2px;
 }
 
 .preview-caption span {
+  font-size: 0.78rem;
   color: var(--text-muted);
 }
 
-.preview-summary {
-  padding: 14px 16px;
+.truncate-email {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.manifest-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  font-size: 0.88rem;
+}
+
+.manifest-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+  background: var(--bg-muted);
+  padding: 8px 10px;
+  border-radius: 8px;
+}
+
+.manifest-item strong {
+  display: block;
+  font-size: 0.82rem;
+}
+
+.manifest-item small {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+}
+
+.manifest-price {
+  font-size: 0.8rem;
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .ps-divider {
   border-top: 1px solid var(--border-color);
-  margin: 4px 0;
-}
-
-.rp-detail-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.racepack-confirm-list {
-  padding: 22px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.racepack-confirm-item {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  padding: 12px 14px;
-  background: var(--bg-muted);
-  border-radius: 12px;
+  margin: 2px 0;
 }
 
 .ps-row {
@@ -1959,12 +2726,13 @@ function submitWaitlist(): void {
 .ps-total {
   padding-top: 10px;
   border-top: 1px solid var(--border-color);
-  font-size: 1.08rem;
+  font-size: 1.04rem;
 }
 
+/* Step 3: Payment & Boarding-Pass E-Ticket */
 .guard-alert {
   background: #f0fdf4;
-  border: 1.5px solid #86efac;
+  border: 1px solid #86efac;
   color: #14532d;
   padding: 14px 18px;
   display: flex;
@@ -2008,13 +2776,6 @@ function submitWaitlist(): void {
   margin: 0;
 }
 
-.channel-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
 .channel-list {
   display: flex;
   flex-direction: column;
@@ -2027,7 +2788,7 @@ function submitWaitlist(): void {
   gap: 12px;
   padding: 13px 16px;
   border: 1.5px solid var(--border-color);
-  border-radius: 14px;
+  border-radius: 12px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -2040,7 +2801,7 @@ function submitWaitlist(): void {
 .channel-icon {
   width: 36px;
   height: 36px;
-  border-radius: 10px;
+  border-radius: 9px;
   background: var(--bg-muted);
   color: var(--bg-dark);
   display: grid;
@@ -2057,6 +2818,13 @@ function submitWaitlist(): void {
   flex: 1;
 }
 
+.channel-top {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
 .channel-fee {
   font-size: 0.82rem;
   font-weight: 700;
@@ -2066,7 +2834,7 @@ function submitWaitlist(): void {
 .card-sandbox-box {
   background: var(--bg-muted);
   padding: 14px;
-  border-radius: 12px;
+  border-radius: 10px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2076,7 +2844,7 @@ function submitWaitlist(): void {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  font-size: 0.9rem;
+  font-size: 0.88rem;
 }
 
 .strike-inline {
@@ -2097,7 +2865,7 @@ function submitWaitlist(): void {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  font-size: 0.84rem;
+  font-size: 0.83rem;
 }
 
 .checkout-head {
@@ -2116,39 +2884,48 @@ function submitWaitlist(): void {
   background: #fef3c7;
   color: #92400e;
   padding: 8px 14px;
-  border-radius: 12px;
+  border-radius: 10px;
   text-align: right;
 }
 
 .expiry-box small {
   display: block;
   font-size: 0.72rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .expiry-box strong {
-  font-size: 1.2rem;
+  font-size: 1.15rem;
 }
 
 .amount-banner {
   background: var(--bg-dark);
   color: #ffffff;
   padding: 16px 18px;
-  border-radius: 14px;
+  border-radius: 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.amount-email-note {
+  display: block;
+  font-size: 0.75rem;
+  color: #a7f3d0;
+  margin-top: 2px;
 }
 
 .amount-banner strong {
-  font-size: 1.4rem;
+  font-size: 1.35rem;
   color: #dcfce7;
 }
 
 .va-box {
   background: var(--bg-muted);
   border: 1.5px dashed var(--border-strong);
-  border-radius: 14px;
+  border-radius: 12px;
   padding: 16px;
   display: flex;
   justify-content: space-between;
@@ -2158,9 +2935,9 @@ function submitWaitlist(): void {
 }
 
 .va-number {
-  font-size: 1.5rem;
-  font-weight: 800;
-  letter-spacing: 0.06em;
+  font-size: 1.45rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
   margin-top: 4px;
 }
 
@@ -2176,44 +2953,243 @@ function submitWaitlist(): void {
   gap: 10px;
 }
 
-.retry-box {
-  background: var(--status-danger-soft);
-  padding: 12px;
-  border-radius: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
+/* Paid E-Ticket & Email Preview */
 .paid-view {
   display: flex;
   flex-direction: column;
   gap: 20px;
 }
 
-.paid-banner {
-  padding: 22px 24px;
+.email-dispatched-banner {
+  padding: 24px;
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
+  flex-direction: column;
   gap: 16px;
 }
 
-.paid-banner h2 {
-  margin: 6px 0 4px;
+.edb-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.edb-main h2 {
+  font-size: 1.35rem;
+  margin-bottom: 4px;
 }
 
 .paid-actions {
   display: flex;
   flex-wrap: wrap;
+  gap: 8px;
+}
+
+.resend-email-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-color);
+}
+
+.resend-email-row .input {
+  max-width: 320px;
+}
+
+.email-inbox-preview {
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow: hidden;
+  background: #f8faf9;
+}
+
+.eip-meta {
+  padding: 12px 16px;
+  background: var(--bg-muted);
+  border-bottom: 1px solid var(--border-color);
+  font-size: 0.82rem;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.eip-frame {
+  width: 100%;
+  height: 620px;
+  border: none;
+  background: #f2f7f4;
+  display: block;
+}
+
+/* Boarding-Pass Style E-Tickets */
+.eticket-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.boarding-ticket {
+  display: grid;
+  grid-template-columns: 1fr 205px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+}
+
+.bt-main {
+  padding: 22px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bt-top-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.bt-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--hero-red);
+}
+
+.bt-seq {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.bt-holder-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.bt-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-bottom: 2px;
+}
+
+.bt-holder-name {
+  font-size: 1.32rem;
+  letter-spacing: -0.02em;
+}
+
+.bt-pnr-box {
+  text-align: right;
+}
+
+.bt-pnr {
+  font-size: 1.15rem;
+  color: var(--bg-dark);
+  background: var(--bg-muted);
+  padding: 3px 10px;
+  border-radius: 6px;
+}
+
+.bt-info-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  background: var(--bg-muted);
+  padding: 12px 14px;
+  border-radius: 10px;
+}
+
+.bt-info-grid strong {
+  font-size: 0.86rem;
+  color: var(--text-primary);
+}
+
+.bt-footer-note {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.bt-stub {
+  background: #f5faf7;
+  border-left: 2px dashed var(--border-strong);
+  padding: 18px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   gap: 10px;
 }
 
-.bib-pass-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
-  gap: 20px;
+.bt-dl-btn {
+  width: 100%;
+  justify-content: center;
+  background: #ffffff;
+}
+
+.lookup-bar {
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.lookup-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.lookup-copy strong {
+  font-size: 0.9rem;
+}
+
+.lookup-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: min(100%, 300px);
+  max-width: 440px;
+}
+
+.lookup-err {
+  width: 100%;
+  margin: 0;
+}
+
+.sync-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-color);
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+
+  .boarding-ticket {
+    break-inside: avoid;
+    box-shadow: none;
+    border: 1.5px solid #04291d;
+    margin-bottom: 16px;
+  }
 }
 
 @media (max-width: 920px) {
@@ -2223,12 +3199,29 @@ function submitWaitlist(): void {
     grid-template-columns: 1fr;
   }
 
-  .grid-3-tight {
+  .grid-3-tight,
+  .buyer-fields-grid,
+  .size-chart-dual {
     grid-template-columns: 1fr;
+  }
+
+  .bt-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .sticky-preview {
     position: static;
+  }
+}
+
+@media (max-width: 720px) {
+  .boarding-ticket {
+    grid-template-columns: 1fr;
+  }
+
+  .bt-stub {
+    border-left: none;
+    border-top: 2px dashed var(--border-strong);
   }
 }
 
@@ -2248,10 +3241,11 @@ function submitWaitlist(): void {
   }
 
   .gate-countdown {
-    font-size: 1.4rem;
+    font-size: 1.35rem;
   }
 
-  .gate-preview-prices {
+  .gate-preview-prices,
+  .alert-flow-steps {
     width: 100%;
     display: grid;
     grid-template-columns: 1fr;
@@ -2262,25 +3256,31 @@ function submitWaitlist(): void {
     min-width: 0;
   }
 
-  .waitlist-card {
+  .waitlist-card,
+  .buyer-contact-card,
+  .passenger-card,
+  .waiver-submit-card {
     padding: 18px;
     gap: 14px;
   }
 
-  .waitlist-form-head {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
+  .waitlist-form-head,
   .waitlist-actions,
-  .waitlist-left-actions {
+  .waitlist-left-actions,
+  .form-footer,
+  .lookup-bar,
+  .lookup-controls,
+  .sync-status-bar {
     flex-direction: column;
     align-items: stretch;
     width: 100%;
   }
 
   .waitlist-actions .btn,
-  .waitlist-left-actions .btn {
+  .waitlist-left-actions .btn,
+  .form-footer .btn,
+  .lookup-controls .btn,
+  .sync-status-bar .btn {
     width: 100%;
   }
 
@@ -2291,25 +3291,11 @@ function submitWaitlist(): void {
   }
 
   .tier-banner,
-  .summary-bar,
-  .paid-banner {
+  .summary-bar {
     padding: 16px;
   }
 
-  .bio-form-col {
-    padding: 18px;
-  }
-
-  .form-footer {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .form-footer .btn {
-    width: 100%;
-  }
-
-  .bib-pass-grid {
+  .bt-info-grid {
     grid-template-columns: 1fr;
   }
 }

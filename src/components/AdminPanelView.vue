@@ -1,23 +1,27 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { ArrowLeft, Download, LogOut } from 'lucide-vue-next'
+import { computed, onMounted, ref } from 'vue'
+import { ArrowLeft, Download, LogOut, Mail } from 'lucide-vue-next'
 import TimeSimulatorBar from '@/components/TimeSimulatorBar.vue'
 import {
   ADULT_JERSEY_CHART,
   DEFAULT_EVENT_INFO,
   KIDS_JERSEY_CHART,
 } from '@/data/defaultConfig'
-import { buildSamplePgPayload } from '@/services/paymentGateway'
 import { useFunrunStore } from '@/stores/funrunStore'
-import type { JerseySize, PricingTier } from '@/types/funrun'
+import type { JerseySize, PricingTier, RaceCategory } from '@/types/funrun'
 import { formatDateTimeID, formatIDR, getTierStatus, toLocalDateTimeInput } from '@/utils/pricing'
 
 const store = useFunrunStore()
-const activeTab = ref<'pricing' | 'participants' | 'pg'>('pricing')
+const activeTab = ref<'tickets' | 'participants'>('tickets')
 const participantSearch = ref('')
 const savedNotice = ref('')
 const pinInput = ref('')
 const pinError = ref('')
+const isSubmittingPin = ref(false)
+
+onMounted(() => {
+  void store.checkAdminSession()
+})
 
 function showNotice(msg: string): void {
   savedNotice.value = msg
@@ -26,19 +30,31 @@ function showNotice(msg: string): void {
   }, 2400)
 }
 
-function submitPin(): void {
+async function submitPin(): Promise<void> {
+  if (isSubmittingPin.value) return
   if (store.adminLockoutRemainingSec.value > 0) {
     pinError.value = `Terlalu banyak percobaan gagal. Coba lagi dalam ${store.adminLockoutRemainingSec.value} detik.`
     return
   }
-  if (store.loginAdmin(pinInput.value)) {
-    pinError.value = ''
-    pinInput.value = ''
-  } else if (store.adminLockoutRemainingSec.value > 0) {
-    pinError.value = `Batas percobaan PIN terlampaui. Akun dikunci selama ${store.adminLockoutRemainingSec.value} detik.`
-  } else {
-    pinError.value = `PIN salah. Gunakan PIN demo "${DEFAULT_EVENT_INFO.demoAdminPin}".`
+
+  isSubmittingPin.value = true
+  pinError.value = ''
+  try {
+    const res = await store.loginAdmin(pinInput.value)
+    if (res.ok) {
+      pinError.value = ''
+      pinInput.value = ''
+    } else {
+      pinError.value = res.error || 'PIN Admin tidak sesuai.'
+    }
+  } finally {
+    isSubmittingPin.value = false
   }
+}
+
+function saveQuotaEdit(cat: RaceCategory): void {
+  store.updateCategoryQuota(cat.id, cat.quota)
+  showNotice(`Kuota tiket "${cat.name}" disimpan (${cat.quota} slot).`)
 }
 
 function addNewTier(): void {
@@ -53,40 +69,43 @@ function addNewTier(): void {
     startAt: toLocalDateTimeInput(start),
     endAt: toLocalDateTimeInput(end),
     enabled: true,
-    highlightColor: '#E11D48',
+    highlightColor: '#0D6E42',
     prices: { funrun: 165000, kiddash: 115000 },
   }
   store.addTier(tier)
-  showNotice('Gelombang jadwal baru ditambahkan.')
+  showNotice('Gelombang harga baru ditambahkan.')
 }
 
 function saveTierEdit(tier: PricingTier): void {
   store.updateTier(tier)
-  showNotice(`Jadwal "${tier.name}" tersimpan.`)
+  showNotice(`Harga & jadwal "${tier.name}" tersimpan.`)
 }
 
 const stats = computed(() => {
   let revenuePaid = 0
   let funRunPaid = 0
   let kidDashPaid = 0
-  let pendingCount = 0
 
   for (const order of store.orders.value) {
     if (order.payment.status === 'PAID') {
       revenuePaid += order.totalAmount
-      if (order.categoryId === 'funrun') funRunPaid += order.quantity
-      if (order.categoryId === 'kiddash') kidDashPaid += order.quantity
-    } else if (order.payment.status === 'PENDING') {
-      pendingCount += 1
+      for (const p of order.participants) {
+        const pCat = p.categoryId ?? order.categoryId
+        if (pCat === 'funrun') funRunPaid += 1
+        if (pCat === 'kiddash') kidDashPaid += 1
+      }
     }
   }
+
+  const funRunQuota = store.categories.value.find((c) => c.id === 'funrun')?.quota ?? 0
+  const kidDashQuota = store.categories.value.find((c) => c.id === 'kiddash')?.quota ?? 0
 
   return {
     revenuePaid,
     funRunPaid,
+    funRunQuota,
     kidDashPaid,
-    pendingCount,
-    blockedAttempts: store.guardLogs.value.length,
+    kidDashQuota,
   }
 })
 
@@ -94,6 +113,10 @@ const allParticipantRows = computed(() => {
   const q = participantSearch.value.trim().toLowerCase()
   const rows: Array<{
     orderId: string
+    bookingCode: string
+    ticketNumber: string
+    eticketSent: boolean
+    buyerEmail: string
     status: string
     categoryName: string
     tierName: string
@@ -102,26 +125,30 @@ const allParticipantRows = computed(() => {
     bibName: string
     jerseySize: JerseySize
     bloodType: string
-    emergency: string
     totalAmount: number
   }> = []
 
   for (const order of store.orders.value) {
     for (const p of order.participants) {
       const bibNumber = p.assignedBibNumber ?? 'BELUM TERBIT'
-      const hay = `${order.orderId} ${bibNumber} ${p.fullName} ${p.bibName} ${p.email}`.toLowerCase()
+      const ticketNumber = p.ticketNumber ?? '-'
+      const hay =
+        `${order.bookingCode} ${order.orderId} ${ticketNumber} ${bibNumber} ${p.fullName} ${p.bibName} ${order.buyer.email} ${p.email}`.toLowerCase()
       if (q && !hay.includes(q)) continue
       rows.push({
         orderId: order.orderId,
+        bookingCode: order.bookingCode,
+        ticketNumber,
+        eticketSent: order.eticket?.status === 'SENT',
+        buyerEmail: order.buyer.email,
         status: order.payment.status,
-        categoryName: order.categoryName,
+        categoryName: p.categoryName ?? order.categoryName,
         tierName: order.tierName,
         bibNumber,
         fullName: p.fullName,
         bibName: p.bibName,
         jerseySize: p.jerseySize,
         bloodType: p.bloodType,
-        emergency: `${p.emergencyName} (${p.emergencyPhone})`,
         totalAmount: order.totalAmount,
       })
     }
@@ -162,14 +189,9 @@ function downloadCsv(): void {
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url
-  link.download = `peserta-bib-jtownfunrun-${new Date().toISOString().slice(0, 10)}.csv`
+  link.download = `peserta-tiket-jtown-${new Date().toISOString().slice(0, 10)}.csv`
   link.click()
   URL.revokeObjectURL(url)
-}
-
-function savePgSettings(): void {
-  store.updatePgConfig(store.pgConfig.value)
-  showNotice('Konfigurasi SNAP BI Bank Mandiri tersimpan.')
 }
 
 function confirmPendingManually(orderId: string): void {
@@ -177,13 +199,14 @@ function confirmPendingManually(orderId: string): void {
   if (res.blocked && res.message) {
     showNotice(res.message)
   } else {
-    showNotice(`Order ${orderId} dikonfirmasi LUNAS & BIB terbit.`)
+    showNotice(`Order ${orderId} dikonfirmasi LUNAS & E-Ticket diterbitkan.`)
   }
 }
 
-const samplePayloadJson = computed(() =>
-  buildSamplePgPayload(store.orders.value[0], store.pgConfig.value),
-)
+async function resendETicketFromAdmin(orderId: string): Promise<void> {
+  const res = await store.resendOrderETicketEmail(orderId)
+  showNotice(res.message)
+}
 </script>
 
 <template>
@@ -192,7 +215,7 @@ const samplePayloadJson = computed(() =>
     <header class="admin-topbar">
       <div class="container admin-topbar-inner">
         <div class="admin-brand">
-          <span class="admin-badge">ADMIN DASHBOARD</span>
+          <span class="admin-badge">ADMIN TIKET</span>
           <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
         </div>
 
@@ -203,7 +226,7 @@ const samplePayloadJson = computed(() =>
             @click="store.switchPortal('buyer')"
           >
             <ArrowLeft :size="15" />
-            <span>Buka Portal Pembelian</span>
+            <span>Lihat Halaman Publik</span>
           </button>
           <button
             v-if="store.isAdminAuthenticated.value"
@@ -221,36 +244,50 @@ const samplePayloadJson = computed(() =>
     <!-- PIN LOGIN GATE -->
     <main v-if="!store.isAdminAuthenticated.value" class="container admin-gate-wrap">
       <form class="card-elevated admin-gate-card" @submit.prevent="submitPin">
-        <span class="badge badge-coral">AKSES KHUSUS PANITIA</span>
-        <h1>Masuk Dashboard Pengaturan Admin</h1>
+        <span class="badge badge-coral">AKSES PANITIA</span>
+        <h1>Masuk Panel Pengaturan Tiket</h1>
         <p class="field-hint">
-          Halaman ini terpisah dari portal pembelian peserta. Masukkan PIN Panitia untuk mengatur
-          jam harga, memantau peserta BIB, dan melihat log proteksi double-payment.
+          Masukkan PIN Panitia untuk mengatur status penjualan, kuota tiket, jadwal gelombang harga,
+          serta rekap pembeli tiket.
         </p>
 
         <div class="field-group">
-          <label class="field-label" for="admin-pin">PIN Admin (Demo: {{ DEFAULT_EVENT_INFO.demoAdminPin }})</label>
+          <label class="field-label" for="admin-pin">PIN / Kata Sandi Admin</label>
           <input
             id="admin-pin"
             v-model="pinInput"
             type="password"
+            autocomplete="current-password"
             class="input mono"
-            placeholder="Masukkan PIN..."
+            placeholder="Masukkan PIN Admin dari .env / Vercel..."
+            :disabled="isSubmittingPin || store.isCheckingAdminSession.value"
             autofocus
           />
           <span v-if="pinError" class="field-error">{{ pinError }}</span>
         </div>
 
-        <button type="submit" class="btn btn-primary btn-lg">Masuk ke Dashboard Admin</button>
+        <button
+          type="submit"
+          class="btn btn-primary btn-lg"
+          :disabled="isSubmittingPin || store.isCheckingAdminSession.value"
+        >
+          {{
+            store.isCheckingAdminSession.value
+              ? 'Memeriksa Sesi...'
+              : isSubmittingPin
+                ? 'Memverifikasi PIN...'
+                : 'Masuk ke Panel Tiket'
+          }}
+        </button>
       </form>
     </main>
 
-    <!-- AUTHENTICATED ADMIN WORKSPACE -->
+    <!-- AUTHENTICATED ADMIN WORKSPACE (TICKETS & PRICING ONLY) -->
     <main v-else class="container admin-page">
       <div class="admin-head card">
         <div>
-          <span class="badge badge-lime">PANEL KONTROL PANITIA</span>
-          <h1>Manajemen Jadwal Tiket, BIB &amp; Bank Mandiri SNAP BI</h1>
+          <span class="badge badge-lime">MANAJEMEN TIKET PANITIA</span>
+          <h1>Pengaturan Tiket &amp; Harga Tiket</h1>
         </div>
         <div class="admin-head-actions">
           <span v-if="savedNotice" class="badge badge-success">{{ savedNotice }}</span>
@@ -260,7 +297,7 @@ const samplePayloadJson = computed(() =>
         </div>
       </div>
 
-      <!-- SALES MODE CONTROL CARD -->
+      <!-- SALES STATUS CONTROL CARD -->
       <div class="card sales-control-card">
         <div>
           <div class="sales-title-row">
@@ -285,9 +322,8 @@ const samplePayloadJson = computed(() =>
             </span>
           </div>
           <p class="field-hint">
-            Saat ini penjualan diatur sebagai <strong>{{ store.salesMode.value.toUpperCase() }}</strong>.
-            Ubah ke <em>Buka Penjualan Sekarang</em> atau <em>Otomatis Sesuai Jadwal</em> kapan
-            saja siap launching.
+            Mode aktif: <strong>{{ store.salesMode.value.toUpperCase() }}</strong>. Pilih status
+            penjualan tiket yang tampil ke peserta.
           </p>
         </div>
         <div class="sales-control-btns">
@@ -295,7 +331,10 @@ const samplePayloadJson = computed(() =>
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'coming_soon' ? 'btn-bank' : 'btn-outline'"
-            @click="store.setSalesMode('coming_soon'); showNotice('Mode penjualan diset ke Coming Soon.')"
+            @click="
+              store.setSalesMode('coming_soon');
+              showNotice('Mode penjualan diset ke Coming Soon.')
+            "
           >
             Coming Soon
           </button>
@@ -303,7 +342,10 @@ const samplePayloadJson = computed(() =>
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'auto' ? 'btn-dark' : 'btn-outline'"
-            @click="store.setSalesMode('auto'); showNotice('Mode penjualan diset Otomatis Sesuai Jadwal Jam.')"
+            @click="
+              store.setSalesMode('auto');
+              showNotice('Mode penjualan mengikuti jadwal gelombang otomatis.')
+            "
           >
             Otomatis Sesuai Jadwal
           </button>
@@ -315,8 +357,8 @@ const samplePayloadJson = computed(() =>
               store.setSalesMode('open');
               showNotice(
                 store.lastBroadcast.value
-                  ? `Penjualan DIBUKA & notifikasi dikirim ke ${store.lastBroadcast.value.recipientCount} pendaftar alert!`
-                  : 'Penjualan tiket resmi DIBUKA!',
+                  ? `Penjualan DIBUKA & notifikasi tercatat ke ${store.lastBroadcast.value.recipientCount} pendaftar waitlist.`
+                  : 'Penjualan tiket resmi DIBUKA.',
               )
             "
           >
@@ -326,43 +368,45 @@ const samplePayloadJson = computed(() =>
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'closed' ? 'btn-primary' : 'btn-outline'"
-            @click="store.setSalesMode('closed'); showNotice('Penjualan tiket DITUTUP.')"
+            @click="
+              store.setSalesMode('closed');
+              showNotice('Penjualan tiket DITUTUP.')
+            "
           >
             Tutup Penjualan
           </button>
         </div>
       </div>
 
-      <!-- KPI CARDS -->
+      <!-- KPI RINGKASAN TIKET -->
       <div class="kpi-grid">
         <div class="card kpi-card">
-          <small>Total Pendapatan Lunas</small>
+          <small>Total Pendapatan Tiket Lunas</small>
           <strong class="mono">{{ formatIDR(stats.revenuePaid) }}</strong>
         </div>
         <div class="card kpi-card">
-          <small>Fun Run (Dewasa) Lunas</small>
-          <strong class="mono">{{ stats.funRunPaid }} pelari</strong>
+          <small>Tiket Fun Run 5K Terjual</small>
+          <strong class="mono">{{ stats.funRunPaid }} / {{ stats.funRunQuota }}</strong>
         </div>
         <div class="card kpi-card">
-          <small>Kids Dash (1K) Lunas</small>
-          <strong class="mono">{{ stats.kidDashPaid }} anak</strong>
+          <small>Tiket Kids Dash 1K Terjual</small>
+          <strong class="mono">{{ stats.kidDashPaid }} / {{ stats.kidDashQuota }}</strong>
         </div>
         <div class="card kpi-card">
-          <small>Waitlist / Guard Block</small>
-          <strong class="mono">
-            {{ store.waitlist.value.length }} / {{ stats.blockedAttempts }}
-          </strong>
+          <small>Pendaftar Waitlist Alert</small>
+          <strong class="mono">{{ store.waitlist.value.length }} orang</strong>
         </div>
       </div>
 
+      <!-- 2 FOCUSED TABS ONLY: TICKETS/PRICING & BUYERS/PARTICIPANTS -->
       <div class="admin-tabs">
         <button
           type="button"
           class="btn btn-sm"
-          :class="activeTab === 'pricing' ? 'btn-dark' : 'btn-outline'"
-          @click="activeTab = 'pricing'"
+          :class="activeTab === 'tickets' ? 'btn-dark' : 'btn-outline'"
+          @click="activeTab = 'tickets'"
         >
-          Jadwal &amp; Harga per Jam
+          Kuota &amp; Harga Tiket
         </button>
         <button
           type="button"
@@ -370,27 +414,60 @@ const samplePayloadJson = computed(() =>
           :class="activeTab === 'participants' ? 'btn-dark' : 'btn-outline'"
           @click="activeTab = 'participants'"
         >
-          Peserta &amp; Nomor BIB ({{ allParticipantRows.length }})
-        </button>
-        <button
-          type="button"
-          class="btn btn-sm"
-          :class="activeTab === 'pg' ? 'btn-dark' : 'btn-outline'"
-          @click="activeTab = 'pg'"
-        >
-          PG Bank &amp; Anti Double-Pay ({{ store.guardLogs.value.length }})
+          Data Pembeli Tiket &amp; Waitlist ({{ allParticipantRows.length }})
         </button>
       </div>
 
-      <!-- TAB 1: PRICING SCHEDULE & TIME SIMULATOR -->
-      <section v-if="activeTab === 'pricing'" class="tab-content">
+      <!-- TAB 1: KUOTA TIKET & JADWAL HARGA TIKET -->
+      <section v-if="activeTab === 'tickets'" class="tab-content">
+        <!-- PENGATURAN KUOTA TIKET PER KATEGORI -->
+        <div class="card quota-config-card">
+          <div>
+            <h3>Kuota Tiket per Kategori</h3>
+            <p class="field-hint">
+              Atur batas maksimum jumlah tiket yang dijual untuk masing-masing kategori lari.
+            </p>
+          </div>
+
+          <div class="grid-2">
+            <div
+              v-for="cat in store.categories.value"
+              :key="cat.id"
+              class="quota-item-box"
+            >
+              <div class="quota-item-head">
+                <div>
+                  <strong>{{ cat.name }} &middot; {{ cat.distanceLabel }}</strong>
+                  <span class="field-hint">
+                    Terjual lunas: {{ cat.registeredCount }} &middot; Sisa tersedia:
+                    {{ store.getAvailableQuota(cat.id) }} slot
+                  </span>
+                </div>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Total Kuota Tiket</label>
+                <input
+                  v-model.number="cat.quota"
+                  type="number"
+                  min="1"
+                  step="10"
+                  class="input mono"
+                  @change="saveQuotaEdit(cat)"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SIMULASI WAKTU GELOMBANG HARGA -->
         <div class="card sim-control-card">
           <div>
-            <strong>Simulasi Jam Sistem (Uji Perpindahan Early Bird / Presale)</strong>
+            <strong>Cek Simulasi Perpindahan Jam Harga (Early Bird / Presale / Reguler)</strong>
             <p class="field-hint">
-              Jam aktif saat ini:
+              Jam efektif saat ini:
               <strong class="mono">{{ formatDateTimeID(store.effectiveNowMs.value) }}</strong> —
-              Tier aktif:
+              Gelombang aktif:
               <span class="badge badge-coral">{{ store.pricingState.value.activeTier.name }}</span>
             </p>
           </div>
@@ -410,19 +487,19 @@ const samplePayloadJson = computed(() =>
               class="btn btn-sm btn-outline"
               @click="store.jumpToTier(t.id)"
             >
-              Lompat ke {{ t.tag }}
+              Cek {{ t.tag }}
             </button>
           </div>
         </div>
 
         <div class="tier-editor-header">
-          <h3>Daftar Jendela Jam &amp; Harga Tiket (Fun Run 5K &amp; Kids Dash 1K)</h3>
+          <h3>Jadwal Gelombang &amp; Harga Tiket (Fun Run 5K &amp; Kids Dash 1K)</h3>
           <div class="tier-editor-btns">
             <button type="button" class="btn btn-outline btn-sm" @click="store.resetTiersToDefault()">
-              Reset Jam Default
+              Reset Harga Default
             </button>
             <button type="button" class="btn btn-primary btn-sm" @click="addNewTier">
-              + Tambah Gelombang Jam
+              + Tambah Gelombang Harga
             </button>
           </div>
         </div>
@@ -491,7 +568,7 @@ const samplePayloadJson = computed(() =>
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Harga Fun Run Dewasa (Rp)</label>
+                <label class="field-label">Harga Fun Run 5K (Rp)</label>
                 <input
                   v-model.number="tier.prices.funrun"
                   type="number"
@@ -515,10 +592,10 @@ const samplePayloadJson = computed(() =>
         </div>
       </section>
 
-      <!-- TAB 2: PARTICIPANTS & BIB REGISTRY -->
-      <section v-else-if="activeTab === 'participants'" class="tab-content">
+      <!-- TAB 2: DATA PEMBELI TIKET, BIB & WAITLIST -->
+      <section v-else class="tab-content">
         <div class="card jersey-recap-bar">
-          <strong>Rekap Jersey Lunas (Dewasa &amp; Anak):</strong>
+          <strong>Rekap Ukuran Jersey Tiket Lunas:</strong>
           <div class="jersey-pills">
             <span v-for="sz in allJerseySizes" :key="sz" class="badge badge-neutral">
               {{ sz }}: {{ jerseyRecap[sz] }}
@@ -531,11 +608,11 @@ const samplePayloadJson = computed(() =>
             v-model="participantSearch"
             type="search"
             class="input"
-            placeholder="Filter nama peserta, Order ID, email, atau nomor BIB (FR/KD)..."
+            placeholder="Cari Kode Booking, nama peserta, email, atau nomor BIB (FR/KD)..."
           />
           <button type="button" class="btn btn-dark" @click="downloadCsv">
             <Download :size="16" />
-            <span>Export Data BIB (.CSV)</span>
+            <span>Export Data Tiket (.CSV)</span>
           </button>
         </div>
 
@@ -543,20 +620,31 @@ const samplePayloadJson = computed(() =>
           <table class="data-table">
             <thead>
               <tr>
-                <th>BIB</th>
-                <th>Order ID</th>
-                <th>Peserta &amp; Nama BIB</th>
-                <th>Kategori &amp; Tier</th>
+                <th>BIB / E-Ticket</th>
+                <th>Kode Booking</th>
+                <th>Pemegang Tiket</th>
+                <th>Kategori &amp; Gelombang</th>
                 <th>Jersey / Darah</th>
-                <th>Kontak Darurat / Wali</th>
-                <th>Status PG</th>
+                <th>Email Pemesan</th>
+                <th>Status Tiket</th>
                 <th>Aksi</th>
               </tr>
             </thead>
             <tbody>
+              <tr v-if="allParticipantRows.length === 0">
+                <td colspan="8" class="field-hint" style="text-align: center; padding: 24px">
+                  Belum ada data pemesanan tiket.
+                </td>
+              </tr>
               <tr v-for="(row, i) in allParticipantRows" :key="`${row.orderId}-${i}`">
-                <td class="mono"><strong>{{ row.bibNumber }}</strong></td>
-                <td class="mono">{{ row.orderId }}</td>
+                <td class="mono">
+                  <strong>{{ row.bibNumber }}</strong>
+                  <div class="field-hint">{{ row.ticketNumber }}</div>
+                </td>
+                <td class="mono">
+                  <strong>{{ row.bookingCode }}</strong>
+                  <div class="field-hint">{{ row.orderId }}</div>
+                </td>
                 <td>
                   <strong>{{ row.fullName }}</strong>
                   <div class="field-hint">BIB: {{ row.bibName }}</div>
@@ -566,7 +654,10 @@ const samplePayloadJson = computed(() =>
                   <small class="field-hint">{{ row.tierName }} • {{ formatIDR(row.totalAmount) }}</small>
                 </td>
                 <td>{{ row.jerseySize }} / Gol. {{ row.bloodType }}</td>
-                <td class="field-hint">{{ row.emergency }}</td>
+                <td>
+                  <div>{{ row.buyerEmail }}</div>
+                  <span v-if="row.eticketSent" class="badge badge-success">E-Ticket Terkirim</span>
+                </td>
                 <td>
                   <span
                     class="badge"
@@ -590,6 +681,15 @@ const samplePayloadJson = computed(() =>
                   >
                     Konfirmasi Lunas
                   </button>
+                  <button
+                    v-else-if="row.status === 'PAID'"
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    @click="resendETicketFromAdmin(row.orderId)"
+                  >
+                    <Mail :size="13" />
+                    <span>Kirim E-Ticket</span>
+                  </button>
                   <span v-else class="field-hint">-</span>
                 </td>
               </tr>
@@ -600,10 +700,9 @@ const samplePayloadJson = computed(() =>
         <div class="card waitlist-admin-card">
           <div class="waitlist-admin-head">
             <div>
-              <h3>Daftar Pengingat / Alert Pembukaan ({{ store.waitlist.value.length }})</h3>
+              <h3>Daftar Pengingat / Waitlist Pembukaan Tiket ({{ store.waitlist.value.length }})</h3>
               <p class="field-hint">
-                Otomatis mendapat pemberitahuan saat status penjualan dibuka, atau kirim WA langsung
-                per peserta.
+                Calon pembeli yang meminta pengingat saat penjualan tiket dibuka.
               </p>
             </div>
             <button
@@ -668,165 +767,6 @@ const samplePayloadJson = computed(() =>
           </div>
         </div>
       </section>
-
-      <!-- TAB 3: PG BANK & ANTI DOUBLE-PAY AUDIT -->
-      <section v-else-if="activeTab === 'pg'" class="tab-content">
-        <div class="pg-admin-grid">
-          <div class="card pg-form-card">
-            <h3>Pengaturan Koneksi SNAP BI — Bank Mandiri</h3>
-            <p class="field-hint">
-              Gunakan mode <strong>Sandbox</strong> selama pengujian. Saat endpoint Open API Bank
-              Mandiri (Kopra / Multipayment) aktif, ubah ke <strong>Production</strong>. Demi
-              keamanan, <code>Client Secret</code> &amp; <code>RSA Private Key</code> disimpan di
-              environment server backend, bukan di browser.
-            </p>
-
-            <div class="grid-2">
-              <div class="field-group">
-                <label class="field-label">Mode Gateway</label>
-                <select v-model="store.pgConfig.value.mode" class="select" @change="savePgSettings">
-                  <option value="sandbox">Sandbox (Simulasi SNAP BI Mandiri)</option>
-                  <option value="production">Production (Live API HTTPS)</option>
-                </select>
-              </div>
-              <div class="field-group">
-                <label class="field-label">Bank Mitra Utama</label>
-                <input
-                  v-model="store.pgConfig.value.partnerBankName"
-                  type="text"
-                  class="input"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">Kode Biller / Perusahaan Mandiri</label>
-                <input
-                  v-model="store.pgConfig.value.billerCode"
-                  type="text"
-                  maxlength="8"
-                  class="input mono"
-                  placeholder="89508"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">SNAP BI CHANNEL-ID</label>
-                <input
-                  v-model="store.pgConfig.value.snapChannelId"
-                  type="text"
-                  maxlength="8"
-                  class="input mono"
-                  placeholder="95221"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">SNAP API Base URL</label>
-                <input
-                  v-model="store.pgConfig.value.apiBaseUrl"
-                  type="url"
-                  class="input mono"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">Partner / Merchant ID (X-PARTNER-ID)</label>
-                <input
-                  v-model="store.pgConfig.value.merchantId"
-                  type="text"
-                  class="input mono"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">Public Client Key (X-CLIENT-KEY)</label>
-                <input
-                  v-model="store.pgConfig.value.clientKey"
-                  type="text"
-                  class="input mono"
-                  @change="savePgSettings"
-                />
-              </div>
-              <div class="field-group">
-                <label class="field-label">Webhook Callback URL</label>
-                <input
-                  v-model="store.pgConfig.value.webhookUrl"
-                  type="url"
-                  class="input mono"
-                  @change="savePgSettings"
-                />
-              </div>
-            </div>
-
-            <h4>Channel Pembayaran &amp; Biaya Admin</h4>
-            <div class="channel-config-list">
-              <div
-                v-for="ch in store.pgConfig.value.channels"
-                :key="ch.id"
-                class="channel-config-row"
-              >
-                <label class="toggle-inline">
-                  <input v-model="ch.enabled" type="checkbox" @change="savePgSettings" />
-                  <strong>{{ ch.name }}</strong>
-                </label>
-                <div class="fee-input-wrap">
-                  <span class="field-hint">Admin (Rp)</span>
-                  <input
-                    v-model.number="ch.adminFee"
-                    type="number"
-                    step="500"
-                    class="input mono fee-input"
-                    @change="savePgSettings"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div class="card pg-doc-card">
-            <h3>Spesifikasi Kontrak API SNAP BI Bank Mandiri</h3>
-            <p class="field-hint">
-              Format payload standar <code>/v1.0/transfer-va/create-va</code> Bank Mandiri dengan
-              <code>X-PARTNER-ID</code>, <code>X-EXTERNAL-ID</code>, dan <code>X-SIGNATURE</code>:
-            </p>
-            <pre class="payload-pre mono">{{ samplePayloadJson }}</pre>
-          </div>
-        </div>
-
-        <div class="card guard-log-card">
-          <h3>Log Proteksi Anti Pembayaran Ganda ({{ store.guardLogs.value.length }})</h3>
-          <p class="field-hint">
-            Setiap percobaan klik berulang, pengajuan ganda dengan kontak sama, atau settlement ulang
-            pada transaksi lunas tercatat di sini.
-          </p>
-          <div v-if="store.guardLogs.value.length === 0" class="field-hint">
-            Belum ada percobaan pembayaran ganda yang diblokir.
-          </div>
-          <div v-else class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>Waktu</th>
-                  <th>Jenis Proteksi</th>
-                  <th>Order / Key</th>
-                  <th>Keterangan</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="log in store.guardLogs.value" :key="log.id">
-                  <td class="mono">{{ formatDateTimeID(log.timestamp) }}</td>
-                  <td><span class="badge badge-warning">{{ log.reason }}</span></td>
-                  <td class="mono">
-                    <div>{{ log.orderId || '-' }}</div>
-                    <small class="field-hint">{{ log.idempotencyKey || '' }}</small>
-                  </td>
-                  <td>{{ log.message }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
     </main>
 
     <TimeSimulatorBar v-if="store.isAdminAuthenticated.value" />
@@ -863,7 +803,7 @@ const samplePayloadJson = computed(() =>
   background: var(--hero-gold);
   color: var(--hero-gold-ink);
   font-size: 0.72rem;
-  font-weight: 800;
+  font-weight: 700;
   padding: 4px 10px;
   border-radius: 999px;
 }
@@ -916,6 +856,29 @@ const samplePayloadJson = computed(() =>
   gap: 10px;
 }
 
+.sales-control-card {
+  padding: 18px 22px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  border-left: 4px solid var(--hero-red);
+}
+
+.sales-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+
+.sales-control-btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -949,6 +912,28 @@ const samplePayloadJson = computed(() =>
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.quota-config-card {
+  padding: 20px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.quota-item-box {
+  background: var(--bg-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quota-item-head strong {
+  display: block;
+  margin-bottom: 2px;
 }
 
 .sim-control-card {
@@ -1011,12 +996,12 @@ const samplePayloadJson = computed(() =>
 
 .input-inline {
   width: 220px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .input-tag {
   width: 130px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .tier-controls {
@@ -1086,49 +1071,15 @@ const samplePayloadJson = computed(() =>
 
 .data-table th {
   font-size: 0.75rem;
-  text-transform: uppercase;
   color: var(--text-muted);
   background: #f8fafc;
 }
 
-.pg-admin-grid {
-  display: grid;
-  grid-template-columns: 1.2fr 0.8fr;
-  gap: 20px;
-  align-items: start;
-}
-
-.pg-form-card,
-.pg-doc-card,
-.guard-log-card,
 .waitlist-admin-card {
   padding: 22px;
   display: flex;
   flex-direction: column;
   gap: 16px;
-}
-
-.sales-control-card {
-  padding: 18px 22px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 14px;
-  border-left: 5px solid var(--hero-blue);
-}
-
-.sales-title-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 4px;
-}
-
-.sales-control-btns {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 
 .waitlist-admin-head {
@@ -1139,50 +1090,10 @@ const samplePayloadJson = computed(() =>
   gap: 12px;
 }
 
-.channel-config-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.channel-config-row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 12px;
-  background: var(--bg-muted);
-  border-radius: 10px;
-}
-
-.fee-input-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.fee-input {
-  width: 110px;
-}
-
-.payload-pre {
-  background: var(--bg-dark);
-  color: #e2e8f0;
-  padding: 14px;
-  border-radius: 12px;
-  font-size: 0.76rem;
-  overflow-x: auto;
-  margin: 0;
-}
-
 @media (max-width: 1020px) {
   .kpi-grid,
   .tier-edit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-
-  .pg-admin-grid {
-    grid-template-columns: 1fr;
   }
 }
 

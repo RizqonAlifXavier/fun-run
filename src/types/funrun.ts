@@ -41,8 +41,18 @@ export interface PricingTier {
   prices: Record<RaceCategoryId, number>
 }
 
+export interface BuyerContact {
+  fullName: string
+  email: string
+  phone: string
+}
+
 export interface ParticipantBio {
   id: string
+  /** Individual ticket category (allows 1 buyer to mix Fun Run 5K & Kids Dash 1K in 1 booking) */
+  categoryId?: RaceCategoryId
+  categoryName?: string
+  unitPrice?: number
   fullName: string
   bibName: string
   email: string
@@ -54,6 +64,10 @@ export interface ParticipantBio {
   emergencyName: string
   emergencyPhone: string
   assignedBibNumber?: string
+  /** Issued electronic ticket number upon PAID settlement (e.g. ETK-JTR27-1001-01) */
+  ticketNumber?: string
+  /** Verification QR payload for Race Pack pickup */
+  ticketQrPayload?: string
 }
 
 export type BankChannelId =
@@ -148,10 +162,44 @@ export interface MandiriSnapVaPayload {
   }
 }
 
+export type ETicketEmailStatus =
+  | 'PENDING_PAYMENT'
+  | 'SENDING'
+  | 'SENT'
+  | 'NEEDS_SMTP_CONFIG'
+  | 'QUEUED_RETRY'
+  | 'FAILED'
+
+export interface ETicketRecord {
+  bookingCode: string
+  status: ETicketEmailStatus
+  recipientEmail: string
+  ccEmails: string[]
+  subject: string
+  messageId?: string
+  sentAt?: string
+  attempts: number
+  deliveryMode: 'sandbox_outbox' | 'smtp_relay' | 'webhook_api'
+  lastNote: string
+  emailHtml?: string
+}
+
+export interface EmailServiceConfig {
+  enabled: boolean
+  mode: 'sandbox' | 'production'
+  apiEndpoint: string
+  senderName: string
+  senderEmail: string
+}
+
 export interface RegistrationOrder {
   orderId: string
+  /** 6-char airline-style Booking Reference / PNR (e.g. JTR-8K4M2P) */
+  bookingCode: string
   idempotencyKey: string
   buyerFingerprint: string
+  /** Primary Booker / Ticket Buyer who pays and receives the E-Ticket email */
+  buyer: BuyerContact
   createdAt: string
   pricingTimestampUsed: string
   categoryId: RaceCategoryId
@@ -166,6 +214,8 @@ export interface RegistrationOrder {
   waiverAccepted: boolean
   participants: ParticipantBio[]
   payment: PaymentSession
+  /** Electronic Ticket & automated email dispatch state */
+  eticket?: ETicketRecord
 }
 
 export interface CreatePaymentRequest {
@@ -190,9 +240,19 @@ export interface GuardEventLog {
     | 'ALREADY_PAID_LOCK'
     | 'WEBHOOK_SECURITY_REJECT'
     | 'RATE_LIMIT_LOCK'
+    | 'LATE_PAID_RECONCILED'
+    | 'QUOTA_RESERVATION_GUARD'
   orderId?: string
   idempotencyKey?: string
   message: string
+}
+
+export interface PaymentInquiryResult {
+  orderId: string
+  transactionId: string
+  status: PaymentStatus
+  paidAt?: string
+  statusNote: string
 }
 
 export interface CreateOrderResult {

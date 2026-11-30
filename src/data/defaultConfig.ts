@@ -19,7 +19,6 @@ export const DEFAULT_EVENT_INFO = {
   organizer: 'JTOWN Superhero Run',
   supportEmail: 'info@jtown.id',
   supportWhatsapp: '+62 811-2027-8800',
-  demoAdminPin: '2026',
 }
 
 export const EVENT_GALLERY = [
@@ -279,16 +278,21 @@ export function createDefaultTiers(): PricingTier[] {
   ]
 }
 
+const envMeta = (typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env : {}) as Record<
+  string,
+  string | undefined
+>
+
 export const DEFAULT_PG_CONFIG: PaymentGatewayConfig = {
   providerName: 'Bank Mandiri SNAP BI Open API (Kopra & Livin’ Multipayment)',
   partnerBankName: 'Bank Mandiri',
-  mode: 'sandbox',
-  apiBaseUrl: 'https://sandbox.bankmandiri.co.id/openapi',
-  merchantId: 'BMRI-JTOWNRUN-2027',
-  clientKey: 'BMRI-SNAP-CLIENT-2027',
-  billerCode: '89508',
-  snapChannelId: '95221',
-  webhookUrl: 'https://api.jtownfunrun.id/webhooks/mandiri-snap',
+  mode: envMeta.VITE_PG_MODE === 'production' ? 'production' : 'sandbox',
+  apiBaseUrl: envMeta.VITE_PG_API_BASE_URL || 'https://sandbox.bankmandiri.co.id/openapi',
+  merchantId: envMeta.VITE_PG_MERCHANT_ID || 'BMRI-JTOWNRUN-2027',
+  clientKey: envMeta.VITE_PG_CLIENT_KEY || 'BMRI-SNAP-CLIENT-2027',
+  billerCode: envMeta.VITE_PG_BILLER_CODE || '89508',
+  snapChannelId: envMeta.VITE_PG_SNAP_CHANNEL_ID || '95221',
+  webhookUrl: envMeta.VITE_PG_WEBHOOK_URL || 'https://api.jtownfunrun.id/webhooks/mandiri-snap',
   expiryMinutes: 15,
   channels: [
     {
