@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { ChevronDown, ChevronUp, Clock } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, Clock } from '@lucide/vue'
 import { useFunrunStore } from '@/stores/funrunStore'
 import { formatTimeOnlyID } from '@/utils/pricing'
 

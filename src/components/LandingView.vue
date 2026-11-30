@@ -9,7 +9,7 @@ import {
   Clock,
   MapPin,
   Navigation,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import RouteMapSection from '@/components/RouteMapSection.vue'
 import RunnerBackdrop from '@/components/RunnerBackdrop.vue'
 import { DEFAULT_EVENT_INFO, EVENT_GALLERY, FAQ_ITEMS } from '@/data/defaultConfig'

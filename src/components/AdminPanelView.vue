@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, Download, LogOut, Mail } from 'lucide-vue-next'
+import { ArrowLeft, Download, LogOut, Mail } from '@lucide/vue'
 import TimeSimulatorBar from '@/components/TimeSimulatorBar.vue'
 import {
   ADULT_JERSEY_CHART,

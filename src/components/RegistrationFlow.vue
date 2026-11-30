@@ -24,7 +24,7 @@ import {
   UserCheck,
   Users,
   X,
-} from 'lucide-vue-next'
+} from '@lucide/vue'
 import QrisCode from '@/components/QrisCode.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
 import { ADULT_JERSEY_CHART, DEFAULT_EVENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { Clock, Droplets, Flag, MapPin, Navigation, ShieldCheck } from 'lucide-vue-next'
+import { Clock, Droplets, Flag, MapPin, Navigation, ShieldCheck } from '@lucide/vue'
 import { DEFAULT_EVENT_INFO, EVENT_ROUTES } from '@/data/defaultConfig'
 import type { RaceCategoryId } from '@/types/funrun'
 

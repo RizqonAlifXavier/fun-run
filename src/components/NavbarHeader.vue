@@ -9,7 +9,7 @@ import {
   type ComponentPublicInstance,
   type CSSProperties,
 } from 'vue'
-import { Bell, Clock, Zap } from 'lucide-vue-next'
+import { Bell, Clock, Zap } from '@lucide/vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import { formatCountdown } from '@/utils/pricing'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Bell, Calendar, Mail, MapPin, Phone, Zap } from 'lucide-vue-next'
+import { Bell, Calendar, Mail, MapPin, Phone, Zap } from '@lucide/vue'
 import AdminPanelView from '@/components/AdminPanelView.vue'
 import LandingView from '@/components/LandingView.vue'
 import NavbarHeader from '@/components/NavbarHeader.vue'
