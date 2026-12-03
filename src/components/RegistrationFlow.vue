@@ -268,6 +268,15 @@ const createdOrder = computed<RegistrationOrder | null>(() => {
   return lookedUpFallbackOrder.value
 })
 
+watch(
+  () => createdOrder.value?.orderId ?? '',
+  (nextOrderId, prevOrderId) => {
+    if (nextOrderId !== prevOrderId) {
+      clearProofSelection()
+    }
+  },
+)
+
 // Copy feedback states
 const copiedAmount = ref(false)
 
@@ -712,6 +721,7 @@ async function onProofFileSelected(ev: Event): Promise<void> {
     proofError.value =
       err instanceof Error ? err.message : 'Gagal memproses gambar bukti pembayaran.'
   } finally {
+    input.value = ''
     isCompressingProof.value = false
   }
 }
@@ -741,6 +751,7 @@ async function submitProofUpload(): Promise<void> {
     orderId: ord.orderId,
     bookingCode: ord.bookingCode,
     paymentMethod: 'qris_statis',
+    paymentUniqueId: ord.paymentUniqueId ?? ord.payment.paymentUniqueId,
     fileBase64: proofBase64.value,
     senderName: cleanSender,
     note: proofNote.value.trim(),
@@ -751,6 +762,9 @@ async function submitProofUpload(): Promise<void> {
       submittedProofOrderIds.delete(ord.orderId)
     }
     proofError.value = res.message
+    // If the proof actually succeeded on the server right before a network timeout/409,
+    // sync the latest order state so the buyer immediately sees WAITING_VERIFICATION.
+    await refreshActiveOrderFromServer(true)
     return
   }
 
@@ -1098,9 +1112,17 @@ async function submitWaitlist(): Promise<void> {
 
             <div class="amount-banner">
               <div>
-                <span>Total Bayar Pas ({{ createdOrder.participants.length }} Tiket)</span>
+                <span>
+                  Total Bayar Pas ({{ createdOrder.participants.length }} Tiket)
+                  <span
+                    v-if="createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId"
+                    class="unique-code-inline mono"
+                  >
+                    &middot; ID {{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId }}
+                  </span>
+                </span>
                 <small class="amount-email-note">
-                  Tanpa biaya admin &amp; tanpa kode unik &middot; E-Ticket ke
+                  Tanpa biaya admin &middot; Nominal pas sesuai harga tiket &middot; E-Ticket ke
                   {{ createdOrder.buyer.email }}
                 </small>
               </div>
@@ -1129,6 +1151,7 @@ async function submitWaitlist(): Promise<void> {
             <div class="payment-detail-box">
               <VerifiedQrisCard
                 :amount="createdOrder.totalAmount"
+                :payment-unique-id="createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId"
                 :image-url="store.paymentInfo.value.qrisImageUrl"
                 :expected-sha256="store.paymentInfo.value.qrisSha256"
                 @integrity-change="(ok) => (qrisIntegrityOk = ok)"
@@ -1136,7 +1159,7 @@ async function submitWaitlist(): Promise<void> {
 
               <ol class="pay-steps-list">
                 <li>
-                  Buka aplikasi <strong>m-Banking</strong> (Livin', BCA Mobile, BRImo, BNI, dll.)
+                  Buka aplikasi <strong>m-Banking</strong> (Livin', BCA Mobile, BRImo, BNI, SeaBank)
                   atau <strong>e-Wallet</strong> (GoPay, OVO, DANA, ShopeePay).
                 </li>
                 <li>
@@ -1144,9 +1167,9 @@ async function submitWaitlist(): Promise<void> {
                   <em>QRIS-Resmi-JTOWN.jpg</em> yang baru disimpan dari tombol di atas.
                 </li>
                 <li>
-                  Pastikan nama merchant di aplikasi Anda tertulis tepat <strong>JTOWN</strong>,
-                  masukkan nominal pas <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong>,
-                  lalu simpan screenshot bukti transfer berhasil.
+                  Pastikan nama merchant tertulis tepat <strong>JTOWN</strong>, masukkan nominal pas
+                  <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong>, lalu simpan
+                  screenshot bukti transaksi berhasil untuk diunggah di sebelah kanan.
                 </li>
               </ol>
             </div>
@@ -1283,7 +1306,7 @@ async function submitWaitlist(): Promise<void> {
                         : 'Ketuk untuk Pilih Foto / Screenshot Bukti QRIS'
                     }}
                   </strong>
-                  <small class="field-hint">JPG, PNG, atau WebP (otomatis dikompres untuk HP)</small>
+                  <small class="field-hint">JPG, PNG, WebP, atau foto HP (otomatis dikompres hemat kuota &lt;150 KB)</small>
                 </template>
               </div>
 
@@ -1345,7 +1368,11 @@ async function submitWaitlist(): Promise<void> {
 
               <div class="upload-footnote">
                 <ShieldCheck :size="15" />
-                <span>Metode tercatat: <strong>QRIS Statis Resmi JTOWN</strong> (1x kirim)</span>
+                <span>
+                  ID Pembayaran:
+                  <strong class="mono">{{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId ?? createdOrder.bookingCode }}</strong>
+                  (1x kirim)
+                </span>
               </div>
             </template>
           </aside>
@@ -1393,6 +1420,12 @@ async function submitWaitlist(): Promise<void> {
             <div class="wv-stat">
               <small>Nominal Dibayarkan</small>
               <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong>
+              <span
+                v-if="createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId"
+                class="field-hint mono"
+              >
+                ID: {{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId }}
+              </span>
             </div>
             <div class="wv-stat">
               <small>Waktu Upload Bukti</small>
@@ -2737,9 +2770,12 @@ async function submitWaitlist(): Promise<void> {
                   <span class="badge badge-coral">{{ activeTier.tag }}</span>
                 </div>
                 <div class="ps-row">
-                  <span>Biaya Admin / Kode Unik</span>
+                  <span>Biaya Admin</span>
                   <strong class="mono">Rp 0</strong>
                 </div>
+                <span class="field-hint">
+                  Nominal bayar pas sesuai harga tiket. No. ID Pembayaran Unik dibuat otomatis di backend saat lanjut ke tahap pembayaran.
+                </span>
                 <div class="ps-row ps-total">
                   <span>Total Pas ({{ participants.length }} tiket)</span>
                   <strong class="mono">{{ formatIDR(subtotal) }}</strong>
@@ -3874,6 +3910,17 @@ async function submitWaitlist(): Promise<void> {
   font-size: 0.75rem;
   color: #a7f3d0;
   margin-top: 2px;
+}
+
+.unique-code-inline {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(134, 239, 172, 0.22);
+  color: #bbf7d0;
+  font-size: 0.75rem;
+  font-weight: 700;
 }
 
 .amount-right-group {

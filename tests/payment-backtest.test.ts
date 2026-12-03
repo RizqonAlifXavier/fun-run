@@ -431,7 +431,7 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.ok(kdOpenCd.remainingMs > 0)
   })
 
-  it('3. Instant Seat Lock on "Lanjut ke Pembayaran": exact nominal (0 fee, no kode unik), max 4 tickets, cancel hold & proof upload workflow', async () => {
+  it('3. Instant Seat Lock on "Lanjut ke Pembayaran": exact nominal (0 fee, backend paymentUniqueId), max 4 tickets, cancel hold & proof upload workflow', async () => {
     assert.equal(MAX_TICKETS_PER_ORDER, 4)
     const p1 = makeParticipant(1, 'funrun')
     const p2 = makeParticipant(2, 'kiddash')
@@ -449,6 +449,7 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.equal(res.order.adminFee, 0)
     assert.equal(res.order.totalAmount, res.order.subtotal)
     assert.equal(res.order.totalAmount % 1000, 0)
+    assert.match(res.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
     assert.equal(store.getAvailableQuota('funrun'), 24)
     assert.equal(store.getAvailableQuota('kiddash'), 149)
 
@@ -469,9 +470,10 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     const up = await store.uploadOrderPaymentProof({
       orderId: res2.order.orderId,
       bookingCode: res2.order.bookingCode,
-      paymentMethod: 'mandiri_transfer',
+      paymentMethod: 'qris_statis',
+      paymentUniqueId: res2.order.paymentUniqueId,
       fileBase64: VALID_PNG_BASE64,
-      senderName: 'Danu Mandiri',
+      senderName: 'Danu QRIS',
     })
     assert.equal(up.ok, true)
     assert.equal(up.order?.payment.status, 'WAITING_VERIFICATION')

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
+  AlertTriangle,
   ArrowLeft,
   BarChart3,
   Check,
@@ -60,7 +61,8 @@ const proofModalOrderId = ref<string | null>(null)
 const proofImageError = ref(false)
 const proofCacheBust = ref(Date.now())
 const modalError = ref('')
-const rejectionReasonInput = ref('Bukti transfer tidak terbaca / nominal tidak sesuai')
+const mutationConfirmedInModal = ref(false)
+const rejectionReasonInput = ref('Bukti transfer tidak terbaca / nominal mutasi belum masuk')
 
 const proofModalOrder = computed<RegistrationOrder | null>(() =>
   proofModalOrderId.value ? store.getOrderById(proofModalOrderId.value) : null,
@@ -258,15 +260,17 @@ function openProofModal(order: RegistrationOrder): void {
   proofModalOrderId.value = order.orderId
   proofImageError.value = false
   modalError.value = ''
+  mutationConfirmedInModal.value = false
   proofCacheBust.value = Date.now()
   rejectionReasonInput.value =
-    order.payment.rejectionReason || 'Bukti transfer tidak terbaca / nominal tidak sesuai'
+    order.payment.rejectionReason || 'Bukti transfer tidak terbaca / nominal mutasi belum masuk'
 }
 
 function closeProofModal(): void {
   proofModalOrderId.value = null
   proofImageError.value = false
   modalError.value = ''
+  mutationConfirmedInModal.value = false
 }
 
 async function handleApproveOrder(order: RegistrationOrder): Promise<void> {
@@ -379,12 +383,32 @@ const filteredOrders = computed(() => {
       return false
 
     if (!q) return true
+    const qDigits = q.replace(/\D/g, '')
+    const payUniqueId = ord.paymentUniqueId ?? ord.payment.paymentUniqueId ?? ''
     const participantsStr = ord.participants.map((p) => `${p.fullName} ${p.bibName}`).join(' ')
     const hay =
-      `${ord.bookingCode} ${ord.orderId} ${ord.buyer.fullName} ${ord.buyer.email} ${ord.buyer.phone} ${ord.payment.proofSenderName ?? ''} ${participantsStr}`.toLowerCase()
-    return hay.includes(q)
+      `${ord.bookingCode} ${ord.orderId} ${payUniqueId} ${ord.totalAmount} ${ord.buyer.fullName} ${ord.buyer.email} ${ord.buyer.phone} ${ord.payment.proofSenderName ?? ''} ${participantsStr}`.toLowerCase()
+    if (hay.includes(q)) return true
+    return Boolean(qDigits && String(ord.totalAmount).includes(qDigits))
   })
 })
+
+function getDuplicateProofSiblings(order: RegistrationOrder): RegistrationOrder[] {
+  const hash = order.payment.proofHash
+  if (!hash) return []
+  return store.orders.value.filter(
+    (o) =>
+      o.orderId !== order.orderId &&
+      o.payment.proofHash === hash &&
+      (o.payment.status === 'WAITING_VERIFICATION' ||
+        o.payment.status === 'PAID' ||
+        o.payment.status === 'REJECTED'),
+  )
+}
+
+const modalDuplicateSiblings = computed(() =>
+  proofModalOrder.value ? getDuplicateProofSiblings(proofModalOrder.value) : [],
+)
 
 const stats = computed(() => {
   let revenuePaid = 0
@@ -877,7 +901,7 @@ function downloadCsv(): void {
       <!-- KPI RINGKASAN TIKET -->
       <div class="kpi-grid">
         <div class="card kpi-card">
-          <small>Pendapatan Tiket Disetujui</small>
+          <small>Pendapatan Mutasi QRIS Disetujui</small>
           <strong class="mono">{{ formatIDR(stats.revenuePaid) }}</strong>
         </div>
         <div
@@ -1123,7 +1147,7 @@ function downloadCsv(): void {
             v-model="orderSearch"
             type="search"
             class="input order-search-input"
-            placeholder="Cari Kode Booking, pemesan, pengirim, email..."
+            placeholder="Cari Kode Booking, ID Bayar (PAY-), nominal (135000), atau nama..."
           />
         </div>
 
@@ -1151,8 +1175,21 @@ function downloadCsv(): void {
                 <span class="field-hint mono">{{ formatDateTimeID(ord.createdAt) }}</span>
               </div>
               <div class="orc-amount-group">
+                <span
+                  v-if="getDuplicateProofSiblings(ord).length > 0"
+                  class="badge badge-danger"
+                >
+                  <AlertTriangle :size="12" />
+                  Hash Sama ({{ getDuplicateProofSiblings(ord).map((m) => m.bookingCode).join(', ') }})
+                </span>
                 <span v-if="ord.isGiveaway || ord.payment.channelId === 'giveaway_code'" class="badge badge-lime">
                   REFERAL {{ ord.promoCode || 'JTOWNRUN' }}
+                </span>
+                <span
+                  v-else-if="ord.paymentUniqueId ?? ord.payment.paymentUniqueId"
+                  class="badge badge-lime mono"
+                >
+                  {{ ord.paymentUniqueId ?? ord.payment.paymentUniqueId }}
                 </span>
                 <span class="badge badge-neutral">{{ ord.payment.channelName }}</span>
                 <strong class="mono orc-total">{{ formatIDR(ord.totalAmount) }}</strong>
@@ -1792,14 +1829,43 @@ function downloadCsv(): void {
 
           <div class="proof-modal-details">
             <div class="proof-amount-pill">
-              <small>Total Nominal Pas</small>
+              <div>
+                <small>Nominal Mutasi Rekening QRIS</small>
+                <div
+                  v-if="proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId"
+                  class="proof-sub-breakdown mono"
+                >
+                  ID Unik: {{ proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId }}
+                </div>
+              </div>
               <strong class="mono">{{ formatIDR(proofModalOrder.totalAmount) }}</strong>
+            </div>
+
+            <div v-if="modalDuplicateSiblings.length > 0" class="admin-toast toast-err" role="alert">
+              <AlertTriangle :size="16" />
+              <span>
+                <strong>Peringatan Hash Bukti Identik:</strong> SHA-256 gambar ini sama dengan
+                pesanan lain ({{
+                  modalDuplicateSiblings
+                    .map(
+                      (m) =>
+                        `${m.bookingCode}${m.paymentUniqueId ? ` / ${m.paymentUniqueId}` : ''} [${statusBadgeMeta(m.payment.status).label}]`,
+                    )
+                    .join('; ')
+                }}). <strong>Wajib double-check mutasi rekening QRIS</strong> sebelum menyetujui.
+              </span>
             </div>
 
             <dl class="proof-dl">
               <div>
                 <dt>Metode Bayar</dt>
                 <dd>{{ proofModalOrder.payment.channelName }}</dd>
+              </div>
+              <div>
+                <dt>ID Unik Pembayaran</dt>
+                <dd class="mono">
+                  {{ proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId ?? '-' }}
+                </dd>
               </div>
               <div>
                 <dt>Pemesan</dt>
@@ -1867,12 +1933,29 @@ function downloadCsv(): void {
                 />
               </div>
 
+              <label
+                v-if="canApproveOrder(proofModalOrder) && proofModalOrder.totalAmount > 0"
+                class="mutation-confirm-check"
+              >
+                <input v-model="mutationConfirmedInModal" type="checkbox" />
+                <span>
+                  Saya sudah <strong>double-check mutasi rekening QRIS</strong> dan dana masuk pas
+                  <strong class="mono">{{ formatIDR(proofModalOrder.totalAmount) }}</strong>
+                  <template v-if="proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId">
+                    (ID <strong class="mono">{{ proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId }}</strong>)
+                  </template>
+                </span>
+              </label>
+
               <div class="proof-modal-actions">
                 <button
                   v-if="canApproveOrder(proofModalOrder)"
                   type="button"
                   class="btn btn-primary"
-                  :disabled="busyOrderId === proofModalOrder.orderId"
+                  :disabled="
+                    busyOrderId === proofModalOrder.orderId ||
+                    (proofModalOrder.totalAmount > 0 && !mutationConfirmedInModal)
+                  "
                   @click="handleApproveOrder(proofModalOrder)"
                 >
                   <Check :size="16" />
@@ -1880,7 +1963,7 @@ function downloadCsv(): void {
                     {{
                       busyOrderId === proofModalOrder.orderId
                         ? 'Menyetujui & Kirim Email...'
-                        : 'Setujui & Kirim E-Ticket'
+                        : 'Konfirmasi Mutasi & Kirim E-Ticket'
                     }}
                   </span>
                 </button>
@@ -2511,6 +2594,33 @@ function downloadCsv(): void {
 .proof-amount-pill strong {
   font-size: 1.25rem;
   color: #dcfce7;
+}
+
+.proof-sub-breakdown {
+  font-size: 0.76rem;
+  color: #86efac;
+  margin-top: 2px;
+}
+
+.mutation-confirm-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  border-radius: 8px;
+  font-size: 0.83rem;
+  color: #064e3b;
+  cursor: pointer;
+}
+
+.mutation-confirm-check input {
+  width: 17px;
+  height: 17px;
+  margin-top: 2px;
+  accent-color: var(--primary);
+  flex-shrink: 0;
 }
 
 .proof-dl {

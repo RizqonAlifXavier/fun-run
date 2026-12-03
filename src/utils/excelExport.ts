@@ -425,8 +425,9 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
     'Jumlah Tiket',
     'Gelombang',
     'Kode Referal',
+    'ID Unik Pembayaran',
     'Metode Pembayaran',
-    'Nominal Tagihan (Rp)',
+    'Nominal Mutasi QRIS / Tagihan (Rp)',
     'Nominal Terbayar Lunas (Rp)',
     'Status Pembayaran',
     'Status Bukti Bayar',
@@ -444,20 +445,42 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
   let totalBilledActive = 0
   let totalPaidRevenue = 0
 
+  const ordersByHash = new Map<string, string[]>()
+  for (const o of orders) {
+    const h = o.payment.proofHash
+    if (!h) continue
+    if (
+      o.payment.status === 'WAITING_VERIFICATION' ||
+      o.payment.status === 'PAID' ||
+      o.payment.status === 'REJECTED'
+    ) {
+      const list = ordersByHash.get(h) ?? []
+      list.push(o.bookingCode)
+      ordersByHash.set(h, list)
+    }
+  }
+
   orders.forEach((ord, idx) => {
     const qty = ord.participants.length
     const isPaid = ord.payment.status === 'PAID'
     const paidVal = isPaid ? ord.totalAmount : 0
+    const payUniqueId = ord.paymentUniqueId ?? ord.payment.paymentUniqueId ?? '-'
     if (ord.payment.status === 'PAID' || ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
       totalBilledActive += ord.totalAmount
     }
     if (isPaid) totalPaidRevenue += ord.totalAmount
     totalTickets += qty
 
+    const sameHashPeers = ord.payment.proofHash
+      ? (ordersByHash.get(ord.payment.proofHash) ?? []).filter((code) => code !== ord.bookingCode)
+      : []
+
     const proofStatus = ord.isGiveaway
       ? 'Klaim Referal Rp 0'
       : ord.payment.hasProofImage || ord.payment.proofUploadedAt
-        ? 'Sudah Unggah (1x)'
+        ? sameHashPeers.length > 0
+          ? `Sudah Unggah (1x) [Cek Mutasi: Hash Sama dg ${sameHashPeers.join(', ')}]`
+          : 'Sudah Unggah (1x)'
         : 'Belum Unggah'
 
     rows.push([
@@ -472,6 +495,7 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
       { value: qty, type: 'number', style: EXCEL_STYLE.INTEGER },
       { value: ord.tierName },
       { value: ord.promoCode || '-' },
+      { value: payUniqueId },
       { value: ord.isGiveaway ? `Kode Referal ${ord.promoCode || ''}` : `QRIS Statis ${DEFAULT_PAYMENT_INFO.qrisMerchantName || 'JTOWN'}` },
       { value: ord.totalAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
       { value: paidVal, type: 'number', style: EXCEL_STYLE.CURRENCY },
@@ -497,6 +521,7 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: 'Total Keseluruhan', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: totalTickets, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: 'Tagihan Aktif / Lunas:', style: EXCEL_STYLE.TOTAL_LABEL },

@@ -3,7 +3,7 @@ import { checkRateLimit, getClientIp, verifySameOriginRequest } from './security
 import { getSharedTicketStore } from './ticketStoreCore.mjs'
 
 const NO_STORE = { 'Cache-Control': 'no-store' }
-const MAX_BASE64_CHARS = 3_000_000 // ~2.2 MB decoded; store enforces exact 2 MB after decoding
+const MAX_BASE64_CHARS = 780_000 // ~585 KB decoded; store enforces exact 512 KB after decoding
 
 function json(payload, status = 200, extraHeaders = {}) {
   return Response.json(payload, { status, headers: { ...NO_STORE, ...extraHeaders } })
@@ -130,12 +130,13 @@ export async function handleTicketsPost(request, env = process.env) {
       return json({ ok: false, error: 'File bukti pembayaran belum dipilih.' }, 400)
     }
     if (base64.length > MAX_BASE64_CHARS) {
-      return json({ ok: false, error: 'Ukuran gambar bukti bayar maksimal 2 MB.' }, 413)
+      return json({ ok: false, error: 'Ukuran gambar bukti bayar maksimal 512 KB.' }, 413)
     }
     const result = await store.submitPaymentProof({
       orderId: body.orderId,
       bookingCode: body.bookingCode,
       paymentMethod: body.paymentMethod,
+      paymentUniqueId: body.paymentUniqueId,
       senderName: body.senderName,
       note: body.note,
       imageBuffer: Buffer.from(base64, 'base64'),

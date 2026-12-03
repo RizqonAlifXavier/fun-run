@@ -165,7 +165,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Bagaimana metode pembayaran dan ketentuan pendaftaran peserta?',
-    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya admin/kode unik), batas waktu kirim bukti bayar 10 menit, dan upload bukti maksimal 1 kali per pesanan. Setiap email dan nomor HP hanya dapat digunakan satu kali untuk menghindari duplikasi data.',
+    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya tambahan). Setiap pesanan dibuatkan No. ID Pembayaran Unik di backend saat masuk tahap bayar (batas waktu 10 menit, upload bukti maksimal 1 kali), serta setiap email dan nomor HP hanya berlaku satu kali untuk menghindari duplikasi data.',
   },
   {
     q: 'Apa syarat kesehatan peserta saat mengikuti lomba?',

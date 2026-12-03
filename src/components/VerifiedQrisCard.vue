@@ -10,6 +10,7 @@ import { formatIDR } from '@/utils/pricing'
 
 const props = defineProps<{
   amount: number
+  paymentUniqueId?: string
   imageUrl?: string
   expectedSha256?: string
 }>()
@@ -242,8 +243,11 @@ onBeforeUnmount(() => {
       <span class="field-hint">
         Pastikan nama penerima di layar aplikasi bank / e-Wallet Anda tertulis persis
         <strong>{{ OFFICIAL_QRIS_MERCHANT }}</strong> dan masukkan nominal pas
-        <strong class="mono">{{ formatIDR(amount) }}</strong
-        >.
+        <strong class="mono">{{ formatIDR(amount) }}</strong>
+        <template v-if="paymentUniqueId">
+          (ID Bayar: <strong class="mono">{{ paymentUniqueId }}</strong>)
+        </template>
+        .
       </span>
       <code class="qris-digest-code mono">
         SHA-256: {{ OFFICIAL_QRIS_SHA256.slice(0, 16) }}…{{ OFFICIAL_QRIS_SHA256.slice(-8) }}

@@ -61,6 +61,8 @@ create table if not exists public.orders (
   unit_price int not null,
   quantity int not null check (quantity >= 1 and quantity <= 4),
   subtotal int not null,
+  unique_code int not null default 0,
+  payment_unique_id text not null default '',
   total_amount int not null,
   funrun_qty int not null default 0,
   kiddash_qty int not null default 0,
@@ -87,11 +89,17 @@ alter table public.orders
   add column if not exists buyer_name text not null default '',
   add column if not exists is_giveaway boolean not null default false,
   add column if not exists promo_code text,
+  add column if not exists unique_code int not null default 0,
+  add column if not exists payment_unique_id text not null default '',
   add column if not exists proof_hash text;
 
 create index if not exists idx_orders_proof_hash
   on public.orders (proof_hash)
   where proof_hash is not null;
+
+create unique index if not exists idx_orders_payment_unique_id
+  on public.orders (payment_unique_id)
+  where payment_unique_id <> '';
 
 create index if not exists idx_orders_status_expires on public.orders (payment_status, expires_at);
 create index if not exists idx_orders_buyer_name on public.orders (buyer_name);
@@ -106,18 +114,18 @@ alter table public.event_settings enable row level security;
 alter table public.race_categories enable row level security;
 alter table public.orders enable row level security;
 
--- 5. PRIVATE STORAGE BUCKET UNTUK FOTO BUKTI PEMBAYARAN
+-- 5. PRIVATE STORAGE BUCKET UNTUK FOTO BUKTI PEMBAYARAN (MAKS 512 KB HEMAT KUOTA FREE)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'payment-proofs',
   'payment-proofs',
   false,
-  2097152,
+  524288,
   array['image/jpeg', 'image/png', 'image/webp']
 )
 on conflict (id) do update set
   public = false,
-  file_size_limit = 2097152,
+  file_size_limit = 524288,
   allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
 
 -- ============================================================================
@@ -397,9 +405,15 @@ declare
   v_wave_quota int := 0;
   v_wave_conf int := 0;
   v_wave_res int := 0;
+  v_subtotal int := coalesce((p_payload->>'subtotal')::int, 0);
+  v_payment_unique_id text := '';
+  v_total_amount int := coalesce((p_payload->>'subtotal')::int, 0);
   v_earliest timestamptz;
   v_inserted public.orders%rowtype;
 begin
+  -- Acquire serialization lock FIRST so double-clicks with the same idempotencyKey never race past each other
+  perform 1 from public.race_categories order by id for update;
+
   perform public.sweep_expired_orders(p_now);
 
   -- 1. Idempotency replay check (only active holds, waiting verification, or paid orders)
@@ -417,10 +431,7 @@ begin
     return jsonb_build_object('status', 'EXISTING_IDEMPOTENT', 'order', to_jsonb(v_existing));
   end if;
 
-  -- 2. SERIALIZE ALL CONCURRENT TICKET WAR CHECKOUTS ON CATEGORY ROWS
-  perform 1 from public.race_categories order by id for update;
-
-  -- 3. Max 1..4 tickets check & no duplicate participant within the same booking
+  -- 2. Validate 1..4 tickets & unique contact email/phone within the same booking
   if v_total_qty < 1 or v_total_qty > 4 then
     return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Maksimal pembelian adalah 4 tiket per pemesanan.');
   end if;
@@ -558,42 +569,71 @@ begin
     end if;
   end if;
 
-  -- 6. Insert locked PENDING_PROOF order atomically
-  insert into public.orders (
-    order_id, booking_code, idempotency_key, hold_secret,
-    buyer_name, buyer_email, buyer_phone, buyer, participants,
-    category_id, category_name, tier_id, tier_name,
-    unit_price, quantity, subtotal, total_amount,
-    funrun_qty, kiddash_qty, payment_method, payment_status,
-    expires_at, eticket, created_at, updated_at
-  ) values (
-    p_payload->>'orderId',
-    p_payload->>'bookingCode',
-    p_payload->>'idempotencyKey',
-    p_payload->>'holdSecret',
-    v_buyer_name,
-    v_email,
-    v_phone,
-    p_payload->'buyer',
-    p_payload->'participants',
-    p_payload->>'categoryId',
-    p_payload->>'categoryName',
-    p_payload->>'tierId',
-    p_payload->>'tierName',
-    (p_payload->>'unitPrice')::int,
-    v_total_qty,
-    (p_payload->>'subtotal')::int,
-    (p_payload->>'totalAmount')::int,
-    v_fr_needed,
-    v_kd_needed,
-    coalesce(p_payload->>'paymentMethod', 'qris_statis'),
-    'PENDING_PROOF',
-    (p_payload->>'expiresAt')::timestamptz,
-    p_payload->'eticket',
-    p_now,
-    p_now
-  )
-  returning * into v_inserted;
+  -- 5c. Generate unique non-monetary backend Payment ID (PAY-XXXXXXXX) per checkout session
+  loop
+    v_payment_unique_id := 'PAY-' || upper(substr(md5(random()::text || clock_timestamp()::text || coalesce(p_payload->>'orderId', '')), 1, 8));
+    exit when not exists (
+      select 1 from public.orders o where o.payment_unique_id = v_payment_unique_id
+    );
+  end loop;
+
+  v_total_amount := v_subtotal;
+
+  -- 6. Insert locked PENDING_PROOF order atomically (with safe fallback on idx_orders_active_idempotency)
+  begin
+    insert into public.orders (
+      order_id, booking_code, idempotency_key, hold_secret,
+      buyer_name, buyer_email, buyer_phone, buyer, participants,
+      category_id, category_name, tier_id, tier_name,
+      unit_price, quantity, subtotal, unique_code, payment_unique_id, total_amount,
+      funrun_qty, kiddash_qty, payment_method, payment_status,
+      expires_at, eticket, created_at, updated_at
+    ) values (
+      p_payload->>'orderId',
+      p_payload->>'bookingCode',
+      p_payload->>'idempotencyKey',
+      p_payload->>'holdSecret',
+      v_buyer_name,
+      v_email,
+      v_phone,
+      p_payload->'buyer',
+      p_payload->'participants',
+      p_payload->>'categoryId',
+      p_payload->>'categoryName',
+      p_payload->>'tierId',
+      p_payload->>'tierName',
+      (p_payload->>'unitPrice')::int,
+      v_total_qty,
+      v_subtotal,
+      0,
+      v_payment_unique_id,
+      v_total_amount,
+      v_fr_needed,
+      v_kd_needed,
+      coalesce(p_payload->>'paymentMethod', 'qris_statis'),
+      'PENDING_PROOF',
+      (p_payload->>'expiresAt')::timestamptz,
+      p_payload->'eticket',
+      p_now,
+      p_now
+    )
+    returning * into v_inserted;
+  exception when unique_violation then
+    select * into v_existing
+    from public.orders
+    where idempotency_key = p_payload->>'idempotencyKey'
+      and (
+        payment_status in ('WAITING_VERIFICATION', 'PAID')
+        or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+      )
+    order by created_at desc
+    limit 1;
+
+    if found then
+      return jsonb_build_object('status', 'EXISTING_IDEMPOTENT', 'order', to_jsonb(v_existing));
+    end if;
+    raise;
+  end;
 
   return jsonb_build_object('status', 'RESERVED', 'order', to_jsonb(v_inserted));
 end;
@@ -609,7 +649,8 @@ create or replace function public.submit_order_proof(
   p_note text,
   p_now timestamptz default now(),
   p_proof_hash text default null,
-  p_enforce_unique_proof boolean default false
+  p_enforce_unique_proof boolean default false,
+  p_payment_unique_id text default null
 )
 returns jsonb
 language plpgsql
@@ -651,17 +692,18 @@ begin
     return jsonb_build_object('status', 'CANCELLED', 'order', to_jsonb(v_ord));
   end if;
 
-  if coalesce(p_enforce_unique_proof, false) and coalesce(p_proof_hash, '') <> '' then
-    if exists (
-      select 1
-      from public.orders
-      where order_id <> v_ord.order_id
-        and proof_hash = p_proof_hash
-        and payment_status in ('WAITING_VERIFICATION', 'PAID', 'REJECTED')
-    ) then
-      return jsonb_build_object('status', 'DUPLICATE_PROOF_IMAGE');
-    end if;
+  if coalesce(trim(p_payment_unique_id), '') <> ''
+     and coalesce(v_ord.payment_unique_id, '') <> ''
+     and upper(trim(p_payment_unique_id)) <> upper(v_ord.payment_unique_id) then
+    return jsonb_build_object(
+      'status', 'PAYMENT_ID_MISMATCH',
+      'expectedPaymentUniqueId', v_ord.payment_unique_id
+    );
   end if;
+
+  -- proof_hash tetap disimpan ke kolom orders untuk deteksi soft-warning pada Panel Admin,
+  -- tanpa memblokir pembeli ketika file sah kebetulan identik atau berasal dari bank sama.
+  -- (Param p_enforce_unique_proof dipertahankan demi kompatibilitas tanda tangan RPC.)
 
   -- Late-upload grace check: if timer already elapsed, only rescue if no biodata conflict AND seats are free
   if v_ord.payment_status = 'EXPIRED' or (v_ord.payment_status = 'PENDING_PROOF' and v_ord.expires_at <= p_now) then
@@ -830,6 +872,7 @@ begin
   set is_giveaway = true,
       promo_code = v_code,
       subtotal = 0,
+      unique_code = 0,
       total_amount = 0,
       unit_price = 0,
       participants = v_new_pax,

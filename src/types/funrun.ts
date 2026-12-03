@@ -132,6 +132,7 @@ export interface PaymentSession {
   type: 'STATIC_QRIS' | 'BANK_TRANSFER'
   status: PaymentStatus
   amount: number
+  paymentUniqueId?: string
   adminFee: number
   createdAt: string
   expiresAt: string
@@ -197,6 +198,7 @@ export interface RegistrationOrder {
   unitPrice: number
   quantity: number
   subtotal: number
+  paymentUniqueId?: string
   adminFee: number
   totalAmount: number
   isGiveaway?: boolean

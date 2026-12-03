@@ -570,6 +570,7 @@ async function uploadOrderPaymentProof(params: {
   orderId: string
   bookingCode: string
   paymentMethod: ManualPaymentMethod
+  paymentUniqueId?: string
   fileBase64: string
   senderName?: string
   note?: string
@@ -584,6 +585,7 @@ async function uploadOrderPaymentProof(params: {
         orderId: params.orderId,
         bookingCode: params.bookingCode,
         paymentMethod: 'qris_statis',
+        paymentUniqueId: params.paymentUniqueId,
         fileBase64: params.fileBase64,
         senderName: sanitizeText(params.senderName ?? '', 80),
         note: sanitizeText(params.note ?? '', 160),

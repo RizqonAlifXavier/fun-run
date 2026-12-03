@@ -2,7 +2,7 @@ import crypto from 'node:crypto'
 import { dispatchTrustedServerETicketEmail } from './emailCore.mjs'
 
 export const MAX_TICKETS_PER_ORDER = 4
-export const MAX_PROOF_BYTES = 2 * 1024 * 1024 // 2 MB
+export const MAX_PROOF_BYTES = 512 * 1024 // 512 KB (kompres otomatis dari browser agar hemat kuota 1 GB Supabase Free)
 export const OFFICIAL_QRIS_IMAGE_URL = '/images/qris-jtown.jpg'
 export const OFFICIAL_QRIS_MERCHANT = 'JTOWN'
 export const OFFICIAL_QRIS_SHA256 =
@@ -170,6 +170,10 @@ function cleanPhone(val) {
 
 function normalizePersonName(val) {
   return cleanText(val, 120).toLowerCase()
+}
+
+function formatIdrSimple(amount) {
+  return `Rp ${Math.round(Number(amount) || 0).toLocaleString('id-ID')}`
 }
 
 function normalizeBirthDate(val) {
@@ -528,6 +532,7 @@ function mapDbRowToOrder(row) {
     : row.payment_method === 'mandiri_transfer'
       ? 'mandiri_transfer'
       : 'qris_statis'
+  const paymentUniqueId = cleanText(row.payment_unique_id, 32).toUpperCase() || undefined
   return {
     orderId: row.order_id,
     bookingCode: row.booking_code,
@@ -544,6 +549,7 @@ function mapDbRowToOrder(row) {
     unitPrice: Number(row.unit_price) || 0,
     quantity: Number(row.quantity) || 1,
     subtotal: Number(row.subtotal) || 0,
+    paymentUniqueId,
     adminFee: 0,
     totalAmount: Number(row.total_amount) || 0,
     isGiveaway,
@@ -563,6 +569,7 @@ function mapDbRowToOrder(row) {
       type: method === 'mandiri_transfer' ? 'BANK_TRANSFER' : 'STATIC_QRIS',
       status: row.payment_status,
       amount: Number(row.total_amount) || 0,
+      paymentUniqueId,
       adminFee: 0,
       createdAt: row.created_at,
       expiresAt: row.expires_at,
@@ -965,6 +972,15 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
   }
 }
 
+function allocatePaymentUniqueId(orders) {
+  const existing = new Set(orders.map((o) => String(o.payment_unique_id || '').toUpperCase()).filter(Boolean))
+  for (let i = 0; i < 64; i++) {
+    const candidate = `PAY-${crypto.randomBytes(4).toString('hex').toUpperCase()}`
+    if (!existing.has(candidate)) return candidate
+  }
+  return `PAY-${crypto.randomBytes(6).toString('hex').toUpperCase()}`
+}
+
 function buildContentionError(status, catId, earliestExpiryAt) {
   const catLabel = catId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K'
   if (status === 'SOLD_OUT') {
@@ -1360,8 +1376,9 @@ export function createTicketStore(env = {}) {
           }
         }
 
-        // 4. Commit locked PENDING_PROOF row
+        // 4. Generate non-monetary backend Payment Unique ID & commit locked PENDING_PROOF row (exact ticket price)
         const nowIso = new Date(nowMs).toISOString()
+        const paymentUniqueId = allocatePaymentUniqueId(mem.orders)
         const newRow = {
           order_id: p.orderId,
           booking_code: p.bookingCode,
@@ -1379,7 +1396,9 @@ export function createTicketStore(env = {}) {
           unit_price: p.unitPrice,
           quantity: p.quantity,
           subtotal: p.subtotal,
-          total_amount: p.totalAmount,
+          unique_code: 0,
+          payment_unique_id: paymentUniqueId,
+          total_amount: p.subtotal,
           is_giveaway: false,
           promo_code: null,
           funrun_qty: p.funrunQty,
@@ -1414,6 +1433,7 @@ export function createTicketStore(env = {}) {
       const method = 'qris_statis'
       const senderName = cleanText(input?.senderName, 80)
       const note = cleanText(input?.note, 160)
+      const expectedPaymentUniqueId = cleanText(input?.paymentUniqueId, 32).toUpperCase() || null
       const buf = input?.imageBuffer
 
       if (!STRICT_ORDER_ID_REGEX.test(orderId) || bookingCode.length < 4) {
@@ -1421,7 +1441,7 @@ export function createTicketStore(env = {}) {
       }
 
       if (!Buffer.isBuffer(buf) || buf.length > MAX_PROOF_BYTES) {
-        return { ok: false, status: buf && buf.length > MAX_PROOF_BYTES ? 413 : 400, error: 'Ukuran gambar bukti bayar maksimal 2 MB.' }
+        return { ok: false, status: buf && buf.length > MAX_PROOF_BYTES ? 413 : 400, error: 'Ukuran gambar bukti bayar maksimal 512 KB (otomatis dikompres saat pilih foto dari HP).' }
       }
       const mimeType = detectImageMagicMime(buf)
       if (!mimeType) {
@@ -1431,17 +1451,31 @@ export function createTicketStore(env = {}) {
       const enforceUniqueProof = buf.length >= 256
       const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg'
       const safeOrderSegment = orderId.replace(/[^A-Za-z0-9_-]/g, '')
-      const storagePath = `${safeOrderSegment}-${nowMs}.${ext}`
+      const safePaySegment = expectedPaymentUniqueId ? expectedPaymentUniqueId.replace(/[^A-Za-z0-9_-]/g, '') : 'PAY'
+      const storageNonce = crypto.randomBytes(4).toString('hex')
+      const storagePath = `${safeOrderSegment}-${safePaySegment}-${nowMs}-${storageNonce}.${ext}`
 
       if (useSupabase) {
         // Pre-validate order exists and is eligible BEFORE writing to Storage (prevents orphan spam)
         const existingRows = await sbRest(
-          `orders?order_id=eq.${encodeURIComponent(orderId)}&booking_code=eq.${encodeURIComponent(bookingCode)}&select=order_id,payment_status`,
+          `orders?order_id=eq.${encodeURIComponent(orderId)}&booking_code=eq.${encodeURIComponent(bookingCode)}&select=order_id,payment_status,payment_unique_id,total_amount`,
           { method: 'GET' },
         )
         const existing = existingRows?.[0]
         if (!existing) {
           return { ok: false, status: 404, error: 'Pesanan tidak ditemukan.' }
+        }
+        if (
+          expectedPaymentUniqueId &&
+          existing.payment_unique_id &&
+          String(existing.payment_unique_id).toUpperCase() !== expectedPaymentUniqueId
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'PAYMENT_ID_MISMATCH',
+            error: `ID Pembayaran unik tidak cocok dengan sesi pesanan aktif (${existing.payment_unique_id}). Muat ulang halaman sebelum mengunggah bukti.`,
+          }
         }
         if (existing.payment_status === 'WAITING_VERIFICATION') {
           return { ok: false, status: 409, error: 'Bukti pembayaran untuk pesanan ini sudah diterima (maksimal 1x pengiriman) dan sedang diverifikasi panitia.' }
@@ -1453,22 +1487,11 @@ export function createTicketStore(env = {}) {
           return { ok: false, status: 409, error: 'Pesanan ini sudah disetujui dan lunas.' }
         }
 
-        if (enforceUniqueProof) {
-          const dupRows = await sbRest(
-            `orders?proof_hash=eq.${encodeURIComponent(proofHash)}&order_id=neq.${encodeURIComponent(orderId)}&payment_status=in.(WAITING_VERIFICATION,PAID,REJECTED)&select=order_id&limit=1`,
-            { method: 'GET' },
-          )
-          if (Array.isArray(dupRows) && dupRows.length > 0) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'DUPLICATE_PROOF_IMAGE',
-              error: 'Gambar bukti pembayaran ini sudah pernah dikirim pada pesanan lain. Wajib unggah screenshot bukti pembayaran asli milik transaksi ini.',
-            }
-          }
-        }
+        const resolvedStoragePath = existing.payment_unique_id
+          ? `${safeOrderSegment}-${String(existing.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
+          : storagePath
 
-        const upRes = await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${storagePath}`, {
+        const upRes = await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedStoragePath}`, {
           method: 'POST',
           headers: {
             apikey: supabaseKey,
@@ -1486,30 +1509,31 @@ export function createTicketStore(env = {}) {
           p_order_id: orderId,
           p_booking_code: bookingCode,
           p_payment_method: method,
-          p_storage_path: storagePath,
+          p_storage_path: resolvedStoragePath,
           p_mime_type: mimeType,
           p_sender_name: senderName,
           p_note: note,
           p_now: new Date(nowMs).toISOString(),
           p_proof_hash: proofHash,
           p_enforce_unique_proof: enforceUniqueProof,
+          p_payment_unique_id: expectedPaymentUniqueId,
         })
         if (rpcRes.status === 'OK') {
           return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(rpcRes.order), { maskPii: false }) }
         }
 
         // Best-effort cleanup of uploaded object if RPC rejected the transition
-        await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${storagePath}`, {
+        await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedStoragePath}`, {
           method: 'DELETE',
           headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` },
         }).catch(() => undefined)
 
-        if (rpcRes.status === 'DUPLICATE_PROOF_IMAGE') {
+        if (rpcRes.status === 'PAYMENT_ID_MISMATCH') {
           return {
             ok: false,
             status: 409,
-            code: 'DUPLICATE_PROOF_IMAGE',
-            error: 'Gambar bukti pembayaran ini sudah pernah dikirim pada pesanan lain. Wajib unggah screenshot bukti pembayaran asli milik transaksi ini.',
+            code: 'PAYMENT_ID_MISMATCH',
+            error: `ID Pembayaran unik tidak cocok (${rpcRes.expectedPaymentUniqueId || ''}). Silakan muat ulang halaman pembayaran.`,
           }
         }
         if (rpcRes.status === 'ALREADY_SUBMITTED') {
@@ -1551,25 +1575,22 @@ export function createTicketStore(env = {}) {
         if (row.payment_status === 'REJECTED' || row.payment_status === 'CANCELLED') {
           return { ok: false, status: 409, error: 'Pesanan ini telah ditolak atau dibatalkan.' }
         }
-
-        if (enforceUniqueProof) {
-          const dupProof = mem.orders.find(
-            (o) =>
-              o.order_id !== row.order_id &&
-              o.proof_hash === proofHash &&
-              (o.payment_status === 'WAITING_VERIFICATION' ||
-                o.payment_status === 'PAID' ||
-                o.payment_status === 'REJECTED'),
-          )
-          if (dupProof) {
-            return {
-              ok: false,
-              status: 409,
-              code: 'DUPLICATE_PROOF_IMAGE',
-              error: 'Gambar bukti pembayaran ini sudah pernah dikirim pada pesanan lain. Wajib unggah screenshot bukti pembayaran asli milik transaksi ini.',
-            }
+        if (
+          expectedPaymentUniqueId &&
+          row.payment_unique_id &&
+          String(row.payment_unique_id).toUpperCase() !== expectedPaymentUniqueId
+        ) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'PAYMENT_ID_MISMATCH',
+            error: `ID Pembayaran unik tidak cocok dengan sesi pesanan aktif (${row.payment_unique_id}). Muat ulang halaman sebelum mengunggah bukti.`,
           }
         }
+
+        const resolvedMemPath = row.payment_unique_id
+          ? `${safeOrderSegment}-${String(row.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
+          : storagePath
 
         // Late-upload grace check
         if (row.payment_status === 'EXPIRED' || (row.payment_status === 'PENDING_PROOF' && Date.parse(row.expires_at) <= nowMs)) {
@@ -1602,10 +1623,10 @@ export function createTicketStore(env = {}) {
           }
         }
 
-        mem.proofs.set(storagePath, { mimeType, data: Buffer.from(buf) })
+        mem.proofs.set(resolvedMemPath, { mimeType, data: Buffer.from(buf) })
         row.payment_method = method
         row.payment_status = 'WAITING_VERIFICATION'
-        row.proof_storage_path = storagePath
+        row.proof_storage_path = resolvedMemPath
         row.proof_mime_type = mimeType
         row.proof_hash = proofHash
         row.proof_sender_name = senderName || null
@@ -1777,6 +1798,7 @@ export function createTicketStore(env = {}) {
         row.is_giveaway = true
         row.promo_code = promoCode
         row.subtotal = 0
+        row.unique_code = 0
         row.total_amount = 0
         row.unit_price = 0
         row.participants = (Array.isArray(row.participants) ? row.participants : []).map((p) => ({

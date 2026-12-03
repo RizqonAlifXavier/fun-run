@@ -191,7 +191,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     )
     assert.equal(buyerA.ok, true)
     if (!buyerA.ok) throw new Error('expected buyerA ok')
-    assert.equal(buyerA.order.totalAmount % 1000, 0) // Exact nominal, zero unique 3-digit code
+    assert.equal(buyerA.order.totalAmount % 1000, 0) // Exact nominal, zero surcharge
+    assert.match(buyerA.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
 
     // After 11 minutes Buyer A expires; Buyer B locks & uploads proof
     const t11 = t0 + 11 * 60 * 1000
@@ -346,7 +347,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     )
     assert.equal(rivalCancel.status, 403)
 
-    // 3. Disguised PDF uploaded as receipt fails with 400 while keeping hold alive
+    // 3. Disguised PDF uploaded as receipt fails with 400 & oversized (>512KB) PNG fails with 413 while keeping hold alive
     const fakePdfRes = await ticketsApi.POST(
       new Request('https://funrun.vercel.app/api/tickets', {
         method: 'POST',
@@ -355,12 +356,28 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
           action: 'upload_proof',
           orderId: checkoutJson.order.orderId,
           bookingCode: checkoutJson.order.bookingCode,
-          paymentMethod: 'mandiri_transfer',
+          paymentMethod: 'qris_statis',
           fileBase64: Buffer.from('%PDF-1.4 fake receipt').toString('base64'),
         }),
       }),
     )
     assert.equal(fakePdfRes.status, 400)
+
+    const oversizedPng = Buffer.concat([VALID_PNG, Buffer.alloc(520 * 1024, 0x01)])
+    const oversizedRes = await ticketsApi.POST(
+      new Request('https://funrun.vercel.app/api/tickets', {
+        method: 'POST',
+        headers: baseHeaders,
+        body: JSON.stringify({
+          action: 'upload_proof',
+          orderId: checkoutJson.order.orderId,
+          bookingCode: checkoutJson.order.bookingCode,
+          paymentMethod: 'qris_statis',
+          fileBase64: oversizedPng.toString('base64'),
+        }),
+      }),
+    )
+    assert.equal(oversizedRes.status, 413)
 
     // Valid PNG upload succeeds -> WAITING_VERIFICATION
     const goodProofRes = await ticketsApi.POST(
@@ -777,6 +794,16 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(schemaSql.includes("'CANCELLED'"), true)
     assert.equal(schemaSql.includes("v_ord.payment_status = 'WAITING_VERIFICATION'"), true)
     assert.equal(schemaSql.includes("'ticketNumber'"), true)
+    // reserve_ticket_order must acquire row lock BEFORE idempotency check & handle idx_orders_active_idempotency unique_violation
+    const reserveFnStart = schemaSql.indexOf('create or replace function public.reserve_ticket_order')
+    const reserveLockIdx = schemaSql.indexOf('perform 1 from public.race_categories order by id for update;', reserveFnStart)
+    const reserveIdempIdx = schemaSql.indexOf('where idempotency_key = p_payload', reserveFnStart)
+    assert.equal(reserveLockIdx > reserveFnStart && reserveLockIdx < reserveIdempIdx, true)
+    assert.equal(schemaSql.includes('exception when unique_violation then'), true)
+    assert.equal(schemaSql.includes('payment_unique_id text not null default'), true)
+    assert.equal(schemaSql.includes('p_payment_unique_id text default null'), true)
+    assert.equal(schemaSql.includes('PAYMENT_ID_MISMATCH'), true)
+    assert.equal(schemaSql.includes('file_size_limit = 524288'), true)
 
     // On Vercel (VERCEL=1) without Supabase, ALL stateful mutations return 503
     const vercelNoSupabaseEnv = {
@@ -871,7 +898,9 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(checkoutPresales.ok, true)
     if (checkoutPresales.ok) {
       assert.equal(checkoutPresales.order.tierName, 'Presales')
+      assert.equal(checkoutPresales.order.subtotal, 185000)
       assert.equal(checkoutPresales.order.totalAmount, 185000)
+      assert.match(checkoutPresales.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
     }
 
     // Reset tiers to auto, then manually CLOSE Kids Dash 1K while Umum 5K stays open during WAR Ticket (135k)
@@ -2241,37 +2270,179 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     )
     assert.equal(ord2.ok, true)
     if (!ord2.ok) throw new Error('expected ord2 ok')
+    assert.equal(ord1.order.totalAmount, ord1.order.subtotal)
+    assert.equal(ord2.order.totalAmount, ord2.order.subtotal)
+    assert.match(ord1.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
+    assert.match(ord2.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
+    assert.notEqual(ord1.order.paymentUniqueId, ord2.order.paymentUniqueId)
 
-    const recycledProofRejected = await store.submitPaymentProof(
+    // Tampered paymentUniqueId during upload_proof MUST be rejected with 409 PAYMENT_ID_MISMATCH
+    const tamperedPayId = await store.submitPaymentProof(
       {
         orderId: ord2.order.orderId,
         bookingCode: ord2.order.bookingCode,
-        senderName: 'Penipu QRIS',
-        imageBuffer: realSizedPngA,
+        paymentUniqueId: 'PAY-WRONG999',
+        senderName: 'Pembeli Salah Session',
+        imageBuffer: realSizedPngB,
       },
-      t0 + 2500,
+      t0 + 2200,
     )
-    assert.equal(recycledProofRejected.ok, false)
-    if (!recycledProofRejected.ok) {
-      assert.equal(recycledProofRejected.status, 409)
-      assert.equal(recycledProofRejected.code, 'DUPLICATE_PROOF_IMAGE')
+    assert.equal(tamperedPayId.ok, false)
+    if (!tamperedPayId.ok) {
+      assert.equal(tamperedPayId.status, 409)
+      assert.equal(tamperedPayId.code, 'PAYMENT_ID_MISMATCH')
     }
 
-    // Uploading genuine distinct proof B for Order #2 succeeds, then Admin approves Order #1
+    // Uploading genuine distinct proof B for Order #2 succeeds (even if only 1 byte differs from Proof A!),
+    // confirming distinct screenshots NEVER falsely collide on proof_hash
+    const oneByteDiffPng = Buffer.from(realSizedPngA)
+    oneByteDiffPng[oneByteDiffPng.length - 1] = oneByteDiffPng[oneByteDiffPng.length - 1]! ^ 0x01
     const distinctUpload2 = await store.submitPaymentProof(
       {
         orderId: ord2.order.orderId,
         bookingCode: ord2.order.bookingCode,
+        paymentUniqueId: ord2.order.paymentUniqueId,
         senderName: 'Pembeli Kedua Valid',
-        imageBuffer: realSizedPngB,
+        imageBuffer: oneByteDiffPng,
+      },
+      t0 + 2500,
+    )
+    assert.equal(distinctUpload2.ok, true)
+
+    // Soft-warning policy: Order #3 with different paymentUniqueId submitting identical file bytes
+    // is NOT hard-blocked at upload; it enters WAITING_VERIFICATION so Admin sees identical-hash alert & double-checks mutation.
+    const ord3 = await store.reserveOrder(
+      {
+        idempotencyKey: 'QRIS-ONLY-3-SOFTWARN',
+        buyer: { fullName: 'Pembeli Bank Sama', email: 'qris3@jtown.id', phone: '081270003333' },
+        participants: [
+          {
+            fullName: 'Pembeli Bank Sama',
+            bibName: 'BANK3',
+            email: 'qris3@jtown.id',
+            phone: '081270003333',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1992-07-07',
+            bloodType: 'AB',
+            jerseySize: 'XL',
+            emergencyName: 'Wali 3',
+            emergencyPhone: '081270003339',
+          },
+        ],
+      },
+      t0 + 2800,
+    )
+    assert.equal(ord3.ok, true)
+    if (!ord3.ok) throw new Error('expected ord3 ok')
+    assert.notEqual(ord3.order.paymentUniqueId, ord1.order.paymentUniqueId)
+
+    const sameHashSoftPass = await store.submitPaymentProof(
+      {
+        orderId: ord3.order.orderId,
+        bookingCode: ord3.order.bookingCode,
+        paymentUniqueId: ord3.order.paymentUniqueId,
+        senderName: 'Pembeli 3 Bank Sama',
+        imageBuffer: realSizedPngA,
       },
       t0 + 3000,
     )
-    assert.equal(distinctUpload2.ok, true)
+    assert.equal(sameHashSoftPass.ok, true)
+    if (sameHashSoftPass.ok) {
+      assert.equal(sameHashSoftPass.order.payment.status, 'WAITING_VERIFICATION')
+    }
     await store.adminReviewOrder({ orderId: ord1.order.orderId, decision: 'APPROVE' }, t0 + 4000)
 
-    // 6. Generate genuine multi-sheet OOXML .xlsx Excel exports from Admin DB snapshot
+    // 5b. Concurrent double-tap checkout with identical idempotencyKey returns SAME hold without double-deducting quota
+    const [tapA, tapB] = await Promise.all([
+      store.reserveOrder(
+        {
+          idempotencyKey: 'DOUBLE-TAP-SAME-KEY',
+          buyer: { fullName: 'Double Tap', email: 'dtap@jtown.id', phone: '081270003003' },
+          participants: [
+            {
+              fullName: 'Double Tap',
+              bibName: 'DTAP',
+              email: 'dtap@jtown.id',
+              phone: '081270003003',
+              categoryId: 'funrun',
+              gender: 'Perempuan',
+              birthDate: '1996-04-04',
+              bloodType: 'B',
+              jerseySize: 'S',
+              emergencyName: 'Wali DT',
+              emergencyPhone: '081270003009',
+            },
+          ],
+        },
+        t0 + 4200,
+      ),
+      store.reserveOrder(
+        {
+          idempotencyKey: 'DOUBLE-TAP-SAME-KEY',
+          buyer: { fullName: 'Double Tap', email: 'dtap@jtown.id', phone: '081270003003' },
+          participants: [
+            {
+              fullName: 'Double Tap',
+              bibName: 'DTAP',
+              email: 'dtap@jtown.id',
+              phone: '081270003003',
+              categoryId: 'funrun',
+              gender: 'Perempuan',
+              birthDate: '1996-04-04',
+              bloodType: 'B',
+              jerseySize: 'S',
+              emergencyName: 'Wali DT',
+              emergencyPhone: '081270003009',
+            },
+          ],
+        },
+        t0 + 4200,
+      ),
+    ])
+    assert.equal(tapA.ok, true)
+    assert.equal(tapB.ok, true)
+    if (tapA.ok && tapB.ok) {
+      assert.equal(tapA.order.orderId, tapB.order.orderId)
+      assert.equal(tapA.order.bookingCode, tapB.order.bookingCode)
+    }
+
+    // 5c. Concurrent same-millisecond proof uploads on SAME order accept strictly 1 & never collide on storagePath
+    const [upTap1, upTap2] = await Promise.all([
+      store.submitPaymentProof(
+        {
+          orderId: tapA.ok ? tapA.order.orderId : '',
+          bookingCode: tapA.ok ? tapA.order.bookingCode : '',
+          senderName: 'Tap One',
+          imageBuffer: realSizedPngB,
+        },
+        t0 + 4300,
+      ),
+      store.submitPaymentProof(
+        {
+          orderId: tapA.ok ? tapA.order.orderId : '',
+          bookingCode: tapA.ok ? tapA.order.bookingCode : '',
+          senderName: 'Tap Two',
+          imageBuffer: realSizedPngB,
+        },
+        t0 + 4300,
+      ),
+    ])
+    assert.equal([upTap1.ok, upTap2.ok].filter(Boolean).length, 1)
+
+    // 6. Verify admin DB snapshot exposes distinct SHA-256 hashes & nonce storage paths + generate .xlsx exports
     const adminSnap = await store.getAdminSnapshot(t0 + 5000)
+    const adminOrd1 = adminSnap.orders.find((o) => o.orderId === ord1.order.orderId)
+    const adminOrd2 = adminSnap.orders.find((o) => o.orderId === ord2.order.orderId)
+    const adminOrd3 = adminSnap.orders.find((o) => o.orderId === ord3.order.orderId)
+    assert.ok(adminOrd1?.payment.proofHash && adminOrd2?.payment.proofHash && adminOrd3?.payment.proofHash)
+    assert.notEqual(adminOrd1.payment.proofHash, adminOrd2.payment.proofHash)
+    assert.equal(adminOrd3.payment.proofHash, adminOrd1.payment.proofHash)
+    assert.ok(adminOrd1?.payment.proofStoragePath && adminOrd2?.payment.proofStoragePath && adminOrd3?.payment.proofStoragePath)
+    assert.notEqual(adminOrd1.payment.proofStoragePath, adminOrd2.payment.proofStoragePath)
+    assert.notEqual(adminOrd1.payment.proofStoragePath, adminOrd3.payment.proofStoragePath)
+    assert.equal(adminOrd1.payment.proofStoragePath.includes(ord1.order.paymentUniqueId ?? 'PAY-'), true)
+    assert.match(adminOrd1.payment.proofStoragePath, /-[0-9a-f]{8}\.png$/)
     const fullXlsx = exportFullReportXlsx(adminSnap.orders, adminSnap.categories, adminSnap.tiers)
     const bioXlsx = exportParticipantsBiodataXlsx(adminSnap.orders)
     const payXlsx = exportPaymentsRecapXlsx(adminSnap.orders)
@@ -2289,6 +2460,9 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(fullStr.includes('xl/worksheets/sheet3.xml'), true)
     assert.equal(fullStr.includes('Ringkasan Keuangan'), true)
     assert.equal(fullStr.includes('Rekap Bukti &amp; Nominal'), true)
+    assert.equal(fullStr.includes('ID Unik Pembayaran'), true)
+    assert.equal(fullStr.includes(`Hash Sama dg ${ord3.order.bookingCode}`), true)
+    assert.equal(fullStr.includes(ord1.order.paymentUniqueId ?? 'PAY-'), true)
     assert.equal(fullStr.includes('Biodata Peserta'), true)
     assert.equal(fullStr.includes('Budi QRIS'), true)
     assert.equal(fullStr.includes('&apos;=Budi Injection'), true) // Formula-injection escaped cleanly in OOXML!
