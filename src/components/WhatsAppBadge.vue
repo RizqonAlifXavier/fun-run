@@ -41,22 +41,28 @@ const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 40px;
   padding: 8px 14px;
   border-radius: 9999px;
   background: #0d6e42;
   color: #ffffff;
   border: 1px solid #22c55e;
-  font-size: 0.82rem;
-  font-weight: 700;
+  font-size: 0.8125rem;
+  font-weight: 600;
   line-height: 1.1;
   white-space: nowrap;
-  box-shadow: 0 8px 20px -6px rgba(4, 41, 29, 0.35);
-  transition: transform 0.18s ease, background-color 0.18s ease;
+  touch-action: manipulation;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.16s var(--ease-out), background-color 0.16s var(--ease-out),
+    color 0.16s var(--ease-out);
 }
 
 .wa-badge:hover {
   background: #095633;
-  transform: translateY(-2px);
+}
+
+.wa-badge:active {
+  transform: scale(0.97);
 }
 
 .wa-icon {
@@ -72,18 +78,18 @@ const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)
 
 .wa-floating {
   position: fixed;
-  right: 22px;
-  bottom: 22px;
+  right: 20px;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
   z-index: 45;
-  width: 54px;
-  height: 54px;
+  width: 52px;
+  height: 52px;
   padding: 0;
   border-radius: 50%;
   justify-content: center;
   background: #22c55e;
   color: #04291d;
   border: 2px solid #ffffff;
-  box-shadow: 0 14px 30px -6px rgba(4, 41, 29, 0.45);
+  box-shadow: var(--shadow-md);
 }
 
 .wa-floating:hover {
@@ -100,8 +106,8 @@ const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)
 
 @media (max-width: 640px) {
   .wa-floating {
-    right: 14px;
-    bottom: 14px;
+    right: 16px;
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
     width: 48px;
     height: 48px;
   }

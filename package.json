@@ -9,8 +9,8 @@
     "preview": "vite preview",
     "build-only": "vite build",
     "type-check": "vue-tsc --build",
-    "test": "node --import ./tests/register-alias.mjs --test tests/payment-backtest.test.ts",
-    "backtest": "node --import ./tests/register-alias.mjs --test tests/payment-backtest.test.ts"
+    "test": "node --import ./tests/register-alias.mjs --test tests/ticket-war-engine.test.ts tests/payment-backtest.test.ts",
+    "backtest": "node --import ./tests/register-alias.mjs --test tests/ticket-war-engine.test.ts tests/payment-backtest.test.ts"
   },
   "dependencies": {
     "@lucide/vue": "^1.84.0",

@@ -11,11 +11,18 @@ export interface ServerEmailCredentials {
   resendApiKey: string
 }
 
+export interface EmailAttachment {
+  filename: string
+  contentType?: string
+  content: Buffer
+}
+
 export interface OutgoingEmailPayload {
   to: string
   cc?: string[]
   subject: string
   html: string
+  attachment?: EmailAttachment
 }
 
 export interface ServerETicketParticipant {
@@ -51,6 +58,7 @@ export interface ProcessEmailResult {
     ok: boolean
     configured: boolean
     messageId?: string
+    downloadUrl?: string
     message?: string
     error?: string
   }
@@ -63,7 +71,7 @@ export function isEmailRelayConfigured(cfg: ServerEmailCredentials): boolean
 export function validateAndNormalizeETicketOrder(
   rawOrder: unknown,
 ): { ok: true; order: ServerETicketOrder } | { ok: false; error: string }
-export function renderServerETicketHtml(order: ServerETicketOrder): string
+export function renderServerETicketHtml(order: ServerETicketOrder, downloadUrl?: string): string
 export function sendViaSmtp(
   cfg: ServerEmailCredentials,
   mail: OutgoingEmailPayload,
@@ -72,6 +80,11 @@ export function sendViaResend(
   cfg: ServerEmailCredentials,
   mail: OutgoingEmailPayload,
 ): Promise<{ messageId: string }>
+export function dispatchTrustedServerETicketEmail(
+  env: Record<string, string | undefined>,
+  body: Record<string, unknown>,
+  meta?: ProcessEmailMeta,
+): Promise<ProcessEmailResult>
 export function processSendETicketRequest(
   env: Record<string, string | undefined>,
   body: Record<string, unknown>,

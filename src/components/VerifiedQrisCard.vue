@@ -1,0 +1,363 @@
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { AlertTriangle, Download, ShieldCheck } from '@lucide/vue'
+import {
+  OFFICIAL_QRIS_IMAGE_URL,
+  OFFICIAL_QRIS_MERCHANT,
+  OFFICIAL_QRIS_SHA256,
+} from '@/data/defaultConfig'
+import { formatIDR } from '@/utils/pricing'
+
+const props = defineProps<{
+  amount: number
+  imageUrl?: string
+  expectedSha256?: string
+}>()
+
+const emit = defineEmits<{
+  (e: 'integrity-change', verified: boolean): void
+}>()
+
+const stageRef = ref<HTMLElement | null>(null)
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const verifiedBlobUrl = ref('')
+const status = ref<'verifying' | 'verified' | 'tampered'>('verifying')
+const errorReason = ref('')
+
+let observer: MutationObserver | null = null
+let activeObjectUrl = ''
+
+function bytesToHex(buffer: ArrayBuffer): string {
+  const view = new Uint8Array(buffer)
+  let out = ''
+  for (let i = 0; i < view.length; i++) {
+    out += view[i]!.toString(16).padStart(2, '0')
+  }
+  return out
+}
+
+function revokeVerifiedBlob(): void {
+  if (activeObjectUrl) {
+    URL.revokeObjectURL(activeObjectUrl)
+    activeObjectUrl = ''
+  }
+  verifiedBlobUrl.value = ''
+}
+
+function clearCanvas(): void {
+  const canvas = canvasRef.value
+  if (!canvas) return
+  const ctx = canvas.getContext('2d')
+  if (ctx) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height)
+  }
+}
+
+function markTampered(reason: string): void {
+  status.value = 'tampered'
+  errorReason.value = reason
+  clearCanvas()
+  revokeVerifiedBlob()
+  emit('integrity-change', false)
+}
+
+async function verifyAndRenderQris(): Promise<void> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    markTampered('Browser tidak mendukung verifikasi kriptografis WebCrypto SHA-256 untuk QRIS.')
+    return
+  }
+
+  const configuredPath = (props.imageUrl || OFFICIAL_QRIS_IMAGE_URL).trim()
+  const expectedHash = (props.expectedSha256 || OFFICIAL_QRIS_SHA256).trim().toLowerCase()
+
+  // Refuse any external URL or non-canonical path override (anti-QRIS-swap / SSRF protection)
+  if (configuredPath !== OFFICIAL_QRIS_IMAGE_URL || expectedHash !== OFFICIAL_QRIS_SHA256) {
+    markTampered(
+      'Alamat gambar QRIS atau checksum server tidak sesuai dengan QRIS resmi JTOWN.',
+    )
+    return
+  }
+
+  status.value = 'verifying'
+  errorReason.value = ''
+  emit('integrity-change', false)
+
+  try {
+    const res = await fetch(OFFICIAL_QRIS_IMAGE_URL, {
+      cache: 'no-store',
+      credentials: 'same-origin',
+    })
+    if (!res.ok) {
+      throw new Error('Gagal mengunduh gambar QRIS resmi dari server.')
+    }
+    const contentType = (res.headers.get('content-type') || '').toLowerCase()
+    if (!contentType.startsWith('image/')) {
+      throw new Error('Respons file QRIS bukan berupa gambar resmi yang valid.')
+    }
+
+    const buf = await res.arrayBuffer()
+    const digestBuffer = await window.crypto.subtle.digest('SHA-256', buf)
+    const digestHex = bytesToHex(digestBuffer)
+
+    if (digestHex !== OFFICIAL_QRIS_SHA256) {
+      markTampered(
+        'Integritas SHA-256 gambar QRIS tidak cocok dengan hash resmi JTOWN. Kemungkinan gambar QRIS diubah atau dibajak!',
+      )
+      return
+    }
+
+    revokeVerifiedBlob()
+    const blob = new Blob([buf], { type: 'image/jpeg' })
+    activeObjectUrl = URL.createObjectURL(blob)
+    verifiedBlobUrl.value = activeObjectUrl
+
+    // Draw verified pixels into isolated canvas element so an attacker cannot swap <img src>
+    await new Promise<void>((resolve, reject) => {
+      const img = new Image()
+      img.onload = () => {
+        const canvas = canvasRef.value
+        if (!canvas) {
+          reject(new Error('Canvas QRIS belum tersedia.'))
+          return
+        }
+        canvas.width = img.naturalWidth || 720
+        canvas.height = img.naturalHeight || 980
+        const ctx = canvas.getContext('2d')
+        if (!ctx) {
+          reject(new Error('Konteks 2D canvas tidak tersedia.'))
+          return
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+        resolve()
+      }
+      img.onerror = () => reject(new Error('Gambar QRIS resmi gagal didekode.'))
+      img.src = activeObjectUrl
+    })
+
+    status.value = 'verified'
+    emit('integrity-change', true)
+  } catch (err) {
+    markTampered(
+      err instanceof Error
+        ? err.message
+        : 'Gagal memverifikasi integritas QRIS resmi JTOWN.',
+    )
+  }
+}
+
+function installDomTamperObserver(): void {
+  if (typeof MutationObserver === 'undefined' || !stageRef.value) return
+  observer?.disconnect()
+  observer = new MutationObserver((mutations) => {
+    if (status.value !== 'verified') return
+    for (const m of mutations) {
+      if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+        // Check that only the official canvas exists inside the locked QRIS stage
+        const children = Array.from(stageRef.value?.children ?? [])
+        const tampered = children.some((el) => el !== canvasRef.value)
+        if (tampered) {
+          for (const el of children) {
+            if (el !== canvasRef.value) el.remove()
+          }
+          markTampered(
+            'Terdeteksi modifikasi DOM/ekstensi browser pada area QRIS! Tampilan dikunci demi keamanan transaksi Anda.',
+          )
+          return
+        }
+      }
+      if (m.type === 'attributes' && m.target === canvasRef.value) {
+        const attr = m.attributeName
+        if (attr === 'style' || attr === 'hidden') {
+          markTampered('Terdeteksi upaya menyembunyikan atau melapisi canvas QRIS resmi.')
+          return
+        }
+      }
+    }
+  })
+  observer.observe(stageRef.value, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['style', 'hidden', 'src'],
+  })
+}
+
+watch(
+  () => [props.imageUrl, props.expectedSha256],
+  () => {
+    void verifyAndRenderQris()
+  },
+)
+
+onMounted(() => {
+  installDomTamperObserver()
+  void verifyAndRenderQris()
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  observer = null
+  revokeVerifiedBlob()
+})
+</script>
+
+<template>
+  <div class="qris-static-frame" :class="{ 'is-tampered': status === 'tampered' }">
+    <div class="qris-security-pill" :class="{ danger: status === 'tampered' }">
+      <AlertTriangle v-if="status === 'tampered'" :size="14" />
+      <ShieldCheck v-else :size="14" />
+      <span>
+        {{
+          status === 'verified'
+            ? `QRIS Terverifikasi SHA-256 · Merchant: ${OFFICIAL_QRIS_MERCHANT}`
+            : status === 'tampered'
+              ? 'PERINGATAN KEAMANAN QRIS'
+              : 'Memverifikasi Integritas QRIS Resmi...'
+        }}
+      </span>
+    </div>
+
+    <div v-if="status === 'tampered'" class="qris-tamper-alert" role="alert">
+      <AlertTriangle :size="20" />
+      <div>
+        <strong>Transaksi QRIS Dihentikan Sementara</strong>
+        <p>{{ errorReason }}</p>
+        <small>
+          Mohon muat ulang halaman secara normal tanpa ekstensi pihak ketiga, atau hubungi panitia
+          melalui WhatsApp resmi sebelum melakukan pembayaran.
+        </small>
+      </div>
+    </div>
+
+    <div v-show="status !== 'tampered'" ref="stageRef" class="verified-qris-stage">
+      <canvas
+        ref="canvasRef"
+        class="qris-static-canvas"
+        aria-label="QRIS Statis Resmi JTOWN (Terverifikasi SHA-256)"
+      />
+    </div>
+
+    <div v-if="status === 'verified'" class="qris-static-meta">
+      <strong>Merchant Resmi: {{ OFFICIAL_QRIS_MERCHANT }} (QRIS Nasional GPN)</strong>
+      <span class="field-hint">
+        Pastikan nama penerima di layar aplikasi bank / e-Wallet Anda tertulis persis
+        <strong>{{ OFFICIAL_QRIS_MERCHANT }}</strong> dan masukkan nominal pas
+        <strong class="mono">{{ formatIDR(amount) }}</strong
+        >.
+      </span>
+      <code class="qris-digest-code mono">
+        SHA-256: {{ OFFICIAL_QRIS_SHA256.slice(0, 16) }}…{{ OFFICIAL_QRIS_SHA256.slice(-8) }}
+      </code>
+    </div>
+
+    <a
+      v-if="status === 'verified' && verifiedBlobUrl"
+      :href="verifiedBlobUrl"
+      download="QRIS-Resmi-JTOWN.jpg"
+      class="btn btn-outline btn-sm"
+    >
+      <Download :size="14" />
+      <span>Simpan Gambar QRIS Resmi ke HP</span>
+    </a>
+  </div>
+</template>
+
+<style scoped>
+.qris-static-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 20px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: #ffffff;
+  text-align: center;
+}
+
+.qris-static-frame.is-tampered {
+  border-color: #ef4444;
+  background: #fef2f2;
+}
+
+.qris-security-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  color: #14532d;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.qris-security-pill.danger {
+  background: #fee2e2;
+  border-color: #fca5a5;
+  color: #991b1b;
+}
+
+.verified-qris-stage {
+  position: relative;
+  width: min(320px, 100%);
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  overflow: hidden;
+  background: #ffffff;
+}
+
+.qris-static-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.qris-tamper-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 14px;
+  border-radius: 10px;
+  background: #fee2e2;
+  border: 1px solid #f87171;
+  color: #991b1b;
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+
+.qris-tamper-alert svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.qris-tamper-alert div {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.qris-static-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: 44ch;
+}
+
+.qris-static-meta strong {
+  font-size: 0.92rem;
+  color: var(--text-primary);
+}
+
+.qris-digest-code {
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  background: var(--bg-muted);
+  padding: 3px 8px;
+  border-radius: 6px;
+}
+</style>

@@ -26,7 +26,7 @@ const store = useFunrunStore()
         <div class="live-alert-msg">
           <Bell :size="16" />
           <span>
-            Halo <strong>{{ store.myWaitlistEntry.value.name }}</strong>! Penjualan tiket
+            Halo <strong>{{ store.myWaitlistEntry.value.name }}</strong>, penjualan tiket
             <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong> sudah DIBUKA.
           </span>
         </div>
@@ -56,7 +56,7 @@ const store = useFunrunStore()
               <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
             </div>
             <p class="footer-sub">
-              Fun Run 5K (Dewasa) &amp; Kids Dash 1K (Anak-anak) bernuansa pahlawan super di
+              Umum 5K &amp; Kids Dash 1K bernuansa pahlawan super di
               JTOWN Food &amp; Entertainment Center.
             </p>
           </div>
@@ -107,7 +107,7 @@ const store = useFunrunStore()
   background: #0d6e42;
   color: #ffffff;
   border-bottom: 1px solid #4ade80;
-  padding: 10px 0;
+  padding: 12px 0;
 }
 
 .live-alert-inner {
@@ -156,9 +156,9 @@ const store = useFunrunStore()
   gap: 8px;
   color: #ffffff;
   font-family: var(--font-sans);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 0.96rem;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.01em;
 }
 
 .footer-icon {
@@ -183,9 +183,9 @@ const store = useFunrunStore()
   font-family: var(--font-sans);
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: -0.005em;
+  letter-spacing: 0;
   color: #86efac;
-  margin-bottom: 2px;
+  margin-bottom: 4px;
 }
 
 .footer-item {
@@ -221,7 +221,7 @@ const store = useFunrunStore()
   }
 
   .app-footer {
-    padding-bottom: 72px;
+    padding-bottom: 84px;
   }
 }
 </style>

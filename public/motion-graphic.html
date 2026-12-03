@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Motion Graphic 30 Detik — JTOWN SUPERHERO RUN 2027</title>
+    <link rel="icon" href="/favicon.ico" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/motion-graphic.css" />
+  </head>
+  <body>
+    <div class="studio-shell">
+      <header class="studio-topbar">
+        <div class="studio-brand">
+          <span class="brand-dot"></span>
+          <div>
+            <h1>JTOWN SUPERHERO RUN 2027 — Motion Graphic Studio</h1>
+            <p>Video Promo Resmi Durasi 30 Detik · Rasio 9:16 (1080×1920) &amp; 16:9 · Audio Synth &amp; SFX</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <a href="/" class="btn btn-ghost">Kembali ke Website</a>
+          <button type="button" id="btnExport" class="btn btn-lime">
+            Download Video 30 Detik
+          </button>
+        </div>
+      </header>
+
+      <main class="stage-area">
+        <div id="canvasFrame" class="canvas-frame ratio-9-16">
+          <canvas id="mgCanvas" width="1080" height="1920"></canvas>
+          <div id="exportOverlay" class="export-overlay hidden">
+            <div class="export-card">
+              <div class="export-spinner"></div>
+              <strong id="exportTitle">Merender Video Motion Graphic 30 Detik...</strong>
+              <p id="exportSub">Mohon tetap di tab ini agar rekaman 60 FPS mulus tanpa putus.</p>
+              <div class="export-bar-track">
+                <div id="exportBarFill" class="export-bar-fill"></div>
+              </div>
+              <span id="exportPct" class="mono">0% · 00.0s / 30.0s</span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <section class="controls-dock">
+        <div class="timeline-row">
+          <span id="timeCurrent" class="time-pill mono">00.0s</span>
+          <div class="scrubber-wrap">
+            <input
+              id="scrubber"
+              type="range"
+              min="0"
+              max="30"
+              step="0.02"
+              value="0"
+              aria-label="Timeline Motion Graphic"
+            />
+            <div class="scene-markers">
+              <button type="button" class="marker" data-time="0">1. Intro</button>
+              <button type="button" class="marker" data-time="5.2">2. Kategori 5K &amp; 1K</button>
+              <button type="button" class="marker" data-time="10.6">3. Rute &amp; Race Pack</button>
+              <button type="button" class="marker" data-time="16.0">4. Booking &amp; Mandiri</button>
+              <button type="button" class="marker" data-time="21.4">5. E-Ticket &amp; PDF</button>
+              <button type="button" class="marker" data-time="26.4">6. CTA Finale</button>
+            </div>
+          </div>
+          <span class="time-pill mono">30.0s</span>
+        </div>
+
+        <div class="controls-row">
+          <div class="controls-left">
+            <button type="button" id="btnPlayPause" class="btn btn-primary">Pause</button>
+            <button type="button" id="btnReplay" class="btn btn-outline">Ulang dari 0s</button>
+            <button type="button" id="btnMute" class="btn btn-outline">Audio: Aktif</button>
+          </div>
+
+          <div class="controls-right">
+            <span class="control-label">Format Video:</span>
+            <button type="button" id="btnRatio916" class="btn btn-chip active">
+              9:16 Reels / TikTok (1080×1920)
+            </button>
+            <button type="button" id="btnRatio169" class="btn btn-chip">
+              16:9 Landscape (1920×1080)
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <script src="/motion-graphic.js"></script>
+  </body>
+</html>

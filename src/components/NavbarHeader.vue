@@ -19,7 +19,9 @@ type NavTabKey = 'home' | 'route' | 'register'
 const store = useFunrunStore()
 
 const countdownLabel = computed(() => formatCountdown(store.pricingState.value.msUntilChange))
+const hasSaleCountdown = computed(() => store.pricingState.value.msUntilChange > 0)
 const activeTier = computed(() => store.pricingState.value.activeTier)
+const upcomingTier = computed(() => store.pricingState.value.nextTier ?? activeTier.value)
 const salesStatus = computed(() => store.effectiveSalesStatus.value)
 
 const headerEl = ref<HTMLElement | null>(null)
@@ -112,7 +114,7 @@ async function goToRouteSection(): Promise<void> {
 }
 
 function goRegister(): void {
-  store.setBuyerView('register')
+  store.openRegistrationTab()
   void nextTick().then(updateIndicator)
 }
 
@@ -232,13 +234,13 @@ onBeforeUnmount(() => {
           <span class="tier-pill-name">
             {{
               salesStatus === 'COMING_SOON'
-                ? 'Coming Soon'
+                ? `Coming Soon · ${upcomingTier.tag}`
                 : salesStatus === 'CLOSED'
                   ? 'Ditutup'
                   : activeTier.tag
             }}
           </span>
-          <span v-if="salesStatus === 'OPEN'" class="tier-pill-time mono">
+          <span v-if="salesStatus !== 'CLOSED' && hasSaleCountdown" class="tier-pill-time mono">
             {{ countdownLabel }}
           </span>
         </div>
@@ -280,47 +282,49 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  min-height: 74px;
+  min-height: 64px;
 }
 
 .brand {
   display: inline-flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   background: transparent;
   border: none;
   padding: 0;
   cursor: pointer;
   text-align: left;
-  flex-shrink: 0;
+  flex-shrink: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand-mark {
   width: 36px;
   height: 36px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--bg-dark);
   color: #4ade80;
   display: grid;
   place-items: center;
-  box-shadow: 0 2px 6px rgba(4, 41, 29, 0.16);
+  box-shadow: var(--shadow-sm);
   flex-shrink: 0;
 }
 
 .brand-text {
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  line-height: 1.18;
+  gap: 2px;
+  line-height: 1.2;
   min-width: 0;
+  overflow: hidden;
 }
 
 .brand-text strong {
   font-family: var(--font-sans);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 0.9375rem;
-  letter-spacing: -0.022em;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
@@ -334,27 +338,27 @@ onBeforeUnmount(() => {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  background: rgba(13, 66, 44, 0.07);
+  gap: 4px;
+  background: rgba(13, 66, 44, 0.06);
   border: 1px solid rgba(13, 66, 44, 0.08);
-  padding: 3px;
+  padding: 4px;
   border-radius: 10px;
 }
 
 .nav-indicator {
   position: absolute;
-  top: 3px;
-  bottom: 3px;
+  top: 4px;
+  bottom: 4px;
   left: 0;
   border-radius: 7px;
   background: #ffffff;
-  box-shadow: 0 1px 3px rgba(4, 41, 29, 0.08), 0 1px 2px rgba(4, 41, 29, 0.04);
+  box-shadow: var(--shadow-sm);
   pointer-events: none;
   z-index: 0;
   transition:
-    transform 0.26s cubic-bezier(0.22, 1, 0.36, 1),
-    width 0.26s cubic-bezier(0.22, 1, 0.36, 1),
-    opacity 0.16s ease;
+    transform 0.22s var(--ease-out),
+    width 0.22s var(--ease-out),
+    opacity 0.16s var(--ease-out);
 }
 
 .nav-btn {
@@ -362,14 +366,16 @@ onBeforeUnmount(() => {
   z-index: 1;
   border: none;
   background: transparent;
-  padding: 7px 15px;
+  min-height: 36px;
+  padding: 8px 16px;
   border-radius: 7px;
-  font-size: 0.84rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
+  font-size: 0.875rem;
+  font-weight: 500;
+  letter-spacing: 0;
   color: var(--text-secondary);
   cursor: pointer;
-  transition: color 0.18s ease;
+  touch-action: manipulation;
+  transition: color 0.16s var(--ease-out);
   white-space: nowrap;
 }
 
@@ -379,6 +385,7 @@ onBeforeUnmount(() => {
 
 .nav-btn.active {
   color: var(--bg-dark);
+  font-weight: 600;
 }
 
 .nav-status {
@@ -441,13 +448,13 @@ onBeforeUnmount(() => {
   }
 
   .brand {
-    gap: 9px;
+    gap: 8px;
   }
 
   .brand-mark {
-    width: 34px;
-    height: 34px;
-    border-radius: 10px;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px;
   }
 
   .brand-text strong {
@@ -458,20 +465,22 @@ onBeforeUnmount(() => {
   }
 
   .brand-text small {
-    font-size: 0.67rem;
+    font-size: 0.6875rem;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .nav-cta {
-    padding: 7px 12px;
-    font-size: 0.78rem;
+    min-height: 40px;
+    padding: 8px 12px;
+    font-size: 0.8rem;
   }
 
   .nav-btn {
-    font-size: 0.8rem;
-    padding: 8px 6px;
+    min-height: 40px;
+    font-size: 0.8125rem;
+    padding: 8px 8px;
   }
 }
 

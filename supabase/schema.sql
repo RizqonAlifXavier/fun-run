@@ -1,0 +1,1016 @@
+-- ============================================================================
+-- JTOWN SUPERHERO RUN 2027 — SUPABASE POSTGRESQL SCHEMA & ATOMIC TICKET WAR RPCs
+-- Jalankan seluruh isi file ini 1x di Supabase Dashboard -> SQL Editor -> Run.
+-- ============================================================================
+
+-- 1. TABEL PENGATURAN EVENT & GELOMBANG HARGA
+create table if not exists public.event_settings (
+  id int primary key default 1 check (id = 1),
+  sales_mode text not null default 'auto',
+  tiers jsonb not null default '[]'::jsonb,
+  waitlist jsonb not null default '[]'::jsonb,
+  broadcast jsonb,
+  updated_at timestamptz not null default now()
+);
+
+-- Seed baris pengaturan default agar get_public_ticket_state tidak gagal pada DB baru
+insert into public.event_settings (id)
+values (1)
+on conflict (id) do nothing;
+
+-- 2. TABEL KUOTA KATEGORI, KONTROL BUKA/TUTUP & URUTAN NOMOR BIB
+create table if not exists public.race_categories (
+  id text primary key,
+  name text not null,
+  quota int not null check (quota >= 0),
+  sales_mode text not null default 'auto' check (sales_mode in ('auto', 'manual_open', 'manual_closed')),
+  open_at text not null default '',
+  close_at text not null default '',
+  bib_prefix text not null,
+  next_bib_seq int not null,
+  updated_at timestamptz not null default now()
+);
+
+-- Migrasi aman untuk database Supabase yang sudah terlanjur dibuat sebelumnya
+alter table public.race_categories
+  add column if not exists sales_mode text not null default 'auto',
+  add column if not exists open_at text not null default '',
+  add column if not exists close_at text not null default '';
+
+insert into public.race_categories (id, name, quota, sales_mode, open_at, close_at, bib_prefix, next_bib_seq)
+values
+  ('funrun', 'Umum 5K', 427, 'auto', '', '', 'FR', 1001),
+  ('kiddash', 'Kids Dash 1K', 150, 'auto', '2026-12-05T21:00', '2027-01-10T23:59', 'KD', 2001)
+on conflict (id) do nothing;
+
+-- 3. TABEL PESANAN TIKET & STATUS BUKTI PEMBAYARAN
+create table if not exists public.orders (
+  order_id text primary key,
+  booking_code text unique not null,
+  idempotency_key text not null,
+  hold_secret text not null,
+  buyer_name text not null default '',
+  buyer_email text not null,
+  buyer_phone text not null,
+  buyer jsonb not null,
+  participants jsonb not null,
+  category_id text not null,
+  category_name text not null,
+  tier_id text not null,
+  tier_name text not null,
+  unit_price int not null,
+  quantity int not null check (quantity >= 1 and quantity <= 4),
+  subtotal int not null,
+  total_amount int not null,
+  funrun_qty int not null default 0,
+  kiddash_qty int not null default 0,
+  is_giveaway boolean not null default false,
+  promo_code text,
+  payment_method text not null default 'qris_statis',
+  payment_status text not null check (payment_status in ('PENDING_PROOF', 'WAITING_VERIFICATION', 'PAID', 'REJECTED', 'EXPIRED', 'CANCELLED')),
+  expires_at timestamptz not null,
+  proof_storage_path text,
+  proof_mime_type text,
+  proof_hash text,
+  proof_sender_name text,
+  proof_note text,
+  proof_uploaded_at timestamptz,
+  rejection_reason text,
+  verified_at timestamptz,
+  eticket jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+-- Migrasi aman untuk kolom buyer_name & giveaway jika tabel orders sudah dibuat sebelumnya
+alter table public.orders
+  add column if not exists buyer_name text not null default '',
+  add column if not exists is_giveaway boolean not null default false,
+  add column if not exists promo_code text,
+  add column if not exists proof_hash text;
+
+create index if not exists idx_orders_proof_hash
+  on public.orders (proof_hash)
+  where proof_hash is not null;
+
+create index if not exists idx_orders_status_expires on public.orders (payment_status, expires_at);
+create index if not exists idx_orders_buyer_name on public.orders (buyer_name);
+create index if not exists idx_orders_buyer_email on public.orders (buyer_email);
+create index if not exists idx_orders_buyer_phone on public.orders (buyer_phone);
+create unique index if not exists idx_orders_active_idempotency
+  on public.orders (idempotency_key)
+  where payment_status in ('PENDING_PROOF', 'WAITING_VERIFICATION', 'PAID');
+
+-- 4. KUNCI RLS (HANYA SERVER SERVICE_ROLE YANG BISA BACA/TULIS)
+alter table public.event_settings enable row level security;
+alter table public.race_categories enable row level security;
+alter table public.orders enable row level security;
+
+-- 5. PRIVATE STORAGE BUCKET UNTUK FOTO BUKTI PEMBAYARAN
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'payment-proofs',
+  'payment-proofs',
+  false,
+  2097152,
+  array['image/jpeg', 'image/png', 'image/webp']
+)
+on conflict (id) do update set
+  public = false,
+  file_size_limit = 2097152,
+  allowed_mime_types = array['image/jpeg', 'image/png', 'image/webp'];
+
+-- ============================================================================
+-- FUNGSI ATOMIK POSTGRESQL (MENCEGAH DOUBLE-CHECKOUT SAAT TICKET WAR SISA 1)
+-- ============================================================================
+
+create or replace function public.sweep_expired_orders(p_now timestamptz default now())
+returns int
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_count int;
+begin
+  update public.orders
+  set payment_status = 'EXPIRED',
+      updated_at = p_now
+  where payment_status = 'PENDING_PROOF'
+    and expires_at <= p_now;
+  get diagnostics v_count = row_count;
+  return v_count;
+end;
+$$;
+
+create or replace function public.get_public_ticket_state(p_now timestamptz default now())
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_settings public.event_settings%rowtype;
+  v_sales_mode text := 'auto';
+  v_tiers jsonb := '[]'::jsonb;
+  v_cats jsonb;
+  v_wave_stats jsonb := '{}'::jsonb;
+  v_giveaway_used int := 0;
+begin
+  perform public.sweep_expired_orders(p_now);
+
+  select * into v_settings from public.event_settings where id = 1;
+  if found then
+    v_sales_mode := coalesce(v_settings.sales_mode, 'auto');
+    v_tiers := coalesce(v_settings.tiers, '[]'::jsonb);
+  end if;
+
+  select coalesce(jsonb_agg(
+    jsonb_build_object(
+      'id', c.id,
+      'name', c.name,
+      'quota', c.quota,
+      'salesMode', coalesce(c.sales_mode, 'auto'),
+      'openAt', coalesce(c.open_at, ''),
+      'closeAt', coalesce(c.close_at, ''),
+      'confirmedCount', coalesce(s.confirmed_qty, 0),
+      'reservedCount', coalesce(s.reserved_qty, 0),
+      'availableCount', greatest(0, c.quota - coalesce(s.confirmed_qty, 0) - coalesce(s.reserved_qty, 0))
+    ) order by c.id
+  ), '[]'::jsonb)
+  into v_cats
+  from public.race_categories c
+  left join lateral (
+    select
+      sum(case when o.payment_status in ('WAITING_VERIFICATION', 'PAID')
+               then (case when c.id = 'funrun' then o.funrun_qty else o.kiddash_qty end) else 0 end)::int as confirmed_qty,
+      sum(case when o.payment_status = 'PENDING_PROOF' and o.expires_at > p_now
+               then (case when c.id = 'funrun' then o.funrun_qty else o.kiddash_qty end) else 0 end)::int as reserved_qty
+    from public.orders o
+  ) s on true;
+
+  select coalesce(jsonb_object_agg(w.tier_id, jsonb_build_object(
+    'confirmedCount', w.confirmed_cnt,
+    'reservedCount', w.reserved_cnt
+  )), '{}'::jsonb)
+  into v_wave_stats
+  from (
+    select
+      tier_id,
+      coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int as confirmed_cnt,
+      coalesce(sum(case when payment_status = 'PENDING_PROOF' and expires_at > p_now then funrun_qty else 0 end), 0)::int as reserved_cnt
+    from public.orders
+    where coalesce(is_giveaway, false) = false
+      and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+      and funrun_qty > 0
+    group by tier_id
+  ) w;
+
+  select coalesce(sum(greatest(1, funrun_qty)), 0)::int
+  into v_giveaway_used
+  from public.orders
+  where (coalesce(is_giveaway, false) = true or upper(coalesce(promo_code, '')) in ('JTOWNRUN1', 'JTOWNRUN2'))
+    and payment_status in ('WAITING_VERIFICATION', 'PAID');
+
+  return jsonb_build_object(
+    'salesMode', v_sales_mode,
+    'tiers', v_tiers,
+    'categories', v_cats,
+    'waveStats', v_wave_stats,
+    'giveaway', jsonb_build_object('usedSlots', v_giveaway_used)
+  );
+end;
+$$;
+
+create or replace function public.lookup_public_orders(
+  p_query text,
+  p_phone text default '',
+  p_now timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_q text := lower(trim(coalesce(p_query, '')));
+  v_phone text := trim(coalesce(p_phone, ''));
+  v_rows jsonb;
+begin
+  perform public.sweep_expired_orders(p_now);
+
+  if length(v_q) < 4 then
+    return '[]'::jsonb;
+  end if;
+
+  select coalesce(jsonb_agg(to_jsonb(t)), '[]'::jsonb)
+  into v_rows
+  from (
+    select *
+    from public.orders
+    where lower(booking_code) = v_q
+       or lower(order_id) = v_q
+       or lower(buyer_email) = v_q
+       or (length(v_phone) >= 9 and buyer_phone = v_phone)
+    order by created_at desc
+    limit 10
+  ) t;
+
+  return v_rows;
+end;
+$$;
+
+create or replace function public.normalize_person_name(p_name text)
+returns text
+language sql
+immutable
+as $$
+  select lower(regexp_replace(trim(coalesce(p_name, '')), '\s+', ' ', 'g'));
+$$;
+
+create or replace function public.normalize_id_phone(p_phone text)
+returns text
+language plpgsql
+immutable
+as $$
+declare
+  v_d text := left(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'), 15);
+begin
+  if v_d like '620%' then
+    return '62' || substr(v_d, 4);
+  elsif v_d like '08%' then
+    return '62' || substr(v_d, 2);
+  elsif v_d like '8%' and length(v_d) >= 9 then
+    return '62' || v_d;
+  end if;
+  return v_d;
+end;
+$$;
+
+create or replace function public.find_biodata_conflict_order(
+  p_buyer_name text,
+  p_buyer_email text,
+  p_buyer_phone text,
+  p_participants jsonb,
+  p_now timestamptz,
+  p_exclude_order_id text default null
+)
+returns table (
+  conflict_order_id text,
+  conflict_status text,
+  match_target text,
+  matched_name text
+)
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_email text := lower(trim(coalesce(p_buyer_email, '')));
+  v_phone text := public.normalize_id_phone(p_buyer_phone);
+  v_row public.orders%rowtype;
+  v_in_pax jsonb;
+  v_in_email text;
+  v_in_phone text;
+begin
+  for v_row in
+    select *
+    from public.orders o
+    where (p_exclude_order_id is null or o.order_id <> p_exclude_order_id)
+      and (
+        o.payment_status in ('WAITING_VERIFICATION', 'PAID')
+        or (o.payment_status = 'PENDING_PROOF' and o.expires_at > p_now)
+      )
+    order by o.created_at desc
+  loop
+    -- 1. Cek Pemesan (Email / No. Telepon kanonis) terhadap pemesan atau peserta pesanan lain
+    if (v_email <> '' and lower(trim(coalesce(v_row.buyer_email, ''))) = v_email)
+       or (length(v_phone) >= 9 and public.normalize_id_phone(v_row.buyer_phone) = v_phone)
+       or exists (
+         select 1
+         from jsonb_array_elements(coalesce(v_row.participants, '[]'::jsonb)) ep
+         where (v_email <> '' and trim(coalesce(ep->>'email', '')) <> '' and lower(trim(ep->>'email')) = v_email)
+            or (length(v_phone) >= 9 and length(public.normalize_id_phone(ep->>'phone')) >= 9 and public.normalize_id_phone(ep->>'phone') = v_phone)
+       )
+    then
+      conflict_order_id := v_row.order_id;
+      conflict_status := v_row.payment_status;
+      match_target := 'buyer_contact';
+      matched_name := coalesce(nullif(v_email, ''), v_phone);
+      return next;
+      return;
+    end if;
+
+    -- 2. Cek Email & No. Telepon setiap Peserta terhadap pesanan aktif/lunas lainnya (tidak memblokir berdasarkan nama/tgl lahir)
+    for v_in_pax in select * from jsonb_array_elements(coalesce(p_participants, '[]'::jsonb)) loop
+      v_in_email := lower(trim(coalesce(v_in_pax->>'email', '')));
+      v_in_phone := public.normalize_id_phone(v_in_pax->>'phone');
+
+      if (v_in_email <> '' and lower(trim(coalesce(v_row.buyer_email, ''))) = v_in_email)
+         or (length(v_in_phone) >= 9 and public.normalize_id_phone(v_row.buyer_phone) = v_in_phone)
+         or exists (
+           select 1
+           from jsonb_array_elements(coalesce(v_row.participants, '[]'::jsonb)) ep
+           where (v_in_email <> '' and trim(coalesce(ep->>'email', '')) <> '' and lower(trim(ep->>'email')) = v_in_email)
+              or (length(v_in_phone) >= 9 and length(public.normalize_id_phone(ep->>'phone')) >= 9 and public.normalize_id_phone(ep->>'phone') = v_in_phone)
+         )
+      then
+        conflict_order_id := v_row.order_id;
+        conflict_status := v_row.payment_status;
+        match_target := 'participant';
+        matched_name := coalesce(nullif(v_in_email, ''), v_in_phone);
+        return next;
+        return;
+      end if;
+    end loop;
+  end loop;
+end;
+$$;
+
+create or replace function public.reserve_ticket_order(p_payload jsonb, p_now timestamptz default now())
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_existing public.orders%rowtype;
+  v_fr_needed int := coalesce((p_payload->>'funrunQty')::int, 0);
+  v_kd_needed int := coalesce((p_payload->>'kiddashQty')::int, 0);
+  v_total_qty int := v_fr_needed + v_kd_needed;
+  v_buyer_name text := public.normalize_person_name(coalesce(p_payload->>'buyerName', p_payload->'buyer'->>'fullName'));
+  v_email text := lower(trim(coalesce(p_payload->>'buyerEmail', '')));
+  v_phone text := trim(coalesce(p_payload->>'buyerPhone', ''));
+  v_pax_emails text[] := array[]::text[];
+  v_pax_phones text[] := array[]::text[];
+  v_in_pax jsonb;
+  v_p_email text;
+  v_p_phone text;
+  v_conflict record;
+  v_fr_quota int;
+  v_kd_quota int;
+  v_fr_conf int;
+  v_fr_res int;
+  v_kd_conf int;
+  v_kd_res int;
+  v_tier_id text := coalesce(p_payload->>'tierId', '');
+  v_wave_quota int := 0;
+  v_wave_conf int := 0;
+  v_wave_res int := 0;
+  v_earliest timestamptz;
+  v_inserted public.orders%rowtype;
+begin
+  perform public.sweep_expired_orders(p_now);
+
+  -- 1. Idempotency replay check (only active holds, waiting verification, or paid orders)
+  select * into v_existing
+  from public.orders
+  where idempotency_key = p_payload->>'idempotencyKey'
+    and (
+      payment_status in ('WAITING_VERIFICATION', 'PAID')
+      or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+    )
+  order by created_at desc
+  limit 1;
+
+  if found then
+    return jsonb_build_object('status', 'EXISTING_IDEMPOTENT', 'order', to_jsonb(v_existing));
+  end if;
+
+  -- 2. SERIALIZE ALL CONCURRENT TICKET WAR CHECKOUTS ON CATEGORY ROWS
+  perform 1 from public.race_categories order by id for update;
+
+  -- 3. Max 1..4 tickets check & no duplicate participant within the same booking
+  if v_total_qty < 1 or v_total_qty > 4 then
+    return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Maksimal pembelian adalah 4 tiket per pemesanan.');
+  end if;
+
+  for v_in_pax in select * from jsonb_array_elements(coalesce(p_payload->'participants', '[]'::jsonb)) loop
+    v_p_email := lower(trim(coalesce(v_in_pax->>'email', '')));
+    v_p_phone := public.normalize_id_phone(v_in_pax->>'phone');
+    if v_p_email <> '' then
+      if v_p_email = any(v_pax_emails) then
+        return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Terdapat email peserta ganda dalam satu pemesanan. Setiap tiket wajib memakai email berbeda.');
+      end if;
+      v_pax_emails := array_append(v_pax_emails, v_p_email);
+    end if;
+    if length(v_p_phone) >= 9 then
+      if v_p_phone = any(v_pax_phones) then
+        return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Terdapat nomor telepon peserta ganda dalam satu pemesanan. Setiap tiket wajib memakai nomor telepon berbeda.');
+      end if;
+      v_pax_phones := array_append(v_pax_phones, v_p_phone);
+    end if;
+  end loop;
+
+  -- 4. Duplicate biodata guard (Pemesan & Peserta terhubung, status PENDING_PROOF/WAITING_VERIFICATION/PAID)
+  select * into v_conflict
+  from public.find_biodata_conflict_order(
+    v_buyer_name,
+    v_email,
+    v_phone,
+    p_payload->'participants',
+    p_now,
+    null
+  )
+  limit 1;
+
+  if found then
+    if v_conflict.conflict_status = 'PAID' then
+      return jsonb_build_object(
+        'status', 'DUPLICATE_BIODATA',
+        'paymentStatus', v_conflict.conflict_status,
+        'matchTarget', v_conflict.match_target,
+        'matchedName', v_conflict.matched_name
+      );
+    else
+      return jsonb_build_object(
+        'status', 'BUYER_HAS_UNVERIFIED_ORDER',
+        'paymentStatus', v_conflict.conflict_status,
+        'matchTarget', v_conflict.match_target,
+        'matchedName', v_conflict.matched_name
+      );
+    end if;
+  end if;
+
+  -- 5. Compute live seats under lock for BOTH adult (funrun) and child (kiddash)
+  select quota into v_fr_quota from public.race_categories where id = 'funrun';
+  select quota into v_kd_quota from public.race_categories where id = 'kiddash';
+
+  select
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int,
+    coalesce(sum(case when payment_status = 'PENDING_PROOF' and expires_at > p_now then funrun_qty else 0 end), 0)::int,
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then kiddash_qty else 0 end), 0)::int,
+    coalesce(sum(case when payment_status = 'PENDING_PROOF' and expires_at > p_now then kiddash_qty else 0 end), 0)::int
+  into v_fr_conf, v_fr_res, v_kd_conf, v_kd_res
+  from public.orders;
+
+  if v_fr_needed > 0 and (v_fr_conf + v_fr_res + v_fr_needed > v_fr_quota) then
+    select min(expires_at) into v_earliest
+    from public.orders
+    where payment_status = 'PENDING_PROOF' and expires_at > p_now and funrun_qty > 0;
+
+    if v_fr_conf + v_fr_needed > v_fr_quota then
+      return jsonb_build_object('status', 'SOLD_OUT', 'categoryId', 'funrun', 'available', greatest(0, v_fr_quota - v_fr_conf - v_fr_res));
+    else
+      return jsonb_build_object('status', 'HELD_BY_OTHERS', 'categoryId', 'funrun', 'available', greatest(0, v_fr_quota - v_fr_conf - v_fr_res), 'earliestExpiryAt', v_earliest);
+    end if;
+  end if;
+
+  if v_kd_needed > 0 and (v_kd_conf + v_kd_res + v_kd_needed > v_kd_quota) then
+    select min(expires_at) into v_earliest
+    from public.orders
+    where payment_status = 'PENDING_PROOF' and expires_at > p_now and kiddash_qty > 0;
+
+    if v_kd_conf + v_kd_needed > v_kd_quota then
+      return jsonb_build_object('status', 'SOLD_OUT', 'categoryId', 'kiddash', 'available', greatest(0, v_kd_quota - v_kd_conf - v_kd_res));
+    else
+      return jsonb_build_object('status', 'HELD_BY_OTHERS', 'categoryId', 'kiddash', 'available', greatest(0, v_kd_quota - v_kd_conf - v_kd_res), 'earliestExpiryAt', v_earliest);
+    end if;
+  end if;
+
+  -- 5b. Per-wave Umum 5K quota cap (e.g. Early Bird I 25, Early Bird II 100, Presales 100, Normal 150, Gel.2 50)
+  if v_fr_needed > 0 then
+    select coalesce((t->>'waveQuota')::int, 0)
+    into v_wave_quota
+    from public.event_settings s,
+         jsonb_array_elements(coalesce(s.tiers, '[]'::jsonb)) t
+    where s.id = 1 and t->>'id' = v_tier_id
+    limit 1;
+
+    if coalesce(v_wave_quota, 0) = 0 then
+      v_wave_quota := case v_tier_id
+        when 'war-ticket' then 25
+        when 'early-bird' then 100
+        when 'presales' then 100
+        when 'normal' then 150
+        when 'normal-2' then 50
+        else 0
+      end;
+    end if;
+
+    if v_wave_quota > 0 then
+      select
+        coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int,
+        coalesce(sum(case when payment_status = 'PENDING_PROOF' and expires_at > p_now then funrun_qty else 0 end), 0)::int
+      into v_wave_conf, v_wave_res
+      from public.orders
+      where tier_id = v_tier_id
+        and coalesce(is_giveaway, false) = false
+        and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+        and funrun_qty > 0;
+
+      if v_wave_conf + v_wave_res + v_fr_needed > v_wave_quota then
+        select min(expires_at) into v_earliest
+        from public.orders
+        where tier_id = v_tier_id
+          and coalesce(is_giveaway, false) = false
+          and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+          and payment_status = 'PENDING_PROOF'
+          and expires_at > p_now
+          and funrun_qty > 0;
+
+        if v_wave_conf + v_fr_needed > v_wave_quota then
+          return jsonb_build_object('status', 'SOLD_OUT', 'categoryId', 'funrun', 'available', greatest(0, v_wave_quota - v_wave_conf - v_wave_res));
+        else
+          return jsonb_build_object('status', 'HELD_BY_OTHERS', 'categoryId', 'funrun', 'available', greatest(0, v_wave_quota - v_wave_conf - v_wave_res), 'earliestExpiryAt', v_earliest);
+        end if;
+      end if;
+    end if;
+  end if;
+
+  -- 6. Insert locked PENDING_PROOF order atomically
+  insert into public.orders (
+    order_id, booking_code, idempotency_key, hold_secret,
+    buyer_name, buyer_email, buyer_phone, buyer, participants,
+    category_id, category_name, tier_id, tier_name,
+    unit_price, quantity, subtotal, total_amount,
+    funrun_qty, kiddash_qty, payment_method, payment_status,
+    expires_at, eticket, created_at, updated_at
+  ) values (
+    p_payload->>'orderId',
+    p_payload->>'bookingCode',
+    p_payload->>'idempotencyKey',
+    p_payload->>'holdSecret',
+    v_buyer_name,
+    v_email,
+    v_phone,
+    p_payload->'buyer',
+    p_payload->'participants',
+    p_payload->>'categoryId',
+    p_payload->>'categoryName',
+    p_payload->>'tierId',
+    p_payload->>'tierName',
+    (p_payload->>'unitPrice')::int,
+    v_total_qty,
+    (p_payload->>'subtotal')::int,
+    (p_payload->>'totalAmount')::int,
+    v_fr_needed,
+    v_kd_needed,
+    coalesce(p_payload->>'paymentMethod', 'qris_statis'),
+    'PENDING_PROOF',
+    (p_payload->>'expiresAt')::timestamptz,
+    p_payload->'eticket',
+    p_now,
+    p_now
+  )
+  returning * into v_inserted;
+
+  return jsonb_build_object('status', 'RESERVED', 'order', to_jsonb(v_inserted));
+end;
+$$;
+
+create or replace function public.submit_order_proof(
+  p_order_id text,
+  p_booking_code text,
+  p_payment_method text,
+  p_storage_path text,
+  p_mime_type text,
+  p_sender_name text,
+  p_note text,
+  p_now timestamptz default now(),
+  p_proof_hash text default null,
+  p_enforce_unique_proof boolean default false
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+  v_fr_quota int;
+  v_kd_quota int;
+  v_fr_used int;
+  v_kd_used int;
+  v_has_other_unverified boolean := false;
+begin
+  perform 1 from public.race_categories order by id for update;
+
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id and booking_code = p_booking_code
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+
+  if v_ord.payment_status = 'PAID' then
+    return jsonb_build_object('status', 'ALREADY_PAID', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status = 'WAITING_VERIFICATION' then
+    return jsonb_build_object('status', 'ALREADY_SUBMITTED', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status = 'REJECTED' then
+    return jsonb_build_object('status', 'REJECTED', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status = 'CANCELLED' then
+    return jsonb_build_object('status', 'CANCELLED', 'order', to_jsonb(v_ord));
+  end if;
+
+  if coalesce(p_enforce_unique_proof, false) and coalesce(p_proof_hash, '') <> '' then
+    if exists (
+      select 1
+      from public.orders
+      where order_id <> v_ord.order_id
+        and proof_hash = p_proof_hash
+        and payment_status in ('WAITING_VERIFICATION', 'PAID', 'REJECTED')
+    ) then
+      return jsonb_build_object('status', 'DUPLICATE_PROOF_IMAGE');
+    end if;
+  end if;
+
+  -- Late-upload grace check: if timer already elapsed, only rescue if no biodata conflict AND seats are free
+  if v_ord.payment_status = 'EXPIRED' or (v_ord.payment_status = 'PENDING_PROOF' and v_ord.expires_at <= p_now) then
+    select exists(
+      select 1
+      from public.find_biodata_conflict_order(
+        coalesce(nullif(v_ord.buyer_name, ''), v_ord.buyer->>'fullName'),
+        v_ord.buyer_email,
+        v_ord.buyer_phone,
+        v_ord.participants,
+        p_now,
+        v_ord.order_id
+      )
+    ) into v_has_other_unverified;
+
+    if v_has_other_unverified then
+      return jsonb_build_object('status', 'BUYER_HAS_UNVERIFIED_ORDER');
+    end if;
+
+    select quota into v_fr_quota from public.race_categories where id = 'funrun';
+    select quota into v_kd_quota from public.race_categories where id = 'kiddash';
+
+    select
+      coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then funrun_qty else 0 end), 0)::int,
+      coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then kiddash_qty else 0 end), 0)::int
+    into v_fr_used, v_kd_used
+    from public.orders
+    where order_id <> v_ord.order_id;
+
+    if (v_ord.funrun_qty > 0 and v_fr_used + v_ord.funrun_qty > v_fr_quota)
+       or (v_ord.kiddash_qty > 0 and v_kd_used + v_ord.kiddash_qty > v_kd_quota) then
+      update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+      return jsonb_build_object('status', 'EXPIRED_NO_QUOTA', 'order', to_jsonb(v_ord));
+    end if;
+  end if;
+
+  update public.orders
+  set payment_method = coalesce(nullif(p_payment_method, ''), 'qris_statis'),
+      payment_status = 'WAITING_VERIFICATION',
+      proof_storage_path = p_storage_path,
+      proof_mime_type = p_mime_type,
+      proof_hash = nullif(coalesce(p_proof_hash, ''), ''),
+      proof_sender_name = p_sender_name,
+      proof_note = p_note,
+      proof_uploaded_at = p_now,
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'OK', 'order', to_jsonb(v_ord));
+end;
+$$;
+
+create or replace function public.claim_giveaway_order(
+  p_order_id text,
+  p_booking_code text,
+  p_promo_code text,
+  p_sender_name text default '',
+  p_now timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+  v_code text := upper(trim(coalesce(p_promo_code, '')));
+  v_giveaway_used int := 0;
+  v_fr_quota int;
+  v_fr_used int;
+  v_conflict record;
+  v_new_pax jsonb := '[]'::jsonb;
+  v_item jsonb;
+begin
+  if v_code not in ('JTOWNRUN1', 'JTOWNRUN2') then
+    return jsonb_build_object('status', 'INVALID_CODE', 'error', 'Kode referal tidak valid atau tidak terdaftar.');
+  end if;
+  if p_now < '2026-12-09T00:00:00+07:00'::timestamptz then
+    return jsonb_build_object('status', 'TOO_EARLY', 'error', 'Kode referal gratis baru dapat diklaim mulai 9 Desember 2026.');
+  end if;
+  if p_now > '2027-01-10T23:59:59+07:00'::timestamptz then
+    return jsonb_build_object('status', 'ENDED', 'error', 'Periode klaim kode referal gratis telah berakhir.');
+  end if;
+
+  perform 1 from public.race_categories order by id for update;
+
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id and booking_code = p_booking_code
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+  if v_ord.payment_status = 'PAID' then
+    return jsonb_build_object('status', 'ALREADY_PAID');
+  end if;
+  if v_ord.payment_status = 'WAITING_VERIFICATION' then
+    return jsonb_build_object('status', 'ALREADY_SUBMITTED');
+  end if;
+  if v_ord.payment_status in ('REJECTED', 'CANCELLED') then
+    return jsonb_build_object('status', 'INVALID_STATE');
+  end if;
+  if coalesce(v_ord.funrun_qty, 0) <> 1 or coalesce(v_ord.kiddash_qty, 0) <> 0 or coalesce(v_ord.quantity, 0) <> 1 then
+    return jsonb_build_object('status', 'INVALID_TICKET_ELIGIBILITY');
+  end if;
+
+  if v_ord.payment_status = 'EXPIRED' or (v_ord.payment_status = 'PENDING_PROOF' and v_ord.expires_at <= p_now) then
+    select * into v_conflict
+    from public.find_biodata_conflict_order(
+      coalesce(nullif(v_ord.buyer_name, ''), v_ord.buyer->>'fullName'),
+      v_ord.buyer_email,
+      v_ord.buyer_phone,
+      v_ord.participants,
+      p_now,
+      v_ord.order_id
+    )
+    limit 1;
+    if found then
+      return jsonb_build_object(
+        'status', 'BUYER_HAS_UNVERIFIED_ORDER',
+        'paymentStatus', v_conflict.conflict_status,
+        'matchTarget', v_conflict.match_target,
+        'matchedName', v_conflict.matched_name
+      );
+    end if;
+
+    select quota into v_fr_quota from public.race_categories where id = 'funrun';
+    select coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then funrun_qty else 0 end), 0)::int
+    into v_fr_used
+    from public.orders
+    where order_id <> v_ord.order_id;
+    if v_fr_used + v_ord.funrun_qty > v_fr_quota then
+      update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id;
+      return jsonb_build_object('status', 'EXPIRED_NO_QUOTA');
+    end if;
+  end if;
+
+  if exists (
+    select 1
+    from public.orders
+    where order_id <> v_ord.order_id
+      and upper(coalesce(promo_code, '')) = v_code
+      and payment_status in ('WAITING_VERIFICATION', 'PAID')
+  ) then
+    return jsonb_build_object('status', 'REFERRAL_CODE_USED');
+  end if;
+
+  select coalesce(sum(greatest(1, funrun_qty)), 0)::int
+  into v_giveaway_used
+  from public.orders
+  where order_id <> v_ord.order_id
+    and (coalesce(is_giveaway, false) = true or upper(coalesce(promo_code, '')) in ('JTOWNRUN1', 'JTOWNRUN2'))
+    and payment_status in ('WAITING_VERIFICATION', 'PAID');
+
+  if v_giveaway_used >= 2 then
+    return jsonb_build_object('status', 'GIVEAWAY_FULL');
+  end if;
+
+  for v_item in select * from jsonb_array_elements(coalesce(v_ord.participants, '[]'::jsonb)) loop
+    v_new_pax := v_new_pax || jsonb_build_array(v_item || jsonb_build_object('unitPrice', 0));
+  end loop;
+
+  update public.orders
+  set is_giveaway = true,
+      promo_code = v_code,
+      subtotal = 0,
+      total_amount = 0,
+      unit_price = 0,
+      participants = v_new_pax,
+      payment_method = 'giveaway_code',
+      payment_status = 'WAITING_VERIFICATION',
+      proof_sender_name = coalesce(nullif(trim(p_sender_name), ''), v_ord.buyer->>'fullName'),
+      proof_note = 'Klaim Tiket Gratis (Kode Referal: ' || v_code || ')',
+      proof_uploaded_at = p_now,
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'OK', 'order', to_jsonb(v_ord));
+end;
+$$;
+
+create or replace function public.cancel_order_hold(
+  p_order_id text,
+  p_booking_code text,
+  p_hold_secret text,
+  p_now timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+begin
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id and booking_code = p_booking_code
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+
+  if v_ord.hold_secret <> coalesce(p_hold_secret, '') then
+    return jsonb_build_object('status', 'FORBIDDEN');
+  end if;
+
+  if v_ord.payment_status <> 'PENDING_PROOF' then
+    return jsonb_build_object('status', 'INVALID_STATE', 'order', to_jsonb(v_ord));
+  end if;
+
+  update public.orders
+  set payment_status = 'CANCELLED',
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'CANCELLED', 'order', to_jsonb(v_ord));
+end;
+$$;
+
+create or replace function public.admin_review_order(
+  p_order_id text,
+  p_decision text,
+  p_reason text default '',
+  p_now timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+  v_fr_quota int;
+  v_kd_quota int;
+  v_fr_used int;
+  v_kd_used int;
+  v_fr_seq int;
+  v_kd_seq int;
+  v_new_pax jsonb := '[]'::jsonb;
+  v_item jsonb;
+  v_cat text;
+  v_bib text;
+  v_idx int := 0;
+  v_digits text;
+  v_ticket_no text;
+  v_qr_seed text;
+  v_qr_chk text;
+  v_qr_payload text;
+begin
+  perform 1 from public.race_categories order by id for update;
+
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+
+  if upper(p_decision) = 'REJECT' then
+    if v_ord.payment_status = 'PAID' then
+      return jsonb_build_object('status', 'ALREADY_PAID', 'order', to_jsonb(v_ord));
+    end if;
+
+    update public.orders
+    set payment_status = 'REJECTED',
+        rejection_reason = coalesce(nullif(trim(p_reason), ''), 'Bukti pembayaran tidak sesuai / dana belum diterima.'),
+        updated_at = p_now
+    where order_id = v_ord.order_id
+    returning * into v_ord;
+
+    return jsonb_build_object('status', 'REJECTED', 'order', to_jsonb(v_ord));
+  end if;
+
+  -- APPROVE branch
+  if v_ord.payment_status = 'PAID' then
+    return jsonb_build_object('status', 'ALREADY_PAID', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status <> 'WAITING_VERIFICATION'
+     or (not (coalesce(v_ord.is_giveaway, false) and v_ord.total_amount = 0)
+         and (coalesce(v_ord.proof_storage_path, '') = '' or v_ord.proof_uploaded_at is null)) then
+    return jsonb_build_object('status', 'NO_PAYMENT_PROOF');
+  end if;
+
+  -- Enforce strict quota cap when approving EXPIRED / REJECTED / CANCELLED / expired PENDING_PROOF orders
+  select quota, next_bib_seq into v_fr_quota, v_fr_seq from public.race_categories where id = 'funrun';
+  select quota, next_bib_seq into v_kd_quota, v_kd_seq from public.race_categories where id = 'kiddash';
+
+  select
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then funrun_qty else 0 end), 0)::int,
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then kiddash_qty else 0 end), 0)::int
+  into v_fr_used, v_kd_used
+  from public.orders
+  where order_id <> v_ord.order_id;
+
+  if (v_ord.funrun_qty > 0 and v_fr_used + v_ord.funrun_qty > v_fr_quota)
+     or (v_ord.kiddash_qty > 0 and v_kd_used + v_ord.kiddash_qty > v_kd_quota) then
+    return jsonb_build_object('status', 'QUOTA_EXCEEDED_MUST_INCREASE');
+  end if;
+
+  v_digits := coalesce(nullif(right(regexp_replace(v_ord.order_id, '\D', '', 'g'), 6), ''), '202701');
+
+  for v_item in select * from jsonb_array_elements(v_ord.participants) loop
+    v_idx := v_idx + 1;
+    v_cat := coalesce(v_item->>'categoryId', v_ord.category_id);
+    if coalesce(v_item->>'assignedBibNumber', '') <> '' then
+      v_bib := v_item->>'assignedBibNumber';
+    elsif v_cat = 'kiddash' then
+      v_bib := 'KD-' || v_kd_seq::text;
+      v_kd_seq := v_kd_seq + 1;
+    else
+      v_bib := 'FR-' || v_fr_seq::text;
+      v_fr_seq := v_fr_seq + 1;
+    end if;
+
+    v_ticket_no := coalesce(nullif(v_item->>'ticketNumber', ''), 'ETK-' || v_digits || '-' || lpad(v_idx::text, 2, '0'));
+    v_qr_seed := v_ord.booking_code || '|' || v_ord.order_id || '|' || v_ticket_no || '|' || v_bib || '|' || coalesce(v_item->>'fullName', '');
+    v_qr_chk := upper(left(encode(sha256(convert_to(v_qr_seed, 'UTF8')), 'hex'), 10));
+    v_qr_payload := 'JTOWN2027|BOOK:' || v_ord.booking_code || '|ETK:' || v_ticket_no || '|BIB:' || v_bib || '|CHK:' || v_qr_chk;
+
+    v_new_pax := v_new_pax || jsonb_build_array(
+      v_item || jsonb_build_object(
+        'assignedBibNumber', v_bib,
+        'ticketNumber', v_ticket_no,
+        'ticketQrPayload', v_qr_payload
+      )
+    );
+  end loop;
+
+  update public.race_categories set next_bib_seq = v_fr_seq, updated_at = p_now where id = 'funrun';
+  update public.race_categories set next_bib_seq = v_kd_seq, updated_at = p_now where id = 'kiddash';
+
+  update public.orders
+  set participants = v_new_pax,
+      payment_status = 'PAID',
+      rejection_reason = null,
+      verified_at = p_now,
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'APPROVED', 'order', to_jsonb(v_ord));
+end;
+$$;

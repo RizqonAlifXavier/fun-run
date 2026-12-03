@@ -85,12 +85,43 @@ function formatChannelLabelForEmail(channelName: string): string {
  * Renders an airline-grade, Gmail/Outlook-compatible transactional HTML E-Ticket email
  * listing the Booker summary, Booking Code (PNR), and individual E-Ticket passes for every participant.
  */
-export function buildETicketEmailHtml(order: RegistrationOrder): string {
+export function buildETicketEmailHtml(
+  order: RegistrationOrder,
+  downloadUrlOverride?: string,
+): string {
   const paidDateLabel = order.payment.paidAt
     ? formatDateTimeID(order.payment.paidAt)
     : formatDateTimeID(new Date().toISOString())
 
   const shortChannelName = formatChannelLabelForEmail(order.payment.channelName)
+  const resolvedDownloadUrl = (downloadUrlOverride ?? order.eticket?.downloadUrl ?? '').trim()
+
+  const downloadCtaBlockHtml = resolvedDownloadUrl
+    ? `
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#04291d;border-radius:10px;border-collapse:separate;margin-bottom:22px;">
+          <tr>
+            <td style="padding:16px 20px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td valign="middle" style="padding-right:12px;">
+                    <div style="font-size:13px;font-weight:700;color:#ffffff;margin-bottom:3px;">
+                      Simpan E-Ticket Resmi Anda (PDF + QR Code)
+                    </div>
+                    <div style="font-size:11.5px;color:#bbf7d0;line-height:1.45;">
+                      Klik tombol untuk mengunduh, atau buka file lampiran PDF di bagian bawah email ini.
+                    </div>
+                  </td>
+                  <td valign="middle" align="right" style="white-space:nowrap;text-align:right;">
+                    <a href="${escapeHtml(resolvedDownloadUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#22c55e;color:#04291d;text-decoration:none;font-size:12.5px;font-weight:800;padding:10px 16px;border-radius:8px;letter-spacing:0.01em;">
+                      &#8595;&nbsp; Download E-Ticket
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>`
+    : ''
 
   const participantRowsHtml = order.participants
     .map((p, i) => {
@@ -159,12 +190,12 @@ export function buildETicketEmailHtml(order: RegistrationOrder): string {
       <td style="padding:24px 28px 26px;">
         <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#375046;">
           Halo <strong style="color:#07261b;">${escapeHtml(order.buyer.fullName)}</strong>,<br/>
-          Pembayaran Anda telah terverifikasi <strong style="color:#0d6e42;">LUNAS</strong>. Berikut adalah E-Ticket resmi untuk
+          Pembayaran Anda telah terverifikasi. Berikut adalah E-Ticket resmi untuk
           <strong style="color:#07261b;">${order.participants.length} peserta</strong> dalam pemesanan Anda.
         </p>
 
         <!-- CLEAN 2-ROW BOOKING SUMMARY CARD (NO WRAPPED PNR / ORDER ID) -->
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef6f1;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:22px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef6f1;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:16px;">
           <tr>
             <td width="52%" valign="top" style="padding:15px 18px 13px;border-bottom:1px solid #d5e5dc;">
               <div style="font-size:11px;font-weight:600;color:#526b61;letter-spacing:0.04em;text-transform:uppercase;">
@@ -182,7 +213,7 @@ export function buildETicketEmailHtml(order: RegistrationOrder): string {
                 ${escapeHtml(formatIDR(order.totalAmount))}
               </div>
               <div style="font-size:11px;color:#526b61;margin-top:2px;white-space:nowrap;">
-                Lunas &middot; ${escapeHtml(paidDateLabel)}
+                Terverifikasi &middot; ${escapeHtml(paidDateLabel)}
               </div>
             </td>
           </tr>
@@ -201,6 +232,7 @@ export function buildETicketEmailHtml(order: RegistrationOrder): string {
             </td>
           </tr>
         </table>
+        ${downloadCtaBlockHtml}
 
         <!-- PARTICIPANTS TABLE -->
         <div style="font-size:14px;font-weight:700;color:#07261b;margin:0 0 10px;">
@@ -370,9 +402,11 @@ export async function dispatchETicketEmail(
       ok?: boolean
       configured?: boolean
       messageId?: string
+      downloadUrl?: string
       message?: string
       error?: string
     }
+    const resolvedHtml = buildETicketEmailHtml(order, data.downloadUrl)
 
     if (response.ok && data.ok) {
       const msgId = data.messageId ?? `MSG-LIVE-${secureRandomToken(8)}`
@@ -386,13 +420,14 @@ export async function dispatchETicketEmail(
         ccEmails,
         subject,
         messageId: msgId,
+        downloadUrl: data.downloadUrl,
         sentAt,
         attempts: previousAttempts + 1,
         deliveryMode: endpoint === '/api/send-eticket' ? 'smtp_relay' : 'webhook_api',
         lastNote:
           data.message ??
-          `E-Ticket resmi telah terkirim ke inbox ${primaryRecipient}${ccEmails.length > 0 ? ` (serta salinan ke ${ccEmails.join(', ')})` : ''}.`,
-        emailHtml,
+          `E-Ticket resmi & lampiran PDF telah terkirim ke inbox ${primaryRecipient}${ccEmails.length > 0 ? ` (serta salinan ke ${ccEmails.join(', ')})` : ''}.`,
+        emailHtml: resolvedHtml,
       }
     }
 
@@ -403,11 +438,12 @@ export async function dispatchETicketEmail(
         recipientEmail: primaryRecipient,
         ccEmails,
         subject,
+        downloadUrl: data.downloadUrl,
         attempts: previousAttempts + 1,
         deliveryMode: 'smtp_relay',
         lastNote:
           'Pengiriman otomatis ke inbox email menunggu konfigurasi SMTP pada file .env server.',
-        emailHtml,
+        emailHtml: resolvedHtml,
       }
     }
 
@@ -417,12 +453,13 @@ export async function dispatchETicketEmail(
       recipientEmail: primaryRecipient,
       ccEmails,
       subject,
+      downloadUrl: data.downloadUrl,
       attempts: previousAttempts + 1,
       deliveryMode: 'smtp_relay',
       lastNote:
         data.error ??
         `Pengiriman email tertunda (HTTP ${response.status}). Silakan klik Kirim Ulang Email atau unduh PDF E-Ticket di bawah.`,
-      emailHtml,
+      emailHtml: resolvedHtml,
     }
   } catch (err) {
     return {
@@ -438,6 +475,44 @@ export async function dispatchETicketEmail(
     }
   } finally {
     globalThis.clearTimeout(timeoutId)
+  }
+}
+
+export async function requestSignedETicketDownloadUrl(
+  order: RegistrationOrder,
+): Promise<string> {
+  if (typeof window === 'undefined' || typeof fetch !== 'function') return ''
+  try {
+    const res = await fetch('/api/download-eticket', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        order: {
+          bookingCode: order.bookingCode,
+          orderId: order.orderId,
+          buyerName: order.buyer.fullName,
+          categoryName: order.categoryName,
+          totalAmount: order.totalAmount,
+          paidAt: order.payment.paidAt ?? new Date().toISOString(),
+          channelName: order.payment.channelName,
+          participants: order.participants.map((p) => ({
+            fullName: p.fullName,
+            bibName: p.bibName,
+            gender: p.gender,
+            bloodType: p.bloodType,
+            categoryName: p.categoryName ?? order.categoryName,
+            jerseySize: p.jerseySize,
+            ticketNumber: p.ticketNumber ?? '-',
+            assignedBibNumber: p.assignedBibNumber ?? 'TERBIT',
+          })),
+        },
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; downloadUrl?: string }
+    return res.ok && data.ok && data.downloadUrl ? data.downloadUrl : ''
+  } catch {
+    return ''
   }
 }
 

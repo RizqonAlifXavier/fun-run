@@ -8,6 +8,8 @@ export type BloodType = 'A' | 'B' | 'AB' | 'O' | 'Tidak Tahu'
 
 export type Gender = 'Laki-laki' | 'Perempuan'
 
+export type ScheduleControlMode = 'auto' | 'manual_open' | 'manual_closed'
+
 export interface RaceCategory {
   id: RaceCategoryId
   name: string
@@ -18,7 +20,18 @@ export interface RaceCategory {
   flagOffTime: string
   cutOffTime: string
   quota: number
+  /** Paid + Waiting Verification confirmed seats from server */
   registeredCount: number
+  /** Active unexpired 10-minute PENDING_PROOF seats held by buyers */
+  reservedCount?: number
+  /** Live server-authoritative remaining seats */
+  availableCount?: number
+  /** Per-category open/close control: auto (period/tier schedule), manual_open, manual_closed */
+  salesMode?: ScheduleControlMode
+  /** Optional local datetime YYYY-MM-DDTHH:mm for automatic category opening */
+  openAt?: string
+  /** Optional local datetime YYYY-MM-DDTHH:mm for automatic category closing */
+  closeAt?: string
   bibPrefix: string
   bibStartNumber: number
   accentColor: string
@@ -37,8 +50,29 @@ export interface PricingTier {
   /** Local datetime string: YYYY-MM-DDTHH:mm */
   endAt: string
   enabled: boolean
+  /** 3-way control: auto (by startAt..endAt), manual_open (force active now), manual_closed (closed) */
+  mode?: ScheduleControlMode
+  /** Dedicated Umum 5K (funrun) quota cap for this wave (0 = use category overall quota) */
+  waveQuota?: number
+  /** Server-reported confirmed + waiting_verification seats consumed in this wave */
+  waveConfirmedCount?: number
+  /** Server-reported active unexpired holds in this wave */
+  waveReservedCount?: number
+  /** Server-reported live available seats remaining in this wave */
+  waveAvailableCount?: number
   highlightColor: string
   prices: Record<RaceCategoryId, number>
+}
+
+export interface GiveawayPublicInfo {
+  codeLabel: string
+  promoPeriodLabel: string
+  announcementLabel: string
+  totalSlots: number
+  usedSlots: number
+  remainingSlots: number
+  activeFrom: string
+  activeUntil: string
 }
 
 export interface BuyerContact {
@@ -64,102 +98,55 @@ export interface ParticipantBio {
   emergencyName: string
   emergencyPhone: string
   assignedBibNumber?: string
-  /** Issued electronic ticket number upon PAID settlement (e.g. ETK-JTR27-1001-01) */
+  /** Issued electronic ticket number upon Admin approval (e.g. ETK-202701-01) */
   ticketNumber?: string
   /** Verification QR payload for Race Pack pickup */
   ticketQrPayload?: string
 }
 
-export type BankChannelId =
-  | 'partner_bank_va'
-  | 'bca_va'
-  | 'mandiri_va'
-  | 'bni_va'
-  | 'bri_va'
-  | 'qris_bank'
-  | 'card_bank'
+export type ManualPaymentMethod = 'qris_statis' | 'mandiri_transfer' | 'giveaway_code'
 
-export type BankChannelType = 'VIRTUAL_ACCOUNT' | 'QRIS' | 'CARD'
+export type PaymentStatus =
+  | 'PENDING_PROOF'
+  | 'WAITING_VERIFICATION'
+  | 'PAID'
+  | 'REJECTED'
+  | 'EXPIRED'
+  | 'CANCELLED'
 
-export interface BankChannel {
-  id: BankChannelId
-  name: string
-  bankCode: string
-  type: BankChannelType
-  description: string
-  adminFee: number
-  vaPrefix?: string
-  enabled: boolean
-  instructions: string[]
-}
-
-export type PaymentStatus = 'PENDING' | 'PAID' | 'FAILED' | 'EXPIRED'
-
-export interface PaymentGatewayConfig {
-  providerName: string
-  partnerBankName: string
-  mode: 'sandbox' | 'production'
-  apiBaseUrl: string
-  merchantId: string
-  clientKey: string
-  /** Mandiri Bill Payment Company / Biller Code (e.g. 89508) */
-  billerCode?: string
-  /** SNAP BI CHANNEL-ID header (e.g. 95221 for Mandiri Kopra / Open API) */
-  snapChannelId?: string
-  webhookUrl: string
-  expiryMinutes: number
-  channels: BankChannel[]
+export interface PaymentInfoConfig {
+  mandiriAccountNumber: string
+  mandiriAccountHolder: string
+  qrisImageUrl: string
+  qrisSha256?: string
+  qrisMerchantName?: string
+  holdMinutes: number
 }
 
 export interface PaymentSession {
-  transactionId: string
+  orderId: string
   pgReference: string
-  idempotencyKey: string
-  /** SNAP BI X-EXTERNAL-ID header reference */
-  externalId?: string
-  channelId: BankChannelId
+  channelId: ManualPaymentMethod
   channelName: string
-  channelType: BankChannelType
-  bankCode: string
+  bankCode: 'QRIS' | 'MANDIRI'
+  type: 'STATIC_QRIS' | 'BANK_TRANSFER'
   status: PaymentStatus
   amount: number
   adminFee: number
-  totalAmount: number
-  /** Mandiri Bill Payment Biller / Company Code */
-  billerCode?: string
-  /** Mandiri SNAP Customer Number */
-  customerNo?: string
-  vaNumber?: string
-  qrisPayload?: string
-  cardMasked?: string
-  paymentUrl?: string
   createdAt: string
   expiresAt: string
   paidAt?: string
-  gatewayMode: 'sandbox' | 'production'
+  proofUploadedAt?: string
+  proofSenderName?: string
+  proofNote?: string
+  hasProofImage?: boolean
+  proofStoragePath?: string
+  proofMimeType?: string
+  proofHash?: string
+  rejectionReason?: string
+  promoCode?: string
+  gatewayMode: 'manual'
   statusNote?: string
-}
-
-export interface MandiriSnapAmount {
-  value: string
-  currency: 'IDR'
-}
-
-export interface MandiriSnapVaPayload {
-  partnerServiceId: string
-  customerNo: string
-  virtualAccountNo: string
-  virtualAccountName: string
-  virtualAccountEmail: string
-  virtualAccountPhone: string
-  trxId: string
-  totalAmount: MandiriSnapAmount
-  expiredDate: string
-  additionalInfo: {
-    channel: string
-    eventTitle: string
-    idempotencyKey: string
-  }
 }
 
 export type ETicketEmailStatus =
@@ -177,6 +164,7 @@ export interface ETicketRecord {
   ccEmails: string[]
   subject: string
   messageId?: string
+  downloadUrl?: string
   sentAt?: string
   attempts: number
   deliveryMode: 'sandbox_outbox' | 'smtp_relay' | 'webhook_api'
@@ -194,14 +182,14 @@ export interface EmailServiceConfig {
 
 export interface RegistrationOrder {
   orderId: string
-  /** 6-char airline-style Booking Reference / PNR (e.g. JTR-8K4M2P) */
+  /** 6-char Booking Reference / PNR (e.g. JTR-8K4M2P) */
   bookingCode: string
-  idempotencyKey: string
-  buyerFingerprint: string
+  idempotencyKey?: string
+  buyerFingerprint?: string
   /** Primary Booker / Ticket Buyer who pays and receives the E-Ticket email */
   buyer: BuyerContact
   createdAt: string
-  pricingTimestampUsed: string
+  pricingTimestampUsed?: string
   categoryId: RaceCategoryId
   categoryName: string
   tierId: string
@@ -211,6 +199,8 @@ export interface RegistrationOrder {
   subtotal: number
   adminFee: number
   totalAmount: number
+  isGiveaway?: boolean
+  promoCode?: string
   waiverAccepted: boolean
   participants: ParticipantBio[]
   payment: PaymentSession
@@ -218,46 +208,10 @@ export interface RegistrationOrder {
   eticket?: ETicketRecord
 }
 
-export interface CreatePaymentRequest {
-  orderId: string
-  idempotencyKey: string
-  amount: number
-  channel: BankChannel
-  customerName: string
-  customerEmail: string
-  customerPhone: string
-  description: string
-  cardLast4?: string
-}
-
-export interface GuardEventLog {
-  id: string
-  timestamp: string
-  reason:
-    | 'IN_FLIGHT_CLICK'
-    | 'IDEMPOTENCY_HIT'
-    | 'ACTIVE_PENDING_ORDER'
-    | 'ALREADY_PAID_LOCK'
-    | 'WEBHOOK_SECURITY_REJECT'
-    | 'RATE_LIMIT_LOCK'
-    | 'LATE_PAID_RECONCILED'
-    | 'QUOTA_RESERVATION_GUARD'
-  orderId?: string
-  idempotencyKey?: string
-  message: string
-}
-
-export interface PaymentInquiryResult {
-  orderId: string
-  transactionId: string
-  status: PaymentStatus
-  paidAt?: string
-  statusNote: string
-}
-
 export interface CreateOrderResult {
   order: RegistrationOrder
-  blockedDuplicate: boolean
+  resumed?: boolean
+  holdSecret?: string
   guardMessage?: string
 }
 
@@ -301,5 +255,3 @@ export interface RouteInfo {
   summary: string
   checkpoints: RouteCheckpoint[]
 }
-
-

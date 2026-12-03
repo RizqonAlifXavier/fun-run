@@ -1,6 +1,21 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { ArrowLeft, Download, LogOut, Mail } from '@lucide/vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import {
+  ArrowLeft,
+  BarChart3,
+  Check,
+  Clock,
+  Database,
+  Download,
+  ExternalLink,
+  Eye,
+  FileSpreadsheet,
+  LogOut,
+  Mail,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from '@lucide/vue'
 import TimeSimulatorBar from '@/components/TimeSimulatorBar.vue'
 import {
   ADULT_JERSEY_CHART,
@@ -8,26 +23,96 @@ import {
   KIDS_JERSEY_CHART,
 } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
-import type { JerseySize, PricingTier, RaceCategory } from '@/types/funrun'
-import { formatDateTimeID, formatIDR, getTierStatus, toLocalDateTimeInput } from '@/utils/pricing'
+import type {
+  JerseySize,
+  PaymentStatus,
+  PricingTier,
+  RaceCategory,
+  RegistrationOrder,
+  ScheduleControlMode,
+} from '@/types/funrun'
+import {
+  formatDateTimeID,
+  formatIDR,
+  getTierControlMode,
+  getTierStatus,
+} from '@/utils/pricing'
 
 const store = useFunrunStore()
-const activeTab = ref<'tickets' | 'participants'>('tickets')
+const activeTab = ref<'orders' | 'tickets' | 'participants'>('orders')
+const orderStatusFilter = ref<'WAITING_VERIFICATION' | 'PENDING_PROOF' | 'PAID' | 'CLOSED' | 'ALL'>(
+  'WAITING_VERIFICATION',
+)
+const orderSearch = ref('')
 const participantSearch = ref('')
 const savedNotice = ref('')
+const errorNotice = ref('')
 const pinInput = ref('')
 const pinError = ref('')
 const isSubmittingPin = ref(false)
+const isRefreshing = ref(false)
+const isExportingExcel = ref(false)
+const showAnalyticsCharts = ref(true)
+const busyOrderId = ref<string | null>(null)
+
+// Proof Review Modal State
+const proofModalOrderId = ref<string | null>(null)
+const proofImageError = ref(false)
+const proofCacheBust = ref(Date.now())
+const modalError = ref('')
+const rejectionReasonInput = ref('Bukti transfer tidak terbaca / nominal tidak sesuai')
+
+const proofModalOrder = computed<RegistrationOrder | null>(() =>
+  proofModalOrderId.value ? store.getOrderById(proofModalOrderId.value) : null,
+)
+
+let adminPollHandle: number | null = null
+let noticeTimer: number | null = null
 
 onMounted(() => {
   void store.checkAdminSession()
+  adminPollHandle = window.setInterval(() => {
+    if (store.isAdminAuthenticated.value && !busyOrderId.value) {
+      void store.refreshAdminSnapshot({ preserveConfigEdits: activeTab.value === 'tickets' })
+    }
+  }, 15000)
 })
 
-function showNotice(msg: string): void {
-  savedNotice.value = msg
-  window.setTimeout(() => {
+onBeforeUnmount(() => {
+  if (adminPollHandle !== null) {
+    window.clearInterval(adminPollHandle)
+    adminPollHandle = null
+  }
+  if (noticeTimer !== null) {
+    window.clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+})
+
+function showNotice(msg: string, isErr = false): void {
+  if (noticeTimer !== null) window.clearTimeout(noticeTimer)
+  if (isErr) {
+    errorNotice.value = msg
     savedNotice.value = ''
-  }, 2400)
+  } else {
+    savedNotice.value = msg
+    errorNotice.value = ''
+  }
+  noticeTimer = window.setTimeout(() => {
+    savedNotice.value = ''
+    errorNotice.value = ''
+  }, 4200)
+}
+
+async function handleRefreshAdmin(): Promise<void> {
+  if (isRefreshing.value) return
+  isRefreshing.value = true
+  try {
+    await store.refreshAdminSnapshot()
+    showNotice('Data pesanan dan kuota terbaru berhasil dimuat.')
+  } finally {
+    isRefreshing.value = false
+  }
 }
 
 async function submitPin(): Promise<void> {
@@ -52,34 +137,254 @@ async function submitPin(): Promise<void> {
   }
 }
 
-function saveQuotaEdit(cat: RaceCategory): void {
-  store.updateCategoryQuota(cat.id, cat.quota)
+async function saveQuotaEdit(cat: RaceCategory): Promise<void> {
+  const res = await store.updateCategoryQuota(cat.id, cat.quota)
+  if (!res.ok) {
+    showNotice(res.error || `Gagal menyimpan kuota "${cat.name}".`, true)
+    return
+  }
   showNotice(`Kuota tiket "${cat.name}" disimpan (${cat.quota} slot).`)
 }
 
-function addNewTier(): void {
-  const now = new Date()
-  const start = new Date(now.getTime() + 60 * 60 * 1000)
-  const end = new Date(now.getTime() + 5 * 60 * 60 * 1000)
-  const tier: PricingTier = {
-    id: `tier-${Date.now()}`,
-    name: 'Flash Sale Hero',
-    tag: 'FLASH',
-    description: 'Gelombang jam tambahan dari panitia',
-    startAt: toLocalDateTimeInput(start),
-    endAt: toLocalDateTimeInput(end),
-    enabled: true,
-    highlightColor: '#0D6E42',
-    prices: { funrun: 165000, kiddash: 115000 },
+async function saveCategorySchedule(
+  cat: RaceCategory,
+  nextMode?: ScheduleControlMode,
+  clearDates = false,
+): Promise<void> {
+  const mode = nextMode ?? cat.salesMode ?? 'auto'
+  const openAt = clearDates ? '' : (cat.openAt ?? '')
+  const closeAt = clearDates ? '' : (cat.closeAt ?? '')
+  cat.salesMode = mode
+  cat.openAt = openAt
+  cat.closeAt = closeAt
+  const res = await store.updateCategorySchedule(cat.id, {
+    salesMode: mode,
+    openAt,
+    closeAt,
+  })
+  if (!res.ok) {
+    showNotice(res.error || `Gagal menyimpan status kategori "${cat.name}".`, true)
+    return
   }
-  store.addTier(tier)
-  showNotice('Gelombang harga baru ditambahkan.')
+  const modeLabel =
+    mode === 'manual_open'
+      ? 'Dibuka Manual'
+      : mode === 'manual_closed'
+        ? 'Ditutup Manual'
+        : 'Otomatis sesuai Periode'
+  showNotice(`Kategori "${cat.name}" diset ke ${modeLabel}.`)
 }
 
-function saveTierEdit(tier: PricingTier): void {
-  store.updateTier(tier)
+async function setTierMode(tier: PricingTier, mode: ScheduleControlMode): Promise<void> {
+  tier.mode = mode
+  tier.enabled = mode !== 'manual_closed'
+  const res = await store.updateTier(tier)
+  if (!res.ok) {
+    showNotice(res.error || `Gagal mengubah mode "${tier.name}".`, true)
+    return
+  }
+  const modeLabel =
+    mode === 'manual_open'
+      ? 'Dibuka Manual (Aktif Sekarang)'
+      : mode === 'manual_closed'
+        ? 'Ditutup Manual'
+        : 'Otomatis sesuai Periode Waktu'
+  showNotice(`Gelombang "${tier.name}" diset ke ${modeLabel}.`)
+}
+
+async function saveTierEdit(tier: PricingTier): Promise<void> {
+  const res = await store.updateTier(tier)
+  if (!res.ok) {
+    showNotice(res.error || `Gagal menyimpan "${tier.name}".`, true)
+    return
+  }
   showNotice(`Harga & jadwal "${tier.name}" tersimpan.`)
 }
+
+async function handleResetTiers(): Promise<void> {
+  const res = await store.resetTiersToDefault()
+  if (!res.ok) {
+    showNotice(res.error || 'Gagal mengembalikan jadwal default.', true)
+    return
+  }
+  showNotice('5 Gelombang harga & kuota dikembalikan ke default (Early Bird I 135rb · Early Bird II 155rb · Presales 185rb · Normal 225rb · Gel.2 225rb).')
+}
+
+function tierStatusPill(tier: PricingTier): { label: string; cls: string } {
+  const st = getTierStatus(
+    tier,
+    store.effectiveNowMs.value,
+    store.pricingState.value.manualOpenTierId,
+  )
+  if (st === 'SOLD_OUT') return { label: 'SOLD OUT', cls: 'badge-danger' }
+  if (st === 'MANUAL_OPEN') return { label: 'DIBUKA MANUAL', cls: 'badge-lime' }
+  if (st === 'ACTIVE') return { label: 'AKTIF OTOMATIS', cls: 'badge-lime' }
+  if (st === 'STANDBY') return { label: 'TERTAHAN MANUAL', cls: 'badge-warning' }
+  if (st === 'UPCOMING') return { label: 'SEGERA HADIR', cls: 'badge-bank' }
+  if (st === 'DISABLED') return { label: 'TUTUP MANUAL', cls: 'badge-danger' }
+  return { label: 'BERAKHIR', cls: 'badge-neutral' }
+}
+
+async function handleSalesModeChange(mode: 'coming_soon' | 'auto' | 'open' | 'closed'): Promise<void> {
+  const res = await store.setSalesMode(mode)
+  if (!res.ok) {
+    showNotice(res.error || 'Gagal mengubah status penjualan tiket.', true)
+    return
+  }
+  const labels = {
+    coming_soon: 'Mode penjualan diset ke Coming Soon.',
+    auto: 'Mode penjualan mengikuti jadwal gelombang otomatis.',
+    open: 'Penjualan tiket resmi DIBUKA.',
+    closed: 'Penjualan tiket DITUTUP.',
+  }
+  showNotice(labels[mode])
+}
+
+function proofImageUrl(orderId: string): string {
+  return `/api/admin-orders?proofOrderId=${encodeURIComponent(orderId)}&t=${proofCacheBust.value}`
+}
+
+function hasUploadedProof(order: RegistrationOrder): boolean {
+  return Boolean(order.payment.proofUploadedAt || order.payment.hasProofImage)
+}
+
+function canApproveOrder(order: RegistrationOrder): boolean {
+  if (order.payment.status !== 'WAITING_VERIFICATION') return false
+  if (order.isGiveaway && order.totalAmount === 0) return true
+  return hasUploadedProof(order)
+}
+
+function openProofModal(order: RegistrationOrder): void {
+  proofModalOrderId.value = order.orderId
+  proofImageError.value = false
+  modalError.value = ''
+  proofCacheBust.value = Date.now()
+  rejectionReasonInput.value =
+    order.payment.rejectionReason || 'Bukti transfer tidak terbaca / nominal tidak sesuai'
+}
+
+function closeProofModal(): void {
+  proofModalOrderId.value = null
+  proofImageError.value = false
+  modalError.value = ''
+}
+
+async function handleApproveOrder(order: RegistrationOrder): Promise<void> {
+  if (busyOrderId.value) return
+  busyOrderId.value = order.orderId
+  modalError.value = ''
+  try {
+    const res = await store.adminApproveOrder(order.orderId)
+    if (res.ok) {
+      showNotice(res.message)
+      if (proofModalOrderId.value === order.orderId) {
+        closeProofModal()
+      }
+      await store.refreshAdminSnapshot()
+    } else {
+      if (proofModalOrderId.value === order.orderId) {
+        modalError.value = res.message
+      }
+      showNotice(res.message, true)
+    }
+  } finally {
+    busyOrderId.value = null
+  }
+}
+
+async function handleRejectOrder(order: RegistrationOrder, customReason?: string): Promise<void> {
+  if (busyOrderId.value) return
+  busyOrderId.value = order.orderId
+  modalError.value = ''
+  try {
+    const reason = (customReason ?? rejectionReasonInput.value).trim()
+    const res = await store.adminRejectOrder(
+      order.orderId,
+      reason || 'Bukti pembayaran tidak valid atau nominal tidak sesuai.',
+    )
+    if (res.ok) {
+      showNotice(res.message)
+      if (proofModalOrderId.value === order.orderId) {
+        closeProofModal()
+      }
+      await store.refreshAdminSnapshot()
+    } else {
+      if (proofModalOrderId.value === order.orderId) {
+        modalError.value = res.message
+      }
+      showNotice(res.message, true)
+    }
+  } finally {
+    busyOrderId.value = null
+  }
+}
+
+async function resendETicketFromAdmin(orderId: string): Promise<void> {
+  if (busyOrderId.value) return
+  busyOrderId.value = orderId
+  try {
+    const res = await store.resendOrderETicketEmail(orderId)
+    showNotice(res.message, !res.ok)
+  } finally {
+    busyOrderId.value = null
+  }
+}
+
+function statusBadgeMeta(status: PaymentStatus): { label: string; cls: string } {
+  switch (status) {
+    case 'PAID':
+      return { label: 'DISETUJUI / LUNAS', cls: 'badge-success' }
+    case 'WAITING_VERIFICATION':
+      return { label: 'MENUNGGU VERIFIKASI', cls: 'badge-bank' }
+    case 'PENDING_PROOF':
+      return { label: 'HOLD 10 MENIT', cls: 'badge-warning' }
+    case 'REJECTED':
+      return { label: 'DITOLAK', cls: 'badge-danger' }
+    case 'CANCELLED':
+      return { label: 'DIBATALKAN', cls: 'badge-neutral' }
+    case 'EXPIRED':
+      return { label: 'KEDALUWARSA', cls: 'badge-neutral' }
+  }
+}
+
+const orderCounts = computed(() => {
+  let waiting = 0
+  let pending = 0
+  let paid = 0
+  let closed = 0
+  for (const ord of store.orders.value) {
+    if (ord.payment.status === 'WAITING_VERIFICATION') waiting += 1
+    else if (ord.payment.status === 'PENDING_PROOF') pending += 1
+    else if (ord.payment.status === 'PAID') paid += 1
+    else closed += 1
+  }
+  return {
+    waiting,
+    pending,
+    paid,
+    closed,
+    all: store.orders.value.length,
+  }
+})
+
+const filteredOrders = computed(() => {
+  const q = orderSearch.value.trim().toLowerCase()
+  return store.orders.value.filter((ord) => {
+    const st = ord.payment.status
+    if (orderStatusFilter.value === 'WAITING_VERIFICATION' && st !== 'WAITING_VERIFICATION')
+      return false
+    if (orderStatusFilter.value === 'PENDING_PROOF' && st !== 'PENDING_PROOF') return false
+    if (orderStatusFilter.value === 'PAID' && st !== 'PAID') return false
+    if (orderStatusFilter.value === 'CLOSED' && st !== 'REJECTED' && st !== 'EXPIRED' && st !== 'CANCELLED')
+      return false
+
+    if (!q) return true
+    const participantsStr = ord.participants.map((p) => `${p.fullName} ${p.bibName}`).join(' ')
+    const hay =
+      `${ord.bookingCode} ${ord.orderId} ${ord.buyer.fullName} ${ord.buyer.email} ${ord.buyer.phone} ${ord.payment.proofSenderName ?? ''} ${participantsStr}`.toLowerCase()
+    return hay.includes(q)
+  })
+})
 
 const stats = computed(() => {
   let revenuePaid = 0
@@ -97,27 +402,31 @@ const stats = computed(() => {
     }
   }
 
-  const funRunQuota = store.categories.value.find((c) => c.id === 'funrun')?.quota ?? 0
-  const kidDashQuota = store.categories.value.find((c) => c.id === 'kiddash')?.quota ?? 0
+  const funRunCat = store.categories.value.find((c) => c.id === 'funrun')
+  const kidDashCat = store.categories.value.find((c) => c.id === 'kiddash')
 
   return {
     revenuePaid,
+    waitingCount: orderCounts.value.waiting,
     funRunPaid,
-    funRunQuota,
+    funRunHeld: funRunCat?.reservedCount ?? 0,
+    funRunQuota: funRunCat?.quota ?? 0,
     kidDashPaid,
-    kidDashQuota,
+    kidDashHeld: kidDashCat?.reservedCount ?? 0,
+    kidDashQuota: kidDashCat?.quota ?? 0,
   }
 })
 
 const allParticipantRows = computed(() => {
   const q = participantSearch.value.trim().toLowerCase()
   const rows: Array<{
+    order: RegistrationOrder
     orderId: string
     bookingCode: string
     ticketNumber: string
     eticketSent: boolean
     buyerEmail: string
-    status: string
+    status: PaymentStatus
     categoryName: string
     tierName: string
     bibNumber: string
@@ -136,6 +445,7 @@ const allParticipantRows = computed(() => {
         `${order.bookingCode} ${order.orderId} ${ticketNumber} ${bibNumber} ${p.fullName} ${p.bibName} ${order.buyer.email} ${p.email}`.toLowerCase()
       if (q && !hay.includes(q)) continue
       rows.push({
+        order,
         orderId: order.orderId,
         bookingCode: order.bookingCode,
         ticketNumber,
@@ -177,11 +487,183 @@ const jerseyRecap = computed(() => {
   for (const order of store.orders.value) {
     if (order.payment.status !== 'PAID') continue
     for (const p of order.participants) {
-      counts[p.jerseySize] += 1
+      counts[p.jerseySize] = (counts[p.jerseySize] ?? 0) + 1
     }
   }
   return counts
 })
+
+const paymentStatusChart = computed(() => {
+  const buckets = [
+    { key: 'PAID', label: 'Lunas (Disetujui)', color: '#0d6e42', orders: 0, tickets: 0, amount: 0 },
+    {
+      key: 'WAITING_VERIFICATION',
+      label: 'Menunggu Verifikasi',
+      color: '#d97706',
+      orders: 0,
+      tickets: 0,
+      amount: 0,
+    },
+    { key: 'PENDING_PROOF', label: 'Hold 10 Menit', color: '#0f766e', orders: 0, tickets: 0, amount: 0 },
+    { key: 'CLOSED', label: 'Ditolak / Batal / Expired', color: '#dc2626', orders: 0, tickets: 0, amount: 0 },
+  ]
+  for (const ord of store.orders.value) {
+    const st = ord.payment.status
+    const target =
+      st === 'PAID'
+        ? buckets[0]!
+        : st === 'WAITING_VERIFICATION'
+          ? buckets[1]!
+          : st === 'PENDING_PROOF'
+            ? buckets[2]!
+            : buckets[3]!
+    target.orders += 1
+    target.tickets += ord.participants.length
+    target.amount += ord.totalAmount
+  }
+  const totalOrders = Math.max(1, store.orders.value.length)
+  return buckets.map((b) => ({
+    ...b,
+    pct: Math.round((b.orders / totalOrders) * 100),
+  }))
+})
+
+const waveRevenueChart = computed(() => {
+  const rows = store.tiers.value.map((t) => {
+    let paidTickets = 0
+    let pendingTickets = 0
+    let paidAmount = 0
+    for (const ord of store.orders.value) {
+      if (ord.tierId !== t.id) continue
+      const frCount = ord.participants.filter((p) => (p.categoryId ?? ord.categoryId) !== 'kiddash').length
+      if (ord.payment.status === 'PAID') {
+        paidTickets += frCount
+        paidAmount += ord.totalAmount
+      } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
+        pendingTickets += frCount
+      }
+    }
+    const cap = Math.max(1, Number(t.waveQuota) || 1)
+    return {
+      id: t.id,
+      name: t.name,
+      cap: Number(t.waveQuota) || 0,
+      paidTickets,
+      pendingTickets,
+      paidAmount,
+      paidPct: Math.min(100, Math.round((paidTickets / cap) * 100)),
+      pendingPct: Math.min(100, Math.round(((paidTickets + pendingTickets) / cap) * 100)),
+    }
+  })
+  const kdCat = store.categories.value.find((c) => c.id === 'kiddash')
+  let kdPaid = 0
+  let kdPending = 0
+  let kdAmount = 0
+  for (const ord of store.orders.value) {
+    const kdPax = ord.participants.filter((p) => (p.categoryId ?? ord.categoryId) === 'kiddash')
+    if (kdPax.length === 0) continue
+    if (ord.payment.status === 'PAID') {
+      kdPaid += kdPax.length
+      kdAmount += kdPax.reduce((s, p) => s + (p.unitPrice ?? 175000), 0)
+    } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
+      kdPending += kdPax.length
+    }
+  }
+  const kdCap = Math.max(1, kdCat?.quota ?? 150)
+  rows.push({
+    id: 'kiddash',
+    name: 'Kids Dash 1K',
+    cap: kdCat?.quota ?? 150,
+    paidTickets: kdPaid,
+    pendingTickets: kdPending,
+    paidAmount: kdAmount,
+    paidPct: Math.min(100, Math.round((kdPaid / kdCap) * 100)),
+    pendingPct: Math.min(100, Math.round(((kdPaid + kdPending) / kdCap) * 100)),
+  })
+  return rows
+})
+
+const dailyTrendChart = computed(() => {
+  const byDay = new Map<string, { label: string; sortKey: string; totalRev: number; paidRev: number; orderCount: number }>()
+  const fmt = new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: 'Asia/Jakarta',
+  })
+  const keyFmt = new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Jakarta',
+  })
+  for (const ord of store.orders.value) {
+    const d = new Date(ord.createdAt)
+    if (Number.isNaN(d.getTime())) continue
+    const sortKey = keyFmt.format(d)
+    const label = fmt.format(d)
+    const cur = byDay.get(sortKey) ?? { label, sortKey, totalRev: 0, paidRev: 0, orderCount: 0 }
+    if (ord.payment.status === 'PAID' || ord.payment.status === 'WAITING_VERIFICATION') {
+      cur.totalRev += ord.totalAmount
+      cur.orderCount += 1
+    }
+    if (ord.payment.status === 'PAID') {
+      cur.paidRev += ord.totalAmount
+    }
+    byDay.set(sortKey, cur)
+  }
+  const items = Array.from(byDay.values())
+    .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
+    .slice(-10)
+  const maxRev = Math.max(1, ...items.map((x) => x.totalRev))
+  return items.map((x) => ({
+    ...x,
+    totalHeightPct: Math.max(6, Math.round((x.totalRev / maxRev) * 100)),
+    paidHeightPct: x.paidRev > 0 ? Math.max(6, Math.round((x.paidRev / maxRev) * 100)) : 0,
+  }))
+})
+
+const jerseyChartBars = computed(() => {
+  const maxCount = Math.max(1, ...allJerseySizes.map((sz) => jerseyRecap.value[sz] || 0))
+  return allJerseySizes.map((sz) => ({
+    size: sz,
+    count: jerseyRecap.value[sz] || 0,
+    pct: Math.round(((jerseyRecap.value[sz] || 0) / maxCount) * 100),
+  }))
+})
+
+async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promise<void> {
+  if (isExportingExcel.value) return
+  isExportingExcel.value = true
+  try {
+    await store.refreshAdminSnapshot()
+    const bytes =
+      kind === 'biodata'
+        ? store.exportParticipantsXlsx()
+        : kind === 'payments'
+          ? store.exportPaymentsXlsx()
+          : store.exportFullWorkbookXlsx()
+    const arrayBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    const blob = new Blob([arrayBuf], {
+      type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    const dateSlug = new Date().toISOString().slice(0, 10)
+    const fileLabel =
+      kind === 'biodata'
+        ? `biodata-peserta-jtown-${dateSlug}.xlsx`
+        : kind === 'payments'
+          ? `rekap-bukti-nominal-jtown-${dateSlug}.xlsx`
+          : `laporan-lengkap-jtown-${dateSlug}.xlsx`
+    link.href = url
+    link.download = fileLabel
+    link.click()
+    URL.revokeObjectURL(url)
+    showNotice(`Berhasil mengunduh ${fileLabel} dari database terbaru.`)
+  } finally {
+    isExportingExcel.value = false
+  }
+}
 
 function downloadCsv(): void {
   const csv = store.exportParticipantsCsv()
@@ -193,20 +675,6 @@ function downloadCsv(): void {
   link.click()
   URL.revokeObjectURL(url)
 }
-
-function confirmPendingManually(orderId: string): void {
-  const res = store.handlePaymentWebhook(orderId, 'PAID', 'Dikonfirmasi manual oleh panitia')
-  if (res.blocked && res.message) {
-    showNotice(res.message)
-  } else {
-    showNotice(`Order ${orderId} dikonfirmasi LUNAS & E-Ticket diterbitkan.`)
-  }
-}
-
-async function resendETicketFromAdmin(orderId: string): Promise<void> {
-  const res = await store.resendOrderETicketEmail(orderId)
-  showNotice(res.message)
-}
 </script>
 
 <template>
@@ -215,7 +683,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
     <header class="admin-topbar">
       <div class="container admin-topbar-inner">
         <div class="admin-brand">
-          <span class="admin-badge">ADMIN TIKET</span>
+          <span class="admin-badge">Admin Tiket</span>
           <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
         </div>
 
@@ -244,11 +712,11 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
     <!-- PIN LOGIN GATE -->
     <main v-if="!store.isAdminAuthenticated.value" class="container admin-gate-wrap">
       <form class="card-elevated admin-gate-card" @submit.prevent="submitPin">
-        <span class="badge badge-coral">AKSES PANITIA</span>
+        <span class="badge badge-coral">Akses Panitia</span>
         <h1>Masuk Panel Pengaturan Tiket</h1>
         <p class="field-hint">
-          Masukkan PIN Panitia untuk mengatur status penjualan, kuota tiket, jadwal gelombang harga,
-          serta rekap pembeli tiket.
+          Masukkan PIN Panitia untuk memverifikasi bukti pembayaran, mengatur status penjualan,
+          kuota tiket, jadwal gelombang harga, serta rekap peserta.
         </p>
 
         <div class="field-group">
@@ -259,7 +727,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             type="password"
             autocomplete="current-password"
             class="input mono"
-            placeholder="Masukkan PIN Admin dari .env / Vercel..."
+            placeholder="Masukkan PIN Admin"
             :disabled="isSubmittingPin || store.isCheckingAdminSession.value"
             autofocus
           />
@@ -282,19 +750,63 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
       </form>
     </main>
 
-    <!-- AUTHENTICATED ADMIN WORKSPACE (TICKETS & PRICING ONLY) -->
+    <!-- AUTHENTICATED ADMIN WORKSPACE -->
     <main v-else class="container admin-page">
       <div class="admin-head card">
         <div>
-          <span class="badge badge-lime">MANAJEMEN TIKET PANITIA</span>
-          <h1>Pengaturan Tiket &amp; Harga Tiket</h1>
+          <div class="admin-head-badges">
+            <span class="badge badge-lime">Manajemen Tiket Panitia</span>
+            <span
+              class="badge"
+              :class="store.storageMode.value === 'supabase' ? 'badge-success' : 'badge-warning'"
+            >
+              <Database :size="12" />
+              {{
+                store.storageMode.value === 'supabase'
+                  ? 'Supabase Terhubung'
+                  : 'Mode Memori Lokal — Set SUPABASE_URL di Vercel untuk Live'
+              }}
+            </span>
+          </div>
+          <h1>Verifikasi Bukti Bayar, Kuota &amp; Harga Tiket</h1>
         </div>
         <div class="admin-head-actions">
-          <span v-if="savedNotice" class="badge badge-success">{{ savedNotice }}</span>
-          <button type="button" class="btn btn-outline btn-sm" @click="store.resetDemoData()">
-            Reset Data Demo
+          <button
+            type="button"
+            class="btn btn-lime btn-sm"
+            :disabled="isExportingExcel"
+            @click="downloadExcelReport('full')"
+          >
+            <FileSpreadsheet :size="14" />
+            <span>{{ isExportingExcel ? 'Menyiapkan Excel...' : 'Download Excel Lengkap (.XLSX)' }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            @click="showAnalyticsCharts = !showAnalyticsCharts"
+          >
+            <BarChart3 :size="14" />
+            <span>{{ showAnalyticsCharts ? 'Sembunyikan Grafik' : 'Tampilkan Grafik' }}</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-outline btn-sm"
+            :disabled="isRefreshing"
+            @click="handleRefreshAdmin"
+          >
+            <RefreshCw :size="14" />
+            <span>{{ isRefreshing ? 'Memuat...' : 'Refresh Data' }}</span>
           </button>
         </div>
+      </div>
+
+      <div v-if="savedNotice" class="admin-toast toast-ok" role="status">
+        <Check :size="16" />
+        <span>{{ savedNotice }}</span>
+      </div>
+      <div v-if="errorNotice" class="admin-toast toast-err" role="alert">
+        <X :size="16" />
+        <span>{{ errorNotice }}</span>
       </div>
 
       <!-- SALES STATUS CONTROL CARD -->
@@ -322,8 +834,8 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             </span>
           </div>
           <p class="field-hint">
-            Mode aktif: <strong>{{ store.salesMode.value.toUpperCase() }}</strong>. Pilih status
-            penjualan tiket yang tampil ke peserta.
+            Mode aktif: <strong class="mono">{{ store.salesMode.value }}</strong>. Perubahan status
+            langsung sinkron ke halaman publik.
           </p>
         </div>
         <div class="sales-control-btns">
@@ -331,10 +843,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'coming_soon' ? 'btn-bank' : 'btn-outline'"
-            @click="
-              store.setSalesMode('coming_soon');
-              showNotice('Mode penjualan diset ke Coming Soon.')
-            "
+            @click="handleSalesModeChange('coming_soon')"
           >
             Coming Soon
           </button>
@@ -342,10 +851,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'auto' ? 'btn-dark' : 'btn-outline'"
-            @click="
-              store.setSalesMode('auto');
-              showNotice('Mode penjualan mengikuti jadwal gelombang otomatis.')
-            "
+            @click="handleSalesModeChange('auto')"
           >
             Otomatis Sesuai Jadwal
           </button>
@@ -353,14 +859,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'open' ? 'btn-lime' : 'btn-outline'"
-            @click="
-              store.setSalesMode('open');
-              showNotice(
-                store.lastBroadcast.value
-                  ? `Penjualan DIBUKA & notifikasi tercatat ke ${store.lastBroadcast.value.recipientCount} pendaftar waitlist.`
-                  : 'Penjualan tiket resmi DIBUKA.',
-              )
-            "
+            @click="handleSalesModeChange('open')"
           >
             Buka Penjualan Sekarang
           </button>
@@ -368,10 +867,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             type="button"
             class="btn btn-sm"
             :class="store.salesMode.value === 'closed' ? 'btn-primary' : 'btn-outline'"
-            @click="
-              store.setSalesMode('closed');
-              showNotice('Penjualan tiket DITUTUP.')
-            "
+            @click="handleSalesModeChange('closed')"
           >
             Tutup Penjualan
           </button>
@@ -381,25 +877,184 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
       <!-- KPI RINGKASAN TIKET -->
       <div class="kpi-grid">
         <div class="card kpi-card">
-          <small>Total Pendapatan Tiket Lunas</small>
+          <small>Pendapatan Tiket Disetujui</small>
           <strong class="mono">{{ formatIDR(stats.revenuePaid) }}</strong>
         </div>
+        <div
+          class="card kpi-card"
+          :class="{ 'kpi-alert': stats.waitingCount > 0 }"
+        >
+          <small>Menunggu Verifikasi Bukti</small>
+          <strong class="mono">{{ stats.waitingCount }} pesanan</strong>
+        </div>
         <div class="card kpi-card">
-          <small>Tiket Fun Run 5K Terjual</small>
+          <small>Umum 5K (Total Lunas / Kuota)</small>
           <strong class="mono">{{ stats.funRunPaid }} / {{ stats.funRunQuota }}</strong>
+          <span class="field-hint">
+            {{ stats.funRunHeld }} dikunci &middot; Gelombang aktif:
+            {{ store.pricingState.value.activeTier.name }}
+          </span>
         </div>
         <div class="card kpi-card">
-          <small>Tiket Kids Dash 1K Terjual</small>
+          <small>Kids Dash 1K (Lunas / Kuota)</small>
           <strong class="mono">{{ stats.kidDashPaid }} / {{ stats.kidDashQuota }}</strong>
-        </div>
-        <div class="card kpi-card">
-          <small>Pendaftar Waitlist Alert</small>
-          <strong class="mono">{{ store.waitlist.value.length }} orang</strong>
+          <span class="field-hint">
+            {{ stats.kidDashHeld }} slot dikunci &middot; Kode Referal (JTOWNRUN1/2):
+            {{ store.giveaway.value.usedSlots }}/{{ store.giveaway.value.totalSlots }}
+          </span>
         </div>
       </div>
 
-      <!-- 2 FOCUSED TABS ONLY: TICKETS/PRICING & BUYERS/PARTICIPANTS -->
+      <!-- ANALYTICS CHARTS & DATABASE EXCEL EXTRACTION -->
+      <section v-if="showAnalyticsCharts" class="analytics-wrap">
+        <div class="analytics-header-bar card">
+          <div>
+            <strong>Grafik Penjualan &amp; Penarikan Laporan Excel dari Database</strong>
+            <p class="field-hint">
+              Pantau pemasukan QRIS per gelombang, status verifikasi bukti bayar, tren harian,
+              serta tarik data rapi siap cetak (.XLSX).
+            </p>
+          </div>
+          <div class="excel-actions-row">
+            <button
+              type="button"
+              class="btn btn-dark btn-sm"
+              :disabled="isExportingExcel"
+              @click="downloadExcelReport('payments')"
+            >
+              <FileSpreadsheet :size="14" />
+              <span>Rekap Bukti &amp; Nominal (.XLSX)</span>
+            </button>
+            <button
+              type="button"
+              class="btn btn-outline btn-sm"
+              :disabled="isExportingExcel"
+              @click="downloadExcelReport('biodata')"
+            >
+              <Download :size="14" />
+              <span>Data Biodata Pembeli &amp; Peserta (.XLSX)</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="admin-charts-grid">
+          <!-- Chart 1: Gelombang & Kuota -->
+          <div class="card chart-card">
+            <div class="chart-card-head">
+              <strong>Penjualan Tiket &amp; Nominal Lunas per Gelombang</strong>
+              <span class="badge badge-neutral">Real-Time DB</span>
+            </div>
+            <div class="wave-bars-stack">
+              <div v-for="w in waveRevenueChart" :key="w.id" class="wave-bar-item">
+                <div class="wave-bar-top">
+                  <span>{{ w.name }}</span>
+                  <span class="mono">
+                    {{ w.paidTickets }}/{{ w.cap }} lunas &middot;
+                    <strong>{{ formatIDR(w.paidAmount) }}</strong>
+                  </span>
+                </div>
+                <div class="wave-bar-track">
+                  <div
+                    class="wave-bar-pending"
+                    :style="{ width: `${w.pendingPct}%` }"
+                    :title="`Hold / Menunggu: ${w.pendingTickets}`"
+                  />
+                  <div
+                    class="wave-bar-paid"
+                    :style="{ width: `${w.paidPct}%` }"
+                    :title="`Lunas: ${w.paidTickets}`"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart 2: Proporsi Status & Rekap Nominal -->
+          <div class="card chart-card">
+            <div class="chart-card-head">
+              <strong>Rekap Status Pesanan &amp; Nominal Masuk</strong>
+              <span class="badge badge-success">QRIS JTOWN</span>
+            </div>
+            <div class="status-stacked-track">
+              <div
+                v-for="b in paymentStatusChart"
+                :key="b.key"
+                class="status-stacked-seg"
+                :style="{ width: `${b.pct}%`, background: b.color }"
+                :title="`${b.label}: ${b.orders} pesanan (${formatIDR(b.amount)})`"
+              />
+            </div>
+            <div class="status-legend-list">
+              <div v-for="b in paymentStatusChart" :key="b.key" class="status-legend-row">
+                <span class="legend-dot-wrap">
+                  <i class="legend-dot" :style="{ background: b.color }" />
+                  <span>{{ b.label }}</span>
+                </span>
+                <span class="mono legend-val">
+                  {{ b.orders }} order ({{ b.tickets }} tiket) &middot;
+                  <strong>{{ formatIDR(b.amount) }}</strong>
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart 3: Tren Harian Pemasukan -->
+          <div class="card chart-card">
+            <div class="chart-card-head">
+              <strong>Grafik Tren Pemasukan Harian (QRIS Terverifikasi vs Masuk)</strong>
+            </div>
+            <p v-if="dailyTrendChart.length === 0" class="field-hint">
+              Belum ada pesanan masuk untuk ditampilkan di grafik tren harian.
+            </p>
+            <div v-else class="trend-bars-grid">
+              <div v-for="d in dailyTrendChart" :key="d.sortKey" class="trend-col">
+                <span class="trend-top-label mono">{{ d.orderCount }}</span>
+                <div class="trend-bar-rail">
+                  <div
+                    class="trend-bar-total"
+                    :style="{ height: `${d.totalHeightPct}%` }"
+                    :title="`Masuk: ${formatIDR(d.totalRev)}`"
+                  />
+                  <div
+                    v-if="d.paidHeightPct > 0"
+                    class="trend-bar-paid"
+                    :style="{ height: `${d.paidHeightPct}%` }"
+                    :title="`Lunas: ${formatIDR(d.paidRev)}`"
+                  />
+                </div>
+                <span class="trend-day-label mono">{{ d.label }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Chart 4: Distribusi Ukuran Jersey -->
+          <div class="card chart-card">
+            <div class="chart-card-head">
+              <strong>Distribusi Ukuran Jersey Peserta Lunas</strong>
+            </div>
+            <div class="jersey-bars-list">
+              <div v-for="j in jerseyChartBars" :key="j.size" class="jersey-bar-row">
+                <span class="mono jersey-size-label">{{ j.size }}</span>
+                <div class="jersey-bar-track">
+                  <div class="jersey-bar-fill" :style="{ width: `${j.pct}%` }" />
+                </div>
+                <strong class="mono jersey-count-label">{{ j.count }}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3 FOCUSED ADMIN TABS -->
       <div class="admin-tabs">
+        <button
+          type="button"
+          class="btn btn-sm"
+          :class="activeTab === 'orders' ? 'btn-dark' : 'btn-outline'"
+          @click="activeTab = 'orders'"
+        >
+          Verifikasi Pembayaran ({{ orderCounts.waiting }} baru)
+        </button>
         <button
           type="button"
           class="btn btn-sm"
@@ -414,18 +1069,225 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
           :class="activeTab === 'participants' ? 'btn-dark' : 'btn-outline'"
           @click="activeTab = 'participants'"
         >
-          Data Pembeli Tiket &amp; Waitlist ({{ allParticipantRows.length }})
+          Data Peserta &amp; Waitlist ({{ allParticipantRows.length }})
         </button>
       </div>
 
-      <!-- TAB 1: KUOTA TIKET & JADWAL HARGA TIKET -->
-      <section v-if="activeTab === 'tickets'" class="tab-content">
-        <!-- PENGATURAN KUOTA TIKET PER KATEGORI -->
+      <!-- TAB 1: VERIFIKASI BUKTI PEMBAYARAN (QRIS STATIS JTOWN) -->
+      <section v-if="activeTab === 'orders'" class="tab-content">
+        <div class="order-filter-bar card">
+          <div class="filter-pills">
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="orderStatusFilter === 'WAITING_VERIFICATION' ? 'btn-primary' : 'btn-outline'"
+              @click="orderStatusFilter = 'WAITING_VERIFICATION'"
+            >
+              Menunggu Verifikasi ({{ orderCounts.waiting }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="orderStatusFilter === 'PENDING_PROOF' ? 'btn-dark' : 'btn-outline'"
+              @click="orderStatusFilter = 'PENDING_PROOF'"
+            >
+              Hold 10 Menit ({{ orderCounts.pending }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="orderStatusFilter === 'PAID' ? 'btn-lime' : 'btn-outline'"
+              @click="orderStatusFilter = 'PAID'"
+            >
+              Disetujui / Lunas ({{ orderCounts.paid }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="orderStatusFilter === 'CLOSED' ? 'btn-dark' : 'btn-outline'"
+              @click="orderStatusFilter = 'CLOSED'"
+            >
+              Ditolak / Kedaluwarsa ({{ orderCounts.closed }})
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm"
+              :class="orderStatusFilter === 'ALL' ? 'btn-dark' : 'btn-outline'"
+              @click="orderStatusFilter = 'ALL'"
+            >
+              Semua ({{ orderCounts.all }})
+            </button>
+          </div>
+
+          <input
+            v-model="orderSearch"
+            type="search"
+            class="input order-search-input"
+            placeholder="Cari Kode Booking, pemesan, pengirim, email..."
+          />
+        </div>
+
+        <div v-if="filteredOrders.length === 0" class="card empty-queue-card">
+          <ShieldCheck :size="24" />
+          <strong>Tidak ada pesanan pada filter ini.</strong>
+          <span class="field-hint">
+            Pesanan baru yang mengunggah bukti bayar QRIS Statis JTOWN akan muncul otomatis di sini.
+          </span>
+        </div>
+
+        <div v-else class="orders-queue-stack">
+          <article
+            v-for="ord in filteredOrders"
+            :key="ord.orderId"
+            class="card order-review-card"
+            :class="{ 'is-waiting': ord.payment.status === 'WAITING_VERIFICATION' }"
+          >
+            <div class="orc-top">
+              <div class="orc-id-group">
+                <span class="badge" :class="statusBadgeMeta(ord.payment.status).cls">
+                  {{ statusBadgeMeta(ord.payment.status).label }}
+                </span>
+                <strong class="mono orc-booking">{{ ord.bookingCode }}</strong>
+                <span class="field-hint mono">{{ formatDateTimeID(ord.createdAt) }}</span>
+              </div>
+              <div class="orc-amount-group">
+                <span v-if="ord.isGiveaway || ord.payment.channelId === 'giveaway_code'" class="badge badge-lime">
+                  REFERAL {{ ord.promoCode || 'JTOWNRUN' }}
+                </span>
+                <span class="badge badge-neutral">{{ ord.payment.channelName }}</span>
+                <strong class="mono orc-total">{{ formatIDR(ord.totalAmount) }}</strong>
+              </div>
+            </div>
+
+            <div class="orc-body-grid">
+              <div>
+                <small class="orc-label">Pemesan &amp; Tujuan E-Ticket</small>
+                <strong>{{ ord.buyer.fullName }}</strong>
+                <div class="field-hint">{{ ord.buyer.email }} &middot; {{ ord.buyer.phone }}</div>
+                <div v-if="ord.payment.proofSenderName" class="field-hint">
+                  Nama Pengirim Bukti: <strong>{{ ord.payment.proofSenderName }}</strong>
+                </div>
+                <div v-if="ord.payment.proofNote" class="field-hint">
+                  Catatan: "{{ ord.payment.proofNote }}"
+                </div>
+                <div v-if="ord.payment.rejectionReason" class="field-error">
+                  Alasan ditolak: {{ ord.payment.rejectionReason }}
+                </div>
+              </div>
+
+              <div>
+                <small class="orc-label">Peserta ({{ ord.participants.length }} Tiket)</small>
+                <div class="orc-participants-list">
+                  <div v-for="(p, idx) in ord.participants" :key="p.id" class="orc-p-chip">
+                    <strong>{{ idx + 1 }}. {{ p.fullName }}</strong>
+                    <span>
+                      {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }} &middot;
+                      {{ p.jerseySize }}
+                      <template v-if="p.assignedBibNumber">
+                        &middot; <strong class="mono">{{ p.assignedBibNumber }}</strong>
+                      </template>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="orc-actions">
+              <button
+                v-if="hasUploadedProof(ord)"
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="openProofModal(ord)"
+              >
+                <Eye :size="14" />
+                <span>Lihat Bukti Bayar</span>
+              </button>
+
+              <template v-if="ord.payment.status === 'WAITING_VERIFICATION'">
+                <button
+                  v-if="canApproveOrder(ord)"
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="handleApproveOrder(ord)"
+                >
+                  <Check :size="14" />
+                  <span>
+                    {{
+                      busyOrderId === ord.orderId
+                        ? 'Memproses...'
+                        : 'Setujui & Kirim E-Ticket'
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm btn-danger-outline"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="openProofModal(ord)"
+                >
+                  <X :size="14" />
+                  <span>Tolak &amp; Lepas Kuota</span>
+                </button>
+              </template>
+
+              <template v-else-if="ord.payment.status === 'PENDING_PROOF'">
+                <span class="field-hint inline-clock">
+                  <Clock :size="13" />
+                  Menunggu bukti bayar QRIS s/d {{ formatDateTimeID(ord.payment.expiresAt) }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm btn-danger-outline"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="handleRejectOrder(ord, 'Dibatalkan oleh panitia')"
+                >
+                  <X :size="14" />
+                  <span>Batalkan Hold</span>
+                </button>
+              </template>
+
+              <template v-else-if="ord.payment.status === 'PAID'">
+                <span
+                  class="badge"
+                  :class="ord.eticket?.status === 'SENT' ? 'badge-success' : 'badge-warning'"
+                >
+                  {{
+                    ord.eticket?.status === 'SENT'
+                      ? 'Email E-Ticket Terkirim'
+                      : ord.eticket?.lastNote || 'E-Ticket Terbit'
+                  }}
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-sm"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="resendETicketFromAdmin(ord.orderId)"
+                >
+                  <Mail :size="14" />
+                  <span>Kirim Ulang Email E-Ticket</span>
+                </button>
+              </template>
+
+              <template v-else>
+                <span class="field-hint">
+                  Pesanan non-aktif (tidak dapat disetujui tanpa bukti pembayaran baru).
+                </span>
+              </template>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <!-- TAB 2: KUOTA TIKET & JADWAL HARGA TIKET -->
+      <section v-else-if="activeTab === 'tickets'" class="tab-content">
         <div class="card quota-config-card">
           <div>
-            <h3>Kuota Tiket per Kategori</h3>
+            <h3>Kuota &amp; Kontrol Buka/Tutup per Kategori Lari</h3>
             <p class="field-hint">
-              Atur batas maksimum jumlah tiket yang dijual untuk masing-masing kategori lari.
+              Setiap kategori (<strong>Umum 5K</strong> &amp; <strong>Kids Dash 1K</strong>)
+              dapat dibuka/ditutup secara <strong>Manual</strong> atau <strong>Otomatis</strong>
+              berdasarkan periode waktu.
             </p>
           </div>
 
@@ -439,9 +1301,92 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 <div>
                   <strong>{{ cat.name }} &middot; {{ cat.distanceLabel }}</strong>
                   <span class="field-hint">
-                    Terjual lunas: {{ cat.registeredCount }} &middot; Sisa tersedia:
+                    Terjual lunas: {{ cat.registeredCount }} &middot; Dikunci bayar:
+                    {{ store.getReservedPendingCount(cat.id) }} &middot; Tersedia:
                     {{ store.getAvailableQuota(cat.id) }} slot
                   </span>
+                </div>
+                <span
+                  class="badge"
+                  :class="
+                    store.getCategorySalesStatus(cat.id) === 'OPEN'
+                      ? 'badge-success'
+                      : store.getCategorySalesStatus(cat.id) === 'COMING_SOON'
+                        ? 'badge-bank'
+                        : 'badge-danger'
+                  "
+                >
+                  {{
+                    store.getCategorySalesStatus(cat.id) === 'OPEN'
+                      ? 'DIBUKA'
+                      : store.getCategorySalesStatus(cat.id) === 'COMING_SOON'
+                        ? 'COMING SOON'
+                        : 'DITUTUP'
+                  }}
+                </span>
+              </div>
+
+              <div class="mode-switch-group">
+                <span class="field-label">Kontrol Buka / Tutup Kategori</span>
+                <div class="mode-pills">
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="(cat.salesMode ?? 'auto') === 'auto' ? 'btn-dark' : 'btn-outline'"
+                    @click="saveCategorySchedule(cat, 'auto')"
+                  >
+                    Otomatis (Periode)
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="cat.salesMode === 'manual_open' ? 'btn-lime' : 'btn-outline'"
+                    @click="saveCategorySchedule(cat, 'manual_open')"
+                  >
+                    Buka Manual
+                  </button>
+                  <button
+                    type="button"
+                    class="btn btn-sm"
+                    :class="cat.salesMode === 'manual_closed' ? 'btn-danger-solid' : 'btn-outline'"
+                    @click="saveCategorySchedule(cat, 'manual_closed')"
+                  >
+                    Tutup Manual
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="(cat.salesMode ?? 'auto') === 'auto'" class="cat-schedule-grid">
+                <div class="field-group">
+                  <label class="field-label">Mulai Buka Otomatis (Opsional)</label>
+                  <input
+                    v-model="cat.openAt"
+                    type="datetime-local"
+                    class="input"
+                    @change="saveCategorySchedule(cat)"
+                  />
+                </div>
+                <div class="field-group">
+                  <label class="field-label">Tutup Otomatis (Opsional)</label>
+                  <input
+                    v-model="cat.closeAt"
+                    type="datetime-local"
+                    class="input"
+                    @change="saveCategorySchedule(cat)"
+                  />
+                </div>
+                <div class="cat-schedule-hint">
+                  <span class="field-hint">
+                    Kosongkan jadwal di atas agar mengikuti periode 4 gelombang harga aktif.
+                  </span>
+                  <button
+                    v-if="cat.openAt || cat.closeAt"
+                    type="button"
+                    class="btn btn-ghost btn-sm"
+                    @click="saveCategorySchedule(cat, 'auto', true)"
+                  >
+                    Reset Jadwal
+                  </button>
                 </div>
               </div>
 
@@ -463,7 +1408,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
         <!-- SIMULASI WAKTU GELOMBANG HARGA -->
         <div class="card sim-control-card">
           <div>
-            <strong>Cek Simulasi Perpindahan Jam Harga (Early Bird / Presale / Reguler)</strong>
+            <strong>Cek Simulasi Perpindahan Periode Harga (Early Bird I · Early Bird II · Presales · Normal · Gel. 2)</strong>
             <p class="field-hint">
               Jam efektif saat ini:
               <strong class="mono">{{ formatDateTimeID(store.effectiveNowMs.value) }}</strong> —
@@ -493,13 +1438,19 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
         </div>
 
         <div class="tier-editor-header">
-          <h3>Jadwal Gelombang &amp; Harga Tiket (Fun Run 5K &amp; Kids Dash 1K)</h3>
+          <div>
+            <h3>5 Gelombang Umum 5K &amp; Tarif Tetap Kids Dash (Rp 175rb)</h3>
+            <p class="field-hint">
+              Setiap gelombang memiliki jadwal otomatis, tombol buka/tutup manual, serta kuota
+              khusus Umum 5K (otomatis Sold Out saat kuota gelombang habis). Kode Referal Gratis
+              (<strong class="mono">JTOWNRUN1</strong> &amp; <strong class="mono">JTOWNRUN2</strong>):
+              terpakai <strong>{{ store.giveaway.value.usedSlots }} / {{ store.giveaway.value.totalSlots }}</strong>
+              slot (aktif 9 Des 2026).
+            </p>
+          </div>
           <div class="tier-editor-btns">
-            <button type="button" class="btn btn-outline btn-sm" @click="store.resetTiersToDefault()">
-              Reset Harga Default
-            </button>
-            <button type="button" class="btn btn-primary btn-sm" @click="addNewTier">
-              + Tambah Gelombang Harga
+            <button type="button" class="btn btn-outline btn-sm" @click="handleResetTiers">
+              Reset Jadwal &amp; Harga Default
             </button>
           </div>
         </div>
@@ -508,15 +1459,8 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
           <div v-for="tier in store.tiers.value" :key="tier.id" class="card tier-edit-card">
             <div class="tier-edit-top">
               <div class="tier-title-group">
-                <span
-                  class="badge"
-                  :class="
-                    getTierStatus(tier, store.effectiveNowMs.value) === 'ACTIVE'
-                      ? 'badge-lime'
-                      : 'badge-neutral'
-                  "
-                >
-                  {{ getTierStatus(tier, store.effectiveNowMs.value) }}
+                <span class="badge" :class="tierStatusPill(tier).cls">
+                  {{ tierStatusPill(tier).label }}
                 </span>
                 <input
                   v-model="tier.name"
@@ -532,25 +1476,41 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 />
               </div>
 
-              <div class="tier-controls">
-                <label class="toggle-inline">
-                  <input v-model="tier.enabled" type="checkbox" @change="saveTierEdit(tier)" />
-                  <span>Aktif</span>
-                </label>
+              <div class="mode-pills">
                 <button
                   type="button"
-                  class="btn btn-ghost btn-sm"
-                  :disabled="store.tiers.value.length <= 1"
-                  @click="store.deleteTier(tier.id)"
+                  class="btn btn-sm"
+                  :class="getTierControlMode(tier) === 'auto' ? 'btn-dark' : 'btn-outline'"
+                  @click="setTierMode(tier, 'auto')"
                 >
-                  Hapus
+                  Otomatis (Periode)
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="getTierControlMode(tier) === 'manual_open' ? 'btn-lime' : 'btn-outline'"
+                  @click="setTierMode(tier, 'manual_open')"
+                >
+                  Buka Manual
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  :class="
+                    getTierControlMode(tier) === 'manual_closed'
+                      ? 'btn-danger-solid'
+                      : 'btn-outline'
+                  "
+                  @click="setTierMode(tier, 'manual_closed')"
+                >
+                  Tutup Manual
                 </button>
               </div>
             </div>
 
             <div class="tier-edit-grid">
               <div class="field-group">
-                <label class="field-label">Mulai Berlaku (Tanggal &amp; Jam)</label>
+                <label class="field-label">Mulai Berlaku (Periode Otomatis)</label>
                 <input
                   v-model="tier.startAt"
                   type="datetime-local"
@@ -559,7 +1519,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Berakhir (Tanggal &amp; Jam)</label>
+                <label class="field-label">Berakhir (Periode Otomatis)</label>
                 <input
                   v-model="tier.endAt"
                   type="datetime-local"
@@ -568,7 +1528,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 />
               </div>
               <div class="field-group">
-                <label class="field-label">Harga Fun Run 5K (Rp)</label>
+                <label class="field-label">Harga Umum 5K (Rp)</label>
                 <input
                   v-model.number="tier.prices.funrun"
                   type="number"
@@ -587,12 +1547,27 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                   @change="saveTierEdit(tier)"
                 />
               </div>
+              <div class="field-group">
+                <label class="field-label">Kuota Umum 5K Gelombang Ini (Slot)</label>
+                <input
+                  v-model.number="tier.waveQuota"
+                  type="number"
+                  min="0"
+                  step="5"
+                  class="input mono"
+                  @change="saveTierEdit(tier)"
+                />
+                <small class="field-hint">
+                  Terpakai: {{ tier.waveConfirmedCount ?? 0 }} + Hold:
+                  {{ tier.waveReservedCount ?? 0 }} / {{ tier.waveQuota ?? 0 }} slot
+                </small>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- TAB 2: DATA PEMBELI TIKET, BIB & WAITLIST -->
+      <!-- TAB 3: DATA PESERTA, REKAP JERSEY & WAITLIST -->
       <section v-else class="tab-content">
         <div class="card jersey-recap-bar">
           <strong>Rekap Ukuran Jersey Tiket Lunas:</strong>
@@ -610,9 +1585,27 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
             class="input"
             placeholder="Cari Kode Booking, nama peserta, email, atau nomor BIB (FR/KD)..."
           />
-          <button type="button" class="btn btn-dark" @click="downloadCsv">
+          <button
+            type="button"
+            class="btn btn-primary"
+            :disabled="isExportingExcel"
+            @click="downloadExcelReport('full')"
+          >
+            <FileSpreadsheet :size="16" />
+            <span>Download Excel Lengkap (.XLSX)</span>
+          </button>
+          <button
+            type="button"
+            class="btn btn-dark"
+            :disabled="isExportingExcel"
+            @click="downloadExcelReport('biodata')"
+          >
             <Download :size="16" />
-            <span>Export Data Tiket (.CSV)</span>
+            <span>Tarik Biodata (.XLSX)</span>
+          </button>
+          <button type="button" class="btn btn-outline" @click="downloadCsv">
+            <Download :size="16" />
+            <span>CSV</span>
           </button>
         </div>
 
@@ -651,7 +1644,9 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 </td>
                 <td>
                   <div>{{ row.categoryName }}</div>
-                  <small class="field-hint">{{ row.tierName }} • {{ formatIDR(row.totalAmount) }}</small>
+                  <small class="field-hint">
+                    {{ row.tierName }} &middot; {{ formatIDR(row.totalAmount) }}
+                  </small>
                 </td>
                 <td>{{ row.jerseySize }} / Gol. {{ row.bloodType }}</td>
                 <td>
@@ -659,32 +1654,25 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                   <span v-if="row.eticketSent" class="badge badge-success">E-Ticket Terkirim</span>
                 </td>
                 <td>
-                  <span
-                    class="badge"
-                    :class="
-                      row.status === 'PAID'
-                        ? 'badge-success'
-                        : row.status === 'PENDING'
-                          ? 'badge-warning'
-                          : 'badge-danger'
-                    "
-                  >
-                    {{ row.status }}
+                  <span class="badge" :class="statusBadgeMeta(row.status).cls">
+                    {{ statusBadgeMeta(row.status).label }}
                   </span>
                 </td>
                 <td>
                   <button
-                    v-if="row.status === 'PENDING'"
+                    v-if="hasUploadedProof(row.order) && row.status === 'WAITING_VERIFICATION'"
                     type="button"
-                    class="btn btn-lime btn-sm"
-                    @click="confirmPendingManually(row.orderId)"
+                    class="btn btn-primary btn-sm"
+                    @click="openProofModal(row.order)"
                   >
-                    Konfirmasi Lunas
+                    <Eye :size="13" />
+                    <span>Verifikasi</span>
                   </button>
                   <button
                     v-else-if="row.status === 'PAID'"
                     type="button"
                     class="btn btn-outline btn-sm"
+                    :disabled="busyOrderId === row.orderId"
                     @click="resendETicketFromAdmin(row.orderId)"
                   >
                     <Mail :size="13" />
@@ -705,19 +1693,6 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                 Calon pembeli yang meminta pengingat saat penjualan tiket dibuka.
               </p>
             </div>
-            <button
-              v-if="store.waitlist.value.some((w) => !w.notifiedAt)"
-              type="button"
-              class="btn btn-primary btn-sm"
-              @click="
-                () => {
-                  const cnt = store.notifyWaitlistNow()
-                  showNotice(`Notifikasi alert ditandai terkirim ke ${cnt} pendaftar.`)
-                }
-              "
-            >
-              Tandai Terkirim ke Semua ({{ store.waitlist.value.filter((w) => !w.notifiedAt).length }})
-            </button>
           </div>
           <p v-if="store.waitlist.value.length === 0" class="field-hint">
             Belum ada pendaftar alert pengingat pembukaan tiket.
@@ -731,7 +1706,6 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                   <th>Email</th>
                   <th>No. WhatsApp</th>
                   <th>Kategori Diminati</th>
-                  <th>Status Notifikasi</th>
                   <th>Aksi WA</th>
                 </tr>
               </thead>
@@ -743,12 +1717,11 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
                   <td class="mono">{{ w.phone }}</td>
                   <td>
                     <span class="badge badge-neutral">
-                      {{ w.categoryId === 'kiddash' ? 'Kids Dash 1K (Anak)' : 'Fun Run 5K (Dewasa)' }}
-                    </span>
-                  </td>
-                  <td>
-                    <span class="badge" :class="w.notifiedAt ? 'badge-success' : 'badge-warning'">
-                      {{ w.notifiedAt ? 'Terkirim' : 'Menunggu Pembukaan' }}
+                      {{
+                        w.categoryId === 'kiddash'
+                          ? 'Kids Dash 1K'
+                          : 'Umum 5K'
+                      }}
                     </span>
                   </td>
                   <td>
@@ -769,6 +1742,164 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
       </section>
     </main>
 
+    <!-- PROOF VERIFICATION MODAL -->
+    <div
+      v-if="proofModalOrder"
+      class="proof-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Verifikasi Bukti Pembayaran"
+      @click.self="closeProofModal"
+    >
+      <div class="card-elevated proof-modal-card">
+        <div class="proof-modal-head">
+          <div>
+            <span class="badge" :class="statusBadgeMeta(proofModalOrder.payment.status).cls">
+              {{ statusBadgeMeta(proofModalOrder.payment.status).label }}
+            </span>
+            <h2>Bukti Pembayaran &middot; {{ proofModalOrder.bookingCode }}</h2>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" @click="closeProofModal">
+            <X :size="18" />
+          </button>
+        </div>
+
+        <div class="proof-modal-grid">
+          <div class="proof-img-stage">
+            <img
+              v-if="!proofImageError"
+              :src="proofImageUrl(proofModalOrder.orderId)"
+              :alt="`Bukti bayar ${proofModalOrder.bookingCode}`"
+              class="proof-modal-img"
+              @error="proofImageError = true"
+            />
+            <div v-else class="proof-img-fallback">
+              <strong>Gambar bukti pembayaran tidak dapat dimuat.</strong>
+              <span class="field-hint">
+                Pastikan sesi admin aktif atau buka tautan di bawah untuk memeriksa respons server.
+              </span>
+            </div>
+            <a
+              :href="proofImageUrl(proofModalOrder.orderId)"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="btn btn-outline btn-sm"
+            >
+              <ExternalLink :size="13" />
+              <span>Buka Gambar Ukuran Penuh</span>
+            </a>
+          </div>
+
+          <div class="proof-modal-details">
+            <div class="proof-amount-pill">
+              <small>Total Nominal Pas</small>
+              <strong class="mono">{{ formatIDR(proofModalOrder.totalAmount) }}</strong>
+            </div>
+
+            <dl class="proof-dl">
+              <div>
+                <dt>Metode Bayar</dt>
+                <dd>{{ proofModalOrder.payment.channelName }}</dd>
+              </div>
+              <div>
+                <dt>Pemesan</dt>
+                <dd>{{ proofModalOrder.buyer.fullName }} ({{ proofModalOrder.buyer.phone }})</dd>
+              </div>
+              <div>
+                <dt>Email E-Ticket</dt>
+                <dd>{{ proofModalOrder.buyer.email }}</dd>
+              </div>
+              <div>
+                <dt>Nama Pengirim</dt>
+                <dd>{{ proofModalOrder.payment.proofSenderName || '-' }}</dd>
+              </div>
+              <div v-if="proofModalOrder.payment.proofNote">
+                <dt>Catatan</dt>
+                <dd>{{ proofModalOrder.payment.proofNote }}</dd>
+              </div>
+              <div>
+                <dt>Waktu Upload</dt>
+                <dd class="mono">
+                  {{
+                    proofModalOrder.payment.proofUploadedAt
+                      ? formatDateTimeID(proofModalOrder.payment.proofUploadedAt)
+                      : '-'
+                  }}
+                </dd>
+              </div>
+              <div v-if="proofModalOrder.payment.proofHash">
+                <dt>SHA-256 Bukti</dt>
+                <dd class="mono">{{ proofModalOrder.payment.proofHash.slice(0, 18) }}…</dd>
+              </div>
+            </dl>
+
+            <div class="orc-participants-list">
+              <div
+                v-for="(p, idx) in proofModalOrder.participants"
+                :key="p.id"
+                class="orc-p-chip"
+              >
+                <strong>{{ idx + 1 }}. {{ p.fullName }}</strong>
+                <span>
+                  {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }} &middot;
+                  {{ p.jerseySize }}
+                </span>
+              </div>
+            </div>
+
+            <div
+              v-if="proofModalOrder.payment.status !== 'PAID'"
+              class="proof-modal-review-box"
+            >
+              <div v-if="modalError" class="admin-toast toast-err" role="alert">
+                <X :size="15" />
+                <span>{{ modalError }}</span>
+              </div>
+
+              <div class="field-group">
+                <label class="field-label">Alasan Penolakan (jika ditolak)</label>
+                <input
+                  v-model="rejectionReasonInput"
+                  type="text"
+                  class="input"
+                  maxlength="160"
+                  placeholder="Misal: Nominal kurang / screenshot buram"
+                />
+              </div>
+
+              <div class="proof-modal-actions">
+                <button
+                  v-if="canApproveOrder(proofModalOrder)"
+                  type="button"
+                  class="btn btn-primary"
+                  :disabled="busyOrderId === proofModalOrder.orderId"
+                  @click="handleApproveOrder(proofModalOrder)"
+                >
+                  <Check :size="16" />
+                  <span>
+                    {{
+                      busyOrderId === proofModalOrder.orderId
+                        ? 'Menyetujui & Kirim Email...'
+                        : 'Setujui & Kirim E-Ticket'
+                    }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline btn-danger-outline"
+                  :disabled="busyOrderId === proofModalOrder.orderId"
+                  @click="handleRejectOrder(proofModalOrder)"
+                >
+                  <X :size="16" />
+                  <span>Tolak &amp; Lepas Kuota</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <TimeSimulatorBar v-if="store.isAdminAuthenticated.value" />
   </div>
 </template>
@@ -776,7 +1907,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
 <style scoped>
 .admin-shell {
   min-height: 100vh;
-  background: #f1f5f9;
+  background: var(--bg-page);
 }
 
 .admin-topbar {
@@ -789,7 +1920,10 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  min-height: 66px;
+  flex-wrap: wrap;
+  min-height: 64px;
+  padding-top: 8px;
+  padding-bottom: 8px;
   gap: 12px;
 }
 
@@ -797,13 +1931,14 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   display: flex;
   align-items: center;
   gap: 10px;
+  min-width: 0;
 }
 
 .admin-badge {
   background: var(--hero-gold);
   color: var(--hero-gold-ink);
-  font-size: 0.72rem;
-  font-weight: 700;
+  font-size: 0.75rem;
+  font-weight: 600;
   padding: 4px 10px;
   border-radius: 999px;
 }
@@ -833,7 +1968,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   padding: 28px 20px 80px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
 }
 
 .admin-head {
@@ -845,15 +1980,44 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   gap: 14px;
 }
 
+.admin-head-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
 .admin-head h1 {
-  font-size: 1.45rem;
-  margin-top: 6px;
+  font-size: 1.42rem;
+  margin-top: 8px;
 }
 
 .admin-head-actions {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.admin-toast {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-radius: 10px;
+  font-size: 0.88rem;
+  font-weight: 600;
+}
+
+.toast-ok {
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  color: #14532d;
+}
+
+.toast-err {
+  background: #fef2f2;
+  border: 1px solid #fca5a5;
+  color: #991b1b;
 }
 
 .sales-control-card {
@@ -889,7 +2053,12 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   padding: 16px 18px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 4px;
+}
+
+.kpi-card.kpi-alert {
+  background: #ecfdf5;
+  border-color: #0d6e42;
 }
 
 .kpi-card small {
@@ -899,7 +2068,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
 }
 
 .kpi-card strong {
-  font-size: 1.35rem;
+  font-size: 1.32rem;
 }
 
 .admin-tabs {
@@ -908,12 +2077,488 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   gap: 8px;
 }
 
+.analytics-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.analytics-header-bar {
+  padding: 16px 20px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.excel-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.admin-charts-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.chart-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.chart-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-card-head strong {
+  font-size: 0.92rem;
+}
+
+.wave-bars-stack,
+.status-legend-list,
+.jersey-bars-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.wave-bar-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+  margin-bottom: 5px;
+}
+
+.wave-bar-track {
+  position: relative;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+
+.wave-bar-pending,
+.wave-bar-paid {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  border-radius: 999px;
+}
+
+.wave-bar-pending {
+  background: #f59e0b;
+}
+
+.wave-bar-paid {
+  background: #0d6e42;
+}
+
+.status-stacked-track {
+  display: flex;
+  height: 14px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-muted);
+}
+
+.status-stacked-seg {
+  height: 100%;
+  min-width: 2px;
+}
+
+.status-legend-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.8rem;
+}
+
+.legend-dot-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.legend-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.trend-bars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(40px, 1fr));
+  gap: 8px;
+  align-items: end;
+  min-height: 132px;
+  padding-top: 8px;
+}
+
+.trend-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.trend-top-label,
+.trend-day-label {
+  font-size: 0.7rem;
+  color: var(--text-muted);
+}
+
+.trend-bar-rail {
+  position: relative;
+  width: 22px;
+  height: 86px;
+  border-radius: 6px;
+  background: var(--bg-muted);
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+
+.trend-bar-total,
+.trend-bar-paid {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  border-radius: 6px 6px 0 0;
+}
+
+.trend-bar-total {
+  background: #bbf7d0;
+}
+
+.trend-bar-paid {
+  background: #0d6e42;
+}
+
+.jersey-bar-row {
+  display: grid;
+  grid-template-columns: 62px 1fr 34px;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.8rem;
+}
+
+.jersey-bar-track {
+  height: 9px;
+  border-radius: 999px;
+  background: var(--bg-muted);
+  overflow: hidden;
+}
+
+.jersey-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: #0f766e;
+}
+
+.jersey-count-label {
+  text-align: right;
+}
+
 .tab-content {
   display: flex;
   flex-direction: column;
   gap: 16px;
 }
 
+/* Verification Queue */
+.order-filter-bar {
+  padding: 14px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.filter-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.order-search-input {
+  min-width: 240px;
+  max-width: 340px;
+  flex: 1;
+}
+
+.empty-queue-card {
+  padding: 36px 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+  color: var(--text-secondary);
+}
+
+.orders-queue-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.order-review-card {
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.order-review-card.is-waiting {
+  border-left: 4px solid #0d6e42;
+}
+
+.orc-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.orc-id-group,
+.orc-amount-group {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.orc-booking {
+  font-size: 1rem;
+  color: var(--bg-dark);
+}
+
+.orc-total {
+  font-size: 1.15rem;
+  color: var(--bg-dark);
+}
+
+.orc-body-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr;
+  gap: 16px;
+}
+
+.orc-label {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+
+.orc-participants-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.orc-p-chip {
+  background: var(--bg-muted);
+  border-radius: 8px;
+  padding: 7px 10px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.82rem;
+}
+
+.orc-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+}
+
+.inline-clock {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-right: auto;
+}
+
+.btn-danger-outline {
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
+.btn-danger-outline:hover {
+  background: #fef2f2;
+  border-color: #ef4444;
+}
+
+/* Proof Modal */
+.proof-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(4, 41, 29, 0.72);
+  backdrop-filter: blur(4px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.proof-modal-card {
+  width: min(920px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  background: #ffffff;
+}
+
+.proof-modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.proof-modal-head h2 {
+  font-size: 1.25rem;
+  margin-top: 6px;
+}
+
+.proof-modal-grid {
+  display: grid;
+  grid-template-columns: 1.05fr 0.95fr;
+  gap: 20px;
+  align-items: start;
+}
+
+.proof-img-stage {
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.proof-modal-img {
+  width: 100%;
+  max-height: 460px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.proof-img-fallback {
+  padding: 36px 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.proof-modal-details {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.proof-amount-pill {
+  background: var(--bg-dark);
+  color: #ffffff;
+  border-radius: 10px;
+  padding: 12px 16px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.proof-amount-pill small {
+  color: #a7f3d0;
+  font-size: 0.78rem;
+}
+
+.proof-amount-pill strong {
+  font-size: 1.25rem;
+  color: #dcfce7;
+}
+
+.proof-dl {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 0.85rem;
+}
+
+.proof-dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color);
+}
+
+.proof-dl dt {
+  color: var(--text-muted);
+}
+
+.proof-dl dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.proof-modal-review-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+}
+
+.proof-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.proof-modal-actions .btn {
+  flex: 1;
+  justify-content: center;
+}
+
+/* Quota & Tier Styles */
 .quota-config-card {
   padding: 20px 22px;
   display: flex;
@@ -925,15 +2570,63 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 14px 16px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
+  gap: 12px;
+}
+
+.quota-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
   gap: 10px;
 }
 
 .quota-item-head strong {
   display: block;
   margin-bottom: 2px;
+}
+
+.mode-switch-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mode-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-danger-solid {
+  background: #dc2626;
+  color: #ffffff;
+  border: 1px solid #dc2626;
+}
+
+.btn-danger-solid:hover {
+  background: #b91c1c;
+  border-color: #b91c1c;
+}
+
+.cat-schedule-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #ffffff;
+  border: 1px solid var(--border-color);
+}
+
+.cat-schedule-hint {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
 }
 
 .sim-control-card {
@@ -1052,6 +2745,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
 
 .table-wrap {
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .data-table {
@@ -1072,7 +2766,7 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
 .data-table th {
   font-size: 0.75rem;
   color: var(--text-muted);
-  background: #f8fafc;
+  background: var(--bg-muted);
 }
 
 .waitlist-admin-card {
@@ -1095,12 +2789,71 @@ async function resendETicketFromAdmin(orderId: string): Promise<void> {
   .tier-edit-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .orc-body-grid,
+  .proof-modal-grid,
+  .admin-charts-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 600px) {
   .kpi-grid,
-  .tier-edit-grid {
+  .tier-edit-grid,
+  .cat-schedule-grid {
     grid-template-columns: 1fr;
+  }
+
+  .admin-page {
+    padding: 16px 16px 88px;
+    gap: 16px;
+  }
+
+  .admin-head,
+  .sales-control-card,
+  .analytics-header-bar,
+  .chart-card,
+  .order-review-card,
+  .quota-config-card,
+  .tier-edit-card,
+  .sim-control-card,
+  .waitlist-admin-card {
+    padding: 16px;
+  }
+
+  .admin-head-actions,
+  .excel-actions-row {
+    width: 100%;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .admin-head-actions .btn,
+  .excel-actions-row .btn,
+  .participants-toolbar .btn {
+    width: 100%;
+  }
+
+  .order-search-input,
+  .participants-toolbar .input,
+  .input-inline,
+  .input-tag {
+    min-width: 0;
+    width: 100%;
+    max-width: none;
+  }
+
+  .admin-topbar-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .proof-modal-backdrop {
+    padding: 12px;
+  }
+
+  .proof-modal-card {
+    padding: 16px;
   }
 }
 </style>

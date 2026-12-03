@@ -19,52 +19,133 @@ import {
   formatCountdown,
   formatDateTimeID,
   formatIDR,
+  formatTierEndID,
+  formatWaveShortPeriod,
   getCategoryPrice,
+  getNormalPrice,
+  getPublicWaveQuotaDisplay,
   getTierStatus,
+  isWaveQuotaExhausted,
+  resolveCategoryCountdown,
+  shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
 
 const store = useFunrunStore()
 const openFaqIdx = ref<number | null>(0)
 
 const activeTier = computed(() => store.pricingState.value.activeTier)
+const upcomingTier = computed(() => store.pricingState.value.nextTier ?? activeTier.value)
 const countdownText = computed(() => formatCountdown(store.pricingState.value.msUntilChange))
+const hasSaleCountdown = computed(() => store.pricingState.value.msUntilChange > 0)
 const salesStatus = computed(() => store.effectiveSalesStatus.value)
 const isComingSoon = computed(() => salesStatus.value === 'COMING_SOON')
 const isClosed = computed(() => salesStatus.value === 'CLOSED')
+const displayTier = computed(() => (isComingSoon.value ? upcomingTier.value : activeTier.value))
+const mainTiers = computed(() => store.tiers.value.slice(0, 4))
+const normalWave2Tier = computed(() => store.tiers.value[4] ?? null)
+const inWaveGap = computed(
+  () =>
+    isComingSoon.value &&
+    store.salesMode.value !== 'coming_soon' &&
+    store.tiers.value.some(
+      (t) =>
+        getTierStatus(t, store.effectiveNowMs.value, store.pricingState.value.manualOpenTierId) ===
+        'ENDED',
+    ),
+)
 
 const heroMockup = computed(() => EVENT_GALLERY[0]!)
 const featuredGallery = computed(() => EVENT_GALLERY[0]!)
 const secondaryGallery = computed(() => EVENT_GALLERY.slice(1))
 
-const eventCountdownText = computed(() => {
-  const eventTargetMs = new Date('2027-01-24T05:30:00+07:00').getTime()
-  return formatCountdown(Math.max(0, eventTargetMs - store.effectiveNowMs.value))
-})
+function categoryDisplayQuota(cat: RaceCategory) {
+  return getPublicWaveQuotaDisplay(
+    cat.id === 'funrun' ? activeTier.value : undefined,
+    store.getAvailableQuota(cat.id),
+    store.getReservedPendingCount(cat.id),
+    store.getCategoryQuotaCap(cat.id),
+  )
+}
 
 function quotaPercent(cat: RaceCategory): number {
-  if (cat.quota <= 0) return 0
-  return Math.min(100, Math.round((cat.registeredCount / cat.quota) * 100))
+  const { cap, available } = categoryDisplayQuota(cat)
+  if (cap <= 0) return 0
+  const occupied = Math.max(0, cap - available)
+  return Math.min(100, Math.round((occupied / cap) * 100))
+}
+
+function waveQuotaSummary(tier: PricingTier): string {
+  const { cap, available } = getPublicWaveQuotaDisplay(tier, tier.waveAvailableCount, tier.waveReservedCount)
+  if (cap <= 0) return ''
+  if (isWaveQuotaExhausted(tier)) return `Kuota Umum 5K: Sold Out (${cap}/${cap})`
+  if (typeof tier.waveAvailableCount === 'number' && !isComingSoon.value) {
+    return `Kuota Umum 5K: ${available} / ${cap} slot`
+  }
+  return `Kuota Umum 5K: ${cap} slot`
 }
 
 function tierStatusBadge(tier: PricingTier): { label: string; cls: string } {
+  if (store.salesMode.value === 'coming_soon') {
+    return { label: 'Coming Soon', cls: 'badge-bank' }
+  }
+  const status = getTierStatus(
+    tier,
+    store.effectiveNowMs.value,
+    store.pricingState.value.manualOpenTierId,
+  )
+  if (status === 'SOLD_OUT') return { label: 'Sold Out', cls: 'badge-danger' }
+  if (status === 'MANUAL_OPEN') return { label: 'Dibuka Manual', cls: 'badge-lime' }
+  if (status === 'ACTIVE') return { label: 'Aktif Sekarang', cls: 'badge-lime' }
+  if (status === 'DISABLED') return { label: 'Ditutup', cls: 'badge-danger' }
+  if (status === 'ENDED') return { label: 'Berakhir', cls: 'badge-neutral' }
   if (isComingSoon.value) {
     return { label: 'Coming Soon', cls: 'badge-bank' }
   }
-  const status = getTierStatus(tier, store.effectiveNowMs.value)
-  if (status === 'ACTIVE') return { label: 'Aktif Sekarang', cls: 'badge-lime' }
+  if (status === 'STANDBY') return { label: 'Jadwal Otomatis', cls: 'badge-neutral' }
   if (status === 'UPCOMING') return { label: 'Segera Hadir', cls: 'badge-bank' }
-  if (status === 'DISABLED') return { label: 'Nonaktif', cls: 'badge-neutral' }
   return { label: 'Berakhir', cls: 'badge-neutral' }
 }
 
-function tierPhaseDescription(idx: number): string {
+function tierPhaseDescription(tier: PricingTier, idx: number): string {
+  if (tier.description) return tier.description
   const descriptions = [
-    'Kuota awal terbatas dengan penawaran harga pembuka bagi pendaftar pertama.',
-    'Gelombang pendaftaran tahap pertama setelah kuota Early Bird terpenuhi.',
-    'Gelombang pendaftaran lanjutan sebelum memasuki periode tarif standar.',
-    'Tarif pendaftaran normal yang berlaku hingga kuota peserta terpenuhi.',
+    'Penjualan perdana 1 hari (5 Des 2026, pk. 21.00–24.00 WIB) kuota terbatas untuk Umum 5K.',
+    'Gelombang Early Bird II (6–13 Des 2026) kuota 100 tiket Umum 5K.',
+    'Gelombang Presales (14–26 Des 2026) kuota 100 tiket Umum 5K.',
+    'Tarif Normal (27 Des 2026 – 5 Jan 2027) kuota 150 tiket Umum 5K.',
   ]
   return descriptions[idx] ?? descriptions[3]!
+}
+
+function categoryPriceCaption(catId: RaceCategory['id'], includeStatus = false): string {
+  const status = store.getCategorySalesStatus(catId)
+  const tierLabel = catId === 'kiddash' ? 'Tarif Tetap / Pack' : displayTier.value.name
+  if (!includeStatus) return tierLabel
+  if (status === 'COMING_SOON') return `Coming Soon · ${tierLabel}`
+  if (status === 'CLOSED') {
+    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value)
+      ? `${displayTier.value.name} · Sold Out`
+      : 'Penjualan Ditutup'
+  }
+  return tierLabel
+}
+
+function categoryStatusBadgeText(catId: RaceCategory['id']): string {
+  const status = store.getCategorySalesStatus(catId)
+  if (status === 'OPEN') return 'Dibuka'
+  if (status === 'CLOSED') {
+    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value) ? 'Sold Out' : 'Ditutup'
+  }
+  return 'Coming Soon'
+}
+
+function categoryCountdown(cat: RaceCategory) {
+  return resolveCategoryCountdown(
+    cat,
+    store.getCategorySalesStatus(cat.id),
+    store.pricingState.value,
+    store.effectiveNowMs.value,
+  )
 }
 
 function toggleFaq(idx: number): void {
@@ -109,7 +190,7 @@ function scrollToRoute(): void {
 
           <p class="hero-desc">
             Acara lari keluarga dan komunitas bernuansa pahlawan super untuk kategori
-            <strong>Fun Run 5K (Dewasa)</strong> dan <strong>Kids Dash 1K (Anak-anak)</strong>.
+            <strong>Umum 5K</strong> dan <strong>Kids Dash 1K</strong>.
             Peserta berlari nyaman memakai jersey resmi tanpa perlu mengenakan kostum khusus.
           </p>
 
@@ -127,18 +208,34 @@ function scrollToRoute(): void {
               <button
                 type="button"
                 class="btn btn-lime btn-lg"
+                :disabled="store.getCategorySalesStatus('funrun') !== 'OPEN'"
                 @click="store.startRegistration('funrun')"
               >
-                <span>Daftar Fun Run 5K</span>
-                <ArrowRight :size="16" />
+                <span>
+                  {{
+                    store.getCategorySalesStatus('funrun') === 'OPEN'
+                      ? 'Daftar Umum 5K'
+                      : store.getCategorySalesStatus('funrun') === 'COMING_SOON'
+                        ? 'Umum 5K · Segera Hadir'
+                        : 'Umum 5K Sold Out'
+                  }}
+                </span>
+                <ArrowRight v-if="store.getCategorySalesStatus('funrun') === 'OPEN'" :size="16" />
               </button>
               <button
                 type="button"
                 class="btn btn-primary btn-lg"
+                :disabled="store.getCategorySalesStatus('kiddash') !== 'OPEN'"
                 @click="store.startRegistration('kiddash')"
               >
-                <span>Daftar Kids Dash 1K</span>
-                <ArrowRight :size="16" />
+                <span>
+                  {{
+                    store.getCategorySalesStatus('kiddash') === 'OPEN'
+                      ? 'Daftar Kids Dash 1K'
+                      : 'Kids Dash 1K Sold Out'
+                  }}
+                </span>
+                <ArrowRight v-if="store.getCategorySalesStatus('kiddash') === 'OPEN'" :size="16" />
               </button>
             </template>
 
@@ -155,7 +252,7 @@ function scrollToRoute(): void {
             </div>
             <div class="hero-fact">
               <dt>Kategori Resmi</dt>
-              <dd>Fun Run 5K &amp; Kids Dash 1K</dd>
+              <dd>Umum 5K &amp; Kids Dash 1K</dd>
             </div>
             <div class="hero-fact">
               <dt>Perlengkapan</dt>
@@ -181,27 +278,32 @@ function scrollToRoute(): void {
             <div class="showcase-status-title">
               <span class="showcase-kicker">
                 {{
-                  isComingSoon
-                    ? 'Menuju Hari Acara · 24 Jan 2027'
-                    : isClosed
-                      ? 'Status Pendaftaran'
-                      : `Gelombang Aktif · ${activeTier.tag}`
+                  inWaveGap
+                    ? 'Jeda Gelombang · Berikutnya'
+                    : isComingSoon
+                      ? `Pembukaan Tiket · ${upcomingTier.tag}`
+                      : isClosed
+                        ? 'Status Pendaftaran'
+                        : `Gelombang Aktif · ${activeTier.tag}`
                 }}
               </span>
               <h2>
                 {{
                   isComingSoon
-                    ? 'Penjualan Tiket Coming Soon'
+                    ? `${upcomingTier.name} · Coming Soon`
                     : isClosed
                       ? 'Penjualan Ditutup'
                       : activeTier.name
                 }}
               </h2>
+              <span v-if="isComingSoon && upcomingTier.startAt" class="showcase-schedule-note">
+                Dibuka {{ formatDateTimeID(upcomingTier.startAt) }} &ndash; {{ formatTierEndID(upcomingTier.endAt) }} WIB
+              </span>
             </div>
 
-            <div v-if="!isClosed" class="showcase-countdown">
+            <div v-if="!isClosed && hasSaleCountdown" class="showcase-countdown">
               <Clock :size="14" />
-              <span class="mono">{{ isComingSoon ? eventCountdownText : countdownText }}</span>
+              <span class="mono">{{ countdownText }}</span>
             </div>
           </div>
 
@@ -215,7 +317,7 @@ function scrollToRoute(): void {
                 <div>
                   <strong>{{ cat.name }}</strong>
                   <span class="showcase-cat-age">
-                    {{ cat.id === 'funrun' ? 'Usia 13+ tahun' : 'Usia 5–12 tahun' }}
+                    {{ cat.id === 'funrun' ? 'Umum · Usia 13+ thn' : 'Anak · Usia 5–12 thn' }}
                   </span>
                 </div>
                 <span class="showcase-dist mono">{{ cat.distanceLabel }}</span>
@@ -223,14 +325,181 @@ function scrollToRoute(): void {
 
               <div class="showcase-cat-bottom">
                 <span class="showcase-price-label">
-                  {{ isComingSoon ? 'Status Tiket' : 'Tarif Aktif' }}
+                  {{ categoryPriceCaption(cat.id, true) }}
                 </span>
-                <span v-if="isComingSoon" class="showcase-soon-tag">Coming Soon</span>
-                <strong v-else class="showcase-price-val mono">
-                  {{ formatIDR(getCategoryPrice(activeTier, cat.id)) }}
-                </strong>
+                <div class="showcase-price-group">
+                  <s
+                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    class="showcase-price-strike mono"
+                  >
+                    {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                  </s>
+                  <strong class="showcase-price-val mono">
+                    {{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}
+                  </strong>
+                </div>
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONNECTED PRICING SCHEDULE MATRIX (BEFORE KATEGORI LOMBA) -->
+    <section class="section">
+      <div class="container">
+        <div class="section-head-split">
+          <div>
+            <span class="section-kicker">Tahapan Pendaftaran</span>
+            <h2>Skema Gelombang Tiket &amp; Tarif</h2>
+          </div>
+          <p class="section-sub">
+            {{
+              inWaveGap
+                ? 'Gelombang sebelumnya sudah berakhir. Penjualan gelombang berikutnya akan dibuka otomatis sesuai jadwal di bawah.'
+                : isComingSoon
+                  ? 'Penjualan tiket masih berstatus Coming Soon dan dibuka otomatis mengikuti jadwal periode gelombang di bawah.'
+                  : 'Tarif pendaftaran berpindah secara otomatis mengikuti jadwal masing-masing gelombang.'
+            }}
+          </p>
+        </div>
+
+        <div class="tier-matrix card">
+          <div
+            v-for="(tier, idx) in mainTiers"
+            :key="tier.id"
+            class="tier-col"
+            :class="{
+              'tier-col-active':
+                !isComingSoon &&
+                !isClosed &&
+                tier.id === activeTier.id &&
+                !isWaveQuotaExhausted(tier),
+            }"
+          >
+            <div class="tier-col-head">
+              <span class="tier-step-label mono">Gelombang 0{{ idx + 1 }}</span>
+              <span class="badge" :class="tierStatusBadge(tier).cls">
+                {{ tierStatusBadge(tier).label }}
+              </span>
+            </div>
+
+            <h3 class="tier-col-title">{{ tier.name }}</h3>
+            <p class="tier-col-desc">{{ tierPhaseDescription(tier, idx) }}</p>
+
+            <div class="tier-col-dates">
+              <span>{{ formatDateTimeID(tier.startAt) }}</span>
+              <span>s/d {{ formatTierEndID(tier.endAt) }} WIB</span>
+              <span v-if="waveQuotaSummary(tier)" class="tier-quota-pill mono">
+                {{ waveQuotaSummary(tier) }}
+              </span>
+            </div>
+
+            <div class="tier-col-rates">
+              <div class="tier-rate-row">
+                <span>Umum 5K</span>
+                <strong class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
+              </div>
+              <div class="tier-rate-row">
+                <span>Kids Dash 1K</span>
+                <strong class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- SKENARIO NORMAL GELOMBANG 2 -->
+        <div v-if="normalWave2Tier" class="promo-scenario-single">
+          <div class="promo-card card">
+            <div class="promo-card-head">
+              <span class="tier-step-label mono">Skenario Gelombang 2</span>
+              <span class="badge" :class="tierStatusBadge(normalWave2Tier).cls">
+                {{ tierStatusBadge(normalWave2Tier).label }}
+              </span>
+            </div>
+            <h3>{{ normalWave2Tier.name }} (Umum 5K &middot; {{ formatIDR(normalWave2Tier.prices.funrun) }})</h3>
+            <p class="tier-col-desc">
+              {{ normalWave2Tier.description }} Otomatis Sold Out apabila kuota 50 slot terpenuhi.
+              Kids Dash 1K tetap tersedia di tarif Rp 175.000 selama kuota 150 masih ada.
+            </p>
+            <div class="promo-meta-row">
+              <span>{{ formatDateTimeID(normalWave2Tier.startAt) }} &ndash; {{ formatTierEndID(normalWave2Tier.endAt) }} WIB</span>
+              <strong class="mono">{{ waveQuotaSummary(normalWave2Tier) }}</strong>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- VENUE & REGISTRATION FLOW PANEL (BEFORE KATEGORI LOMBA) -->
+    <section class="section section-sage">
+      <div class="container">
+        <div class="venue-panel track-surface">
+          <div class="venue-steps-col">
+            <span class="venue-kicker">Panduan Peserta</span>
+            <h2>Alur Pendaftaran hingga Hari Lomba</h2>
+            <p class="venue-lead">
+              Proses registrasi dirancang ringkas tanpa perlu cetak E-BIB sendiri. Seluruh perlengkapan
+              diambil langsung di lokasi acara.
+            </p>
+
+            <ol class="connected-steps">
+              <li>
+                <span class="c-step-num mono">01</span>
+                <div class="c-step-body">
+                  <strong>Pilih Kategori Lari</strong>
+                  <p>Tentukan tiket Umum 5K atau Kids Dash 1K sesuai kelompok peserta.</p>
+                </div>
+              </li>
+              <li>
+                <span class="c-step-num mono">02</span>
+                <div class="c-step-body">
+                  <strong>Isi Biodata &amp; Ukuran Jersey</strong>
+                  <p>Lengkapi identitas peserta serta kontak darurat untuk pencetakan BIB fisik.</p>
+                </div>
+              </li>
+              <li>
+                <span class="c-step-num mono">03</span>
+                <div class="c-step-body">
+                  <strong>Pengambilan Race Pack di JTOWN</strong>
+                  <p>Ambil jersey resmi, nomor dada (BIB), dan perlengkapan lainnya pada Sabtu, 23 Januari 2027.</p>
+                </div>
+              </li>
+            </ol>
+          </div>
+
+          <div class="venue-info-card card">
+            <span class="venue-badge">
+              <MapPin :size="14" />
+              Pusat Kegiatan &amp; Race Pack
+            </span>
+            <h3>{{ DEFAULT_EVENT_INFO.venue }}</h3>
+            <p class="venue-address-desc">{{ DEFAULT_EVENT_INFO.racePackLocation }}</p>
+
+            <dl class="venue-meta-list">
+              <div>
+                <dt>Hari Pelaksanaan</dt>
+                <dd>{{ DEFAULT_EVENT_INFO.eventDateLabel }}</dd>
+              </div>
+              <div>
+                <dt>Waktu Acara</dt>
+                <dd>{{ DEFAULT_EVENT_INFO.eventTimeLabel }}</dd>
+              </div>
+              <div>
+                <dt>Pengambilan Race Pack</dt>
+                <dd>Sabtu, 23 Januari 2027</dd>
+              </div>
+            </dl>
+
+            <button
+              type="button"
+              class="btn btn-primary btn-lg venue-cta"
+              @click="store.startRegistration('funrun')"
+            >
+              <Bell v-if="isComingSoon" :size="16" />
+              <span>{{ isComingSoon ? 'Daftar Pengingat Pembukaan' : 'Mulai Pendaftaran' }}</span>
+              <ArrowRight v-if="!isComingSoon" :size="16" />
+            </button>
           </div>
         </div>
       </div>
@@ -266,28 +535,107 @@ function scrollToRoute(): void {
 
             <div class="cat-body">
               <div class="cat-header-row">
-                <div>
-                  <span class="cat-audience">{{ cat.audienceLabel }} &middot; {{ cat.ageRequirement }}</span>
+                <div class="cat-title-group">
+                  <span class="cat-audience">
+                    {{
+                      cat.id === 'kiddash'
+                        ? 'Anak · Usia 5–12 Thn (Wali)'
+                        : 'Umum · Usia Min. 13 Tahun'
+                    }}
+                  </span>
                   <h3>{{ cat.name }}</h3>
                 </div>
 
                 <div class="cat-price-block">
                   <span class="cat-price-caption">
-                    {{ isComingSoon ? 'Status Tiket' : activeTier.tag }}
+                    {{ categoryPriceCaption(cat.id, false) }}
                   </span>
-                  <strong v-if="isComingSoon" class="cat-soon-text">Coming Soon</strong>
-                  <strong v-else class="cat-price-main mono">
-                    {{ formatIDR(getCategoryPrice(activeTier, cat.id)) }}
+                  <strong class="cat-price-main mono">
+                    {{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}
                   </strong>
+                  <div
+                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    class="cat-normal-strike-row"
+                  >
+                    <span>Harga Normal</span>
+                    <s class="cat-price-strike mono">
+                      {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                    </s>
+                  </div>
+                  <div v-else class="cat-normal-strike-row is-flat-sub">
+                    <span>
+                      {{ cat.id === 'kiddash' ? 'Berlaku semua gelombang' : 'Tarif resmi periode ini' }}
+                    </span>
+                  </div>
                 </div>
               </div>
 
               <p class="cat-sub">{{ cat.subtitle }}</p>
 
-              <div v-if="!isComingSoon" class="quota-wrap">
+              <!-- HARGA SETIAP GELOMBANG -->
+              <div class="cat-wave-rates">
+                <div class="cat-wave-rates-head">
+                  <span>Harga Setiap Gelombang</span>
+                  <span
+                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    class="cat-wave-flat-note"
+                  >
+                    Normal <s class="mono">{{ formatIDR(getNormalPrice(store.tiers.value, 'funrun')) }}</s>
+                  </span>
+                  <span v-else-if="cat.id === 'kiddash'" class="cat-wave-flat-note">
+                    Tarif tetap seluruh periode
+                  </span>
+                </div>
+
+                <div class="cat-wave-rows">
+                  <div
+                    v-for="tier in store.tiers.value"
+                    :key="`${cat.id}-${tier.id}`"
+                    class="cat-wave-row"
+                    :class="{
+                      'is-current-wave':
+                        tier.id === displayTier.id && store.getCategorySalesStatus(cat.id) !== 'CLOSED',
+                      'is-sold-wave':
+                        cat.id === 'funrun' &&
+                        getTierStatus(tier, store.effectiveNowMs.value, store.pricingState.value.manualOpenTierId) ===
+                          'SOLD_OUT',
+                    }"
+                  >
+                    <div class="cat-wave-left">
+                      <strong>{{ tier.name }}</strong>
+                      <small>{{ formatWaveShortPeriod(tier) }}</small>
+                    </div>
+                    <div class="cat-wave-right">
+                      <s
+                        v-if="
+                          shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id) &&
+                          getCategoryPrice(tier, cat.id) < getNormalPrice(store.tiers.value, 'funrun')
+                        "
+                        class="cat-wave-strike mono"
+                      >
+                        {{ formatIDR(getNormalPrice(store.tiers.value, 'funrun')) }}
+                      </s>
+                      <span class="cat-wave-price mono">
+                        {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div v-if="store.getCategorySalesStatus(cat.id) === 'OPEN'" class="quota-wrap">
                 <div class="quota-text">
-                  <span>Slot terisi {{ cat.registeredCount }} dari {{ cat.quota }}</span>
-                  <strong class="mono">{{ quotaPercent(cat) }}%</strong>
+                  <span>
+                    Tersedia {{ categoryDisplayQuota(cat).available }} dari
+                    {{ categoryDisplayQuota(cat).cap }} slot
+                    <template v-if="cat.id === 'funrun'">
+                      ({{ activeTier.name }})
+                    </template>
+                    <template v-if="categoryDisplayQuota(cat).reserved > 0">
+                      &middot; {{ categoryDisplayQuota(cat).reserved }} dikunci bayar
+                    </template>
+                  </span>
+                  <strong class="mono">{{ quotaPercent(cat) }}% terisi</strong>
                 </div>
                 <div class="quota-bar">
                   <div
@@ -307,26 +655,54 @@ function scrollToRoute(): void {
                 </ul>
               </div>
 
-              <div class="cat-footer">
-                <button
-                  type="button"
-                  class="btn btn-lg cat-btn"
-                  :class="isComingSoon ? 'btn-dark' : 'btn-primary'"
-                  :disabled="isClosed"
-                  @click="store.startRegistration(cat.id)"
+              <div class="cat-bottom-stack">
+                <div
+                  class="cat-countdown-bar"
+                  :class="`is-${store.getCategorySalesStatus(cat.id).toLowerCase()}`"
                 >
-                  <Bell v-if="isComingSoon" :size="16" />
-                  <span>
-                    {{
-                      isComingSoon
-                        ? 'Pasang Pengingat Pembukaan'
-                        : isClosed
-                          ? 'Penjualan Ditutup'
-                          : `Daftar ${cat.name}`
-                    }}
+                  <div class="cat-cd-status">
+                    <span class="cat-cd-badge">{{ categoryStatusBadgeText(cat.id) }}</span>
+                    <span class="cat-cd-label">{{ categoryCountdown(cat).label }}</span>
+                  </div>
+                  <strong v-if="categoryCountdown(cat).remainingMs > 0" class="cat-cd-timer mono">
+                    <Clock :size="13" />
+                    <span>{{ formatCountdown(categoryCountdown(cat).remainingMs) }}</span>
+                  </strong>
+                  <span v-else class="cat-cd-static mono">
+                    {{ store.getCategorySalesStatus(cat.id) === 'OPEN' ? 'Aktif' : 'Selesai' }}
                   </span>
-                  <ArrowRight v-if="!isComingSoon && !isClosed" :size="16" />
-                </button>
+                </div>
+
+                <div class="cat-footer">
+                  <button
+                    type="button"
+                    class="btn btn-lg cat-btn"
+                    :class="
+                      store.getCategorySalesStatus(cat.id) === 'COMING_SOON'
+                        ? 'btn-dark'
+                        : 'btn-primary'
+                    "
+                    :disabled="store.getCategorySalesStatus(cat.id) === 'CLOSED'"
+                    @click="store.startRegistration(cat.id)"
+                  >
+                    <Bell v-if="store.getCategorySalesStatus(cat.id) === 'COMING_SOON'" :size="16" />
+                    <span>
+                      {{
+                        store.getCategorySalesStatus(cat.id) === 'COMING_SOON'
+                          ? 'Pasang Pengingat Pembukaan'
+                          : store.getCategorySalesStatus(cat.id) === 'CLOSED'
+                            ? cat.id === 'funrun' && isWaveQuotaExhausted(activeTier)
+                              ? `${activeTier.name} Sold Out`
+                              : `Kategori ${cat.name} Ditutup`
+                            : `Daftar ${cat.name}`
+                      }}
+                    </span>
+                    <ArrowRight
+                      v-if="store.getCategorySalesStatus(cat.id) === 'OPEN'"
+                      :size="16"
+                    />
+                  </button>
+                </div>
               </div>
             </div>
           </article>
@@ -389,136 +765,6 @@ function scrollToRoute(): void {
       </div>
     </section>
 
-    <!-- CONNECTED PRICING SCHEDULE MATRIX (NO REPETITIVE CLONE BOXES) -->
-    <section class="section">
-      <div class="container">
-        <div class="section-head-split">
-          <div>
-            <span class="section-kicker">Tahapan Pendaftaran</span>
-            <h2>Skema Gelombang Tiket &amp; Tarif</h2>
-          </div>
-          <p class="section-sub">
-            {{
-              isComingSoon
-                ? 'Seluruh tahapan penjualan saat ini masih berstatus Coming Soon. Jadwal pembukaan resmi akan diberitahukan lebih dulu kepada peserta di daftar tunggu.'
-                : 'Tarif pendaftaran berpindah secara otomatis mengikuti jadwal masing-masing gelombang.'
-            }}
-          </p>
-        </div>
-
-        <div class="tier-matrix card">
-          <div
-            v-for="(tier, idx) in store.tiers.value"
-            :key="tier.id"
-            class="tier-col"
-            :class="{ 'tier-col-active': !isComingSoon && !isClosed && tier.id === activeTier.id }"
-          >
-            <div class="tier-col-head">
-              <span class="tier-step-label mono">Gelombang 0{{ idx + 1 }}</span>
-              <span class="badge" :class="tierStatusBadge(tier).cls">
-                {{ tierStatusBadge(tier).label }}
-              </span>
-            </div>
-
-            <h3 class="tier-col-title">{{ tier.name }}</h3>
-            <p class="tier-col-desc">{{ tierPhaseDescription(idx) }}</p>
-
-            <div v-if="!isComingSoon" class="tier-col-dates">
-              <span>{{ formatDateTimeID(tier.startAt) }}</span>
-              <span>s/d {{ formatDateTimeID(tier.endAt) }}</span>
-            </div>
-
-            <div class="tier-col-rates">
-              <div class="tier-rate-row">
-                <span>Fun Run 5K</span>
-                <strong v-if="isComingSoon" class="tier-rate-soon">Coming Soon</strong>
-                <strong v-else class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
-              </div>
-              <div class="tier-rate-row">
-                <span>Kids Dash 1K</span>
-                <strong v-if="isComingSoon" class="tier-rate-soon">Coming Soon</strong>
-                <strong v-else class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- VENUE & REGISTRATION FLOW PANEL -->
-    <section class="section section-sage">
-      <div class="container">
-        <div class="venue-panel track-surface">
-          <div class="venue-steps-col">
-            <span class="venue-kicker">Panduan Peserta</span>
-            <h2>Alur Pendaftaran hingga Hari Lomba</h2>
-            <p class="venue-lead">
-              Proses registrasi dirancang ringkas tanpa perlu cetak E-BIB sendiri. Seluruh perlengkapan
-              diambil langsung di lokasi acara.
-            </p>
-
-            <ol class="connected-steps">
-              <li>
-                <span class="c-step-num mono">01</span>
-                <div class="c-step-body">
-                  <strong>Pilih Kategori Lari</strong>
-                  <p>Tentukan tiket Fun Run 5K (Dewasa) atau Kids Dash 1K (Anak-anak).</p>
-                </div>
-              </li>
-              <li>
-                <span class="c-step-num mono">02</span>
-                <div class="c-step-body">
-                  <strong>Isi Biodata &amp; Ukuran Jersey</strong>
-                  <p>Lengkapi identitas peserta serta kontak darurat untuk pencetakan BIB fisik.</p>
-                </div>
-              </li>
-              <li>
-                <span class="c-step-num mono">03</span>
-                <div class="c-step-body">
-                  <strong>Pengambilan Race Pack di JTOWN</strong>
-                  <p>Ambil jersey resmi dan nomor dada (BIB) pada 22–23 Januari 2027.</p>
-                </div>
-              </li>
-            </ol>
-          </div>
-
-          <div class="venue-info-card card">
-            <span class="venue-badge">
-              <MapPin :size="14" />
-              Pusat Kegiatan &amp; Race Pack
-            </span>
-            <h3>{{ DEFAULT_EVENT_INFO.venue }}</h3>
-            <p class="venue-address-desc">{{ DEFAULT_EVENT_INFO.racePackLocation }}</p>
-
-            <dl class="venue-meta-list">
-              <div>
-                <dt>Hari Pelaksanaan</dt>
-                <dd>{{ DEFAULT_EVENT_INFO.eventDateLabel }}</dd>
-              </div>
-              <div>
-                <dt>Waktu Acara</dt>
-                <dd>{{ DEFAULT_EVENT_INFO.eventTimeLabel }}</dd>
-              </div>
-              <div>
-                <dt>Pengambilan Race Pack</dt>
-                <dd>22–23 Januari 2027</dd>
-              </div>
-            </dl>
-
-            <button
-              type="button"
-              class="btn btn-primary btn-lg venue-cta"
-              @click="store.startRegistration('funrun')"
-            >
-              <Bell v-if="isComingSoon" :size="16" />
-              <span>{{ isComingSoon ? 'Daftar Pengingat Pembukaan' : 'Mulai Pendaftaran' }}</span>
-              <ArrowRight v-if="!isComingSoon" :size="16" />
-            </button>
-          </div>
-        </div>
-      </div>
-    </section>
-
     <!-- CORPORATE 2-COLUMN SPLIT FAQ -->
     <section class="section">
       <div class="container faq-split-grid">
@@ -555,7 +801,7 @@ function scrollToRoute(): void {
   position: relative;
   overflow: hidden;
   color: #ffffff;
-  padding: 56px 0 68px;
+  padding: 48px 0 64px;
 }
 
 .hero-grid {
@@ -585,17 +831,16 @@ function scrollToRoute(): void {
 .eyebrow-status {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-weight: 600;
   color: #86efac;
 }
 
 .status-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #4ade80;
-  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.22);
 }
 
 .eyebrow-divider {
@@ -610,11 +855,11 @@ function scrollToRoute(): void {
 }
 
 .hero-copy h1 {
-  font-size: clamp(2.15rem, 3.8vw, 3.1rem);
-  font-weight: 700;
+  font-size: clamp(2.1rem, 3.8vw, 3.05rem);
+  font-weight: 600;
   line-height: 1.1;
-  letter-spacing: -0.032em;
-  margin-bottom: 18px;
+  letter-spacing: -0.025em;
+  margin-bottom: 16px;
   color: #ffffff;
 }
 
@@ -670,10 +915,10 @@ function scrollToRoute(): void {
 
 .hero-fact dd {
   margin: 0;
-  font-size: 0.86rem;
+  font-size: 0.875rem;
   font-weight: 600;
   color: #ffffff;
-  letter-spacing: -0.01em;
+  letter-spacing: 0;
 }
 
 /* Unified Right Showcase Card */
@@ -703,12 +948,12 @@ function scrollToRoute(): void {
 .showcase-media-caption {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 20px 22px 16px;
-  background: linear-gradient(to top, rgba(4, 41, 29, 0.92) 0%, rgba(4, 41, 29, 0) 100%);
+  padding: 20px 20px 16px;
+  background: linear-gradient(to top, rgba(4, 41, 29, 0.9) 0%, rgba(4, 41, 29, 0) 100%);
   color: #ffffff;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
 }
 
 .showcase-location {
@@ -721,13 +966,13 @@ function scrollToRoute(): void {
 }
 
 .showcase-media-caption strong {
-  font-size: 0.98rem;
+  font-size: 0.96rem;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
 }
 
 .showcase-status-bar {
-  padding: 18px 22px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -743,15 +988,22 @@ function scrollToRoute(): void {
 }
 
 .showcase-kicker {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-muted);
 }
 
 .showcase-status-title h2 {
   font-size: 1.06rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.showcase-schedule-note {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  margin-top: 2px;
 }
 
 .showcase-countdown {
@@ -760,7 +1012,7 @@ function scrollToRoute(): void {
   gap: 6px;
   background: var(--bg-dark);
   color: #86efac;
-  padding: 7px 12px;
+  padding: 8px 12px;
   border-radius: var(--radius-sm);
   font-size: 0.8125rem;
   font-weight: 600;
@@ -772,7 +1024,7 @@ function scrollToRoute(): void {
 }
 
 .showcase-cat-col {
-  padding: 16px 22px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -794,7 +1046,7 @@ function scrollToRoute(): void {
   font-size: 0.9rem;
   font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: -0.015em;
+  letter-spacing: 0;
 }
 
 .showcase-cat-age {
@@ -828,6 +1080,20 @@ function scrollToRoute(): void {
   color: var(--text-muted);
 }
 
+.showcase-price-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.showcase-price-strike {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
 .showcase-soon-tag {
   font-size: 0.78rem;
   font-weight: 600;
@@ -842,7 +1108,7 @@ function scrollToRoute(): void {
 /* Editorial Section Layout */
 .section {
   position: relative;
-  padding: 72px 0;
+  padding: 64px 0;
 }
 
 .section-sage {
@@ -866,14 +1132,14 @@ function scrollToRoute(): void {
   font-size: 0.78rem;
   font-weight: 600;
   color: var(--hero-red);
-  letter-spacing: -0.005em;
+  letter-spacing: 0;
   margin-bottom: 6px;
   text-transform: capitalize;
 }
 
 .section-head-split h2 {
-  font-size: clamp(1.55rem, 2.5vw, 2.05rem);
-  letter-spacing: -0.03em;
+  font-size: clamp(1.5rem, 2.5vw, 2.05rem);
+  letter-spacing: -0.02em;
 }
 
 .section-sub {
@@ -888,7 +1154,7 @@ function scrollToRoute(): void {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+  transition: border-color 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
 }
 
 .cat-card:hover {
@@ -909,11 +1175,6 @@ function scrollToRoute(): void {
   object-fit: cover;
   object-position: center 22%;
   display: block;
-  transition: transform 0.45s var(--ease-out);
-}
-
-.cat-card:hover .cat-mockup-img img {
-  transform: scale(1.025);
 }
 
 .cat-img-overlay {
@@ -953,53 +1214,179 @@ function scrollToRoute(): void {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 12px 16px;
   padding-bottom: 14px;
+  min-height: 76px;
   border-bottom: 1px solid var(--border-color);
+}
+
+.cat-title-group {
+  min-width: 0;
+  flex: 1;
 }
 
 .cat-audience {
   display: block;
   font-size: 0.78rem;
   font-weight: 500;
+  line-height: 1.35;
   color: var(--text-muted);
-  margin-bottom: 4px;
+  margin-bottom: 5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cat-header-row h3 {
-  font-size: 1.3rem;
-  letter-spacing: -0.025em;
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
 }
 
 .cat-price-block {
   text-align: right;
   flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
 }
 
 .cat-price-caption {
   display: block;
   font-size: 0.72rem;
+  line-height: 1.35;
   color: var(--text-muted);
   margin-bottom: 2px;
-}
-
-.cat-soon-text {
-  font-size: 0.95rem;
-  font-weight: 600;
-  color: var(--hero-red);
 }
 
 .cat-price-main {
   font-size: 1.35rem;
   font-weight: 700;
   color: var(--text-primary);
+  line-height: 1.15;
+}
+
+.cat-normal-strike-row {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 3px;
+  min-height: 18px;
+  font-size: 0.75rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+.cat-normal-strike-row.is-flat-sub {
+  font-weight: 500;
+}
+
+.cat-price-strike {
+  color: var(--text-muted);
+  text-decoration: line-through;
+  font-weight: 600;
 }
 
 .cat-sub {
   color: var(--text-secondary);
   font-size: 0.92rem;
   line-height: 1.6;
+  min-height: 3.2em;
+}
+
+.cat-wave-rates {
+  background: var(--bg-muted);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cat-wave-rates-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  padding-bottom: 6px;
+  border-bottom: 1px dashed var(--border-strong);
+}
+
+.cat-wave-flat-note {
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.cat-wave-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.cat-wave-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 5px 8px;
+  min-height: 32px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font-size: 0.81rem;
+}
+
+.cat-wave-row.is-current-wave {
+  background: #ffffff;
+  border-color: rgba(13, 110, 66, 0.25);
+  box-shadow: 0 2px 6px rgba(4, 41, 29, 0.04);
+}
+
+.cat-wave-row.is-sold-wave {
+  opacity: 0.6;
+}
+
+.cat-wave-left {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.cat-wave-left strong {
+  font-size: 0.81rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cat-wave-left small {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+}
+
+.cat-wave-right {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.cat-wave-strike {
+  font-size: 0.73rem;
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.cat-wave-price {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--bg-dark);
 }
 
 .quota-wrap {
@@ -1065,9 +1452,85 @@ function scrollToRoute(): void {
   margin-top: 2px;
 }
 
-.cat-footer {
+.cat-bottom-stack {
   margin-top: auto;
-  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.cat-countdown-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 40px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-muted);
+}
+
+.cat-countdown-bar.is-coming_soon {
+  background: #eff6ff;
+  border-color: #bfdbfe;
+}
+
+.cat-countdown-bar.is-open {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.cat-countdown-bar.is-closed {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.cat-cd-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cat-cd-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  background: #04291d;
+  color: #4ade80;
+  white-space: nowrap;
+}
+
+.cat-countdown-bar.is-closed .cat-cd-badge {
+  background: #991b1b;
+  color: #ffffff;
+}
+
+.cat-cd-label {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.cat-cd-timer,
+.cat-cd-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: var(--bg-dark);
+  white-space: nowrap;
+}
+
+.cat-footer {
+  padding-top: 2px;
 }
 
 .cat-btn {
@@ -1102,33 +1565,27 @@ function scrollToRoute(): void {
   object-fit: cover;
   object-position: center 22%;
   display: block;
-  transition: transform 0.4s var(--ease-out);
-}
-
-.gallery-feature:hover .gallery-feature-img img,
-.gallery-horizontal:hover .gallery-horiz-img img {
-  transform: scale(1.03);
 }
 
 .gallery-feature-body {
-  padding: 22px 24px;
+  padding: 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   flex: 1;
 }
 
 .gallery-side-stack {
   display: flex;
   flex-direction: column;
-  gap: 22px;
+  gap: 24px;
 }
 
 .gallery-horizontal {
   margin: 0;
   overflow: hidden;
   display: grid;
-  grid-template-columns: 210px 1fr;
+  grid-template-columns: 208px 1fr;
   flex: 1;
 }
 
@@ -1148,16 +1605,16 @@ function scrollToRoute(): void {
 }
 
 .gallery-tag {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   font-weight: 600;
   color: var(--hero-red);
 }
 
 .gallery-feature-body h3,
 .gallery-horiz-body h3 {
-  font-size: 1.08rem;
+  font-size: 1.06rem;
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: 0;
 }
 
 .gallery-feature-body p,
@@ -1175,10 +1632,10 @@ function scrollToRoute(): void {
 }
 
 .tier-col {
-  padding: 24px 22px;
+  padding: 24px 20px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .tier-col + .tier-col {
@@ -1204,8 +1661,8 @@ function scrollToRoute(): void {
 
 .tier-col-title {
   font-size: 1.12rem;
-  font-weight: 700;
-  letter-spacing: -0.02em;
+  font-weight: 600;
+  letter-spacing: 0;
 }
 
 .tier-col-desc {
@@ -1250,13 +1707,61 @@ function scrollToRoute(): void {
   font-weight: 600;
 }
 
+.tier-quota-pill {
+  margin-top: 4px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--bg-dark);
+}
+
+.promo-scenario-single {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 18px;
+  margin-top: 18px;
+}
+
+.promo-card {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.promo-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.promo-card h3 {
+  font-size: 1.02rem;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.promo-meta-row {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-color);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
 /* Venue & Registration Flow Panel */
 .venue-panel {
   border-radius: var(--radius-xl);
-  padding: 40px;
+  padding: 36px;
   display: grid;
   grid-template-columns: 1.2fr 0.8fr;
-  gap: 36px;
+  gap: 32px;
   align-items: center;
   color: #ffffff;
   box-shadow: var(--shadow-lg);
@@ -1425,7 +1930,8 @@ function scrollToRoute(): void {
   width: 100%;
   background: transparent;
   border: none;
-  padding: 18px 4px;
+  min-height: 48px;
+  padding: 16px 4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1433,10 +1939,11 @@ function scrollToRoute(): void {
   text-align: left;
   font-family: var(--font-sans);
   font-weight: 600;
-  font-size: 0.98rem;
-  letter-spacing: -0.015em;
+  font-size: 0.96rem;
+  letter-spacing: 0;
   color: var(--text-primary);
   cursor: pointer;
+  touch-action: manipulation;
 }
 
 .faq-chevron {
@@ -1483,11 +1990,12 @@ function scrollToRoute(): void {
 
 @media (max-width: 640px) {
   .hero {
-    padding: 34px 0 44px;
+    padding: 28px 0 40px;
   }
 
   .hero-copy h1 {
-    font-size: 1.85rem;
+    font-size: clamp(1.75rem, 6.4vw, 2.25rem);
+    line-height: 1.12;
     margin-bottom: 12px;
   }
 
@@ -1499,7 +2007,7 @@ function scrollToRoute(): void {
   .hero-actions {
     flex-direction: column;
     width: 100%;
-    margin-bottom: 24px;
+    margin-bottom: 20px;
   }
 
   .hero-actions .btn {
@@ -1507,12 +2015,17 @@ function scrollToRoute(): void {
   }
 
   .hero-facts {
-    grid-template-columns: 1fr;
-    gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px 16px;
+    padding-top: 16px;
+  }
+
+  .hero-fact:last-child {
+    grid-column: 1 / -1;
   }
 
   .showcase-status-bar {
-    padding: 15px 16px;
+    padding: 16px;
   }
 
   .showcase-countdown {
@@ -1525,7 +2038,7 @@ function scrollToRoute(): void {
   }
 
   .showcase-cat-col {
-    padding: 14px 16px;
+    padding: 16px;
   }
 
   .showcase-cat-col + .showcase-cat-col {
@@ -1534,17 +2047,46 @@ function scrollToRoute(): void {
   }
 
   .section {
-    padding: 48px 0;
+    padding: 44px 0;
   }
 
   .section-head-split {
-    margin-bottom: 22px;
-    padding-bottom: 18px;
-    gap: 10px;
+    margin-bottom: 20px;
+    padding-bottom: 16px;
+    gap: 12px;
   }
 
   .cat-body {
-    padding: 18px;
+    padding: 16px;
+    gap: 12px;
+  }
+
+  .cat-header-row {
+    flex-wrap: nowrap;
+    min-height: 0;
+    gap: 8px 12px;
+  }
+
+  .cat-audience {
+    white-space: normal;
+  }
+
+  .cat-price-main {
+    font-size: 1.2rem;
+  }
+
+  .cat-sub {
+    min-height: 0;
+  }
+
+  .cat-wave-rates {
+    padding: 12px;
+  }
+
+  .cat-wave-left {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
   }
 
   .perk-grid {
@@ -1559,8 +2101,17 @@ function scrollToRoute(): void {
     aspect-ratio: 16 / 9;
   }
 
+  .gallery-feature-body,
+  .gallery-horiz-body {
+    padding: 16px;
+  }
+
   .tier-matrix {
     grid-template-columns: 1fr;
+  }
+
+  .tier-col {
+    padding: 16px;
   }
 
   .tier-col + .tier-col {
@@ -1568,17 +2119,30 @@ function scrollToRoute(): void {
     border-top: 1px solid var(--border-color);
   }
 
+  .promo-card {
+    padding: 16px;
+  }
+
   .venue-panel {
-    padding: 22px;
-    gap: 22px;
+    padding: 20px;
+    gap: 20px;
   }
 
   .venue-info-card {
-    padding: 20px;
+    padding: 16px;
+  }
+
+  .venue-meta-list div {
+    flex-wrap: wrap;
+    gap: 2px 12px;
+  }
+
+  .venue-meta-list dd {
+    text-align: left;
   }
 
   .faq-q {
-    padding: 15px 2px;
+    padding: 14px 2px;
     font-size: 0.94rem;
   }
 }

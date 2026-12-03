@@ -1,6 +1,16 @@
 import net from 'node:net'
 import tls from 'node:tls'
-import { checkRateLimit, getClientIp, verifySameOriginRequest } from './securityGuard.mjs'
+import {
+  createETicketDownloadToken,
+  generateETicketPdfBuffer,
+} from './eticketPdf.mjs'
+import {
+  checkRateLimit,
+  getClientIp,
+  getHeader,
+  isHttpsRequest,
+  verifySameOriginRequest,
+} from './securityGuard.mjs'
 
 const SMTP_SOCKET_TIMEOUT_MS = 12_000
 const STRICT_EMAIL_REGEX = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/
@@ -14,7 +24,7 @@ const EVENT_BRAND = {
   brandName: 'JTOWN SUPERHERO RUN 2027',
   eventDateLabel: 'Minggu, 24 Januari 2027',
   venue: 'JTOWN Food & Entertainment Center',
-  racePackLocation: 'JTOWN Food & Entertainment Center — 22–23 Januari 2027 (10.00–20.00 WIB)',
+  racePackLocation: 'JTOWN Food & Entertainment Center — Sabtu, 23 Januari 2027 (10.00–20.00 WIB)',
   organizer: 'JTOWN Superhero Run',
   supportEmail: 'info@jtown.id',
   supportWhatsapp: '+62 811-2027-8800',
@@ -105,7 +115,31 @@ function formatDateTimeIdServer(iso) {
 
 function formatChannelLabel(channelName) {
   const stripped = channelName.replace(/\s*\([^)]*\)\s*/g, ' ').replace(/\s+/g, ' ').trim()
-  return stripped || channelName || 'Bank Mandiri'
+  return stripped || channelName || 'QRIS Statis Resmi JTOWN'
+}
+
+function resolvePublicOrigin(headers, env = {}) {
+  const originHeader = getHeader(headers, 'origin')
+  if (originHeader) {
+    try {
+      const parsed = new URL(originHeader)
+      if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+        return parsed.origin
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  const host = (getHeader(headers, 'x-forwarded-host') || getHeader(headers, 'host'))
+    .split(',')[0]
+    .trim()
+  if (host) {
+    const proto = isHttpsRequest(headers, env) ? 'https' : 'http'
+    return `${proto}://${host}`
+  }
+
+  return ''
 }
 
 /**
@@ -133,7 +167,7 @@ export function validateAndNormalizeETicketOrder(rawOrder) {
   }
 
   const totalAmount = Number(rawOrder.totalAmount)
-  if (!Number.isFinite(totalAmount) || totalAmount < 10_000 || totalAmount > 50_000_000) {
+  if (!Number.isFinite(totalAmount) || totalAmount < 0 || totalAmount > 50_000_000) {
     return { ok: false, error: 'Nominal pembayaran tidak valid.' }
   }
 
@@ -142,7 +176,7 @@ export function validateAndNormalizeETicketOrder(rawOrder) {
     return { ok: false, error: 'Jumlah peserta harus antara 1 hingga 10 orang.' }
   }
 
-  const defaultCategory = sanitizeEmailField(rawOrder.categoryName, 60) || 'Fun Run 5K'
+  const defaultCategory = sanitizeEmailField(rawOrder.categoryName, 60) || 'Umum 5K'
   const participants = []
   for (let i = 0; i < rawParticipants.length; i++) {
     const p = rawParticipants[i]
@@ -155,7 +189,8 @@ export function validateAndNormalizeETicketOrder(rawOrder) {
     }
     participants.push({
       fullName,
-      bibName: sanitizeEmailField(p.bibName, 14).toUpperCase() || fullName.slice(0, 14).toUpperCase(),
+      bibName:
+        sanitizeEmailField(p.bibName, 14).toUpperCase() || fullName.slice(0, 14).toUpperCase(),
       gender: p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
       bloodType: sanitizeEmailField(p.bloodType, 16) || 'Tidak Tahu',
       categoryName: sanitizeEmailField(p.categoryName, 60) || defaultCategory,
@@ -173,19 +208,46 @@ export function validateAndNormalizeETicketOrder(rawOrder) {
       buyerName,
       totalAmount: Math.round(totalAmount),
       paidAt: typeof rawOrder.paidAt === 'string' ? rawOrder.paidAt : new Date().toISOString(),
-      channelName: sanitizeEmailField(rawOrder.channelName, 80) || 'Bank Mandiri',
+      channelName: sanitizeEmailField(rawOrder.channelName, 80) || 'QRIS Statis Resmi JTOWN',
       participants,
     },
   }
 }
 
 /**
- * Renders the official JTOWN Superhero Run 2027 HTML E-Ticket strictly on the server.
- * Client-supplied raw HTML is never accepted.
+ * Renders the official JTOWN Superhero Run 2027 HTML E-Ticket strictly on the server,
+ * including a 1-click signed PDF E-Ticket download button right inside the email body.
  */
-export function renderServerETicketHtml(order) {
+export function renderServerETicketHtml(order, downloadUrl = '') {
   const paidDateLabel = formatDateTimeIdServer(order.paidAt)
   const shortChannelName = formatChannelLabel(order.channelName)
+
+  const downloadCtaBlockHtml = downloadUrl
+    ? `
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#04291d;border-radius:10px;border-collapse:separate;margin-bottom:22px;">
+          <tr>
+            <td style="padding:16px 20px;">
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td valign="middle" style="padding-right:12px;">
+                    <div style="font-size:13px;font-weight:700;color:#ffffff;margin-bottom:3px;">
+                      Simpan E-Ticket Resmi Anda (PDF + QR Code)
+                    </div>
+                    <div style="font-size:11.5px;color:#bbf7d0;line-height:1.45;">
+                      Klik tombol untuk mengunduh, atau buka file lampiran PDF di bagian bawah email ini.
+                    </div>
+                  </td>
+                  <td valign="middle" align="right" style="white-space:nowrap;text-align:right;">
+                    <a href="${escapeHtml(downloadUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background:#22c55e;color:#04291d;text-decoration:none;font-size:12.5px;font-weight:800;padding:10px 16px;border-radius:8px;letter-spacing:0.01em;">
+                      &#8595;&nbsp; Download E-Ticket
+                    </a>
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>`
+    : ''
 
   const participantRowsHtml = order.participants
     .map((p, i) => {
@@ -253,7 +315,7 @@ export function renderServerETicketHtml(order) {
           Pembayaran Anda telah terverifikasi. Berikut adalah E-Ticket resmi untuk
           <strong style="color:#07261b;">${order.participants.length} peserta</strong> dalam pemesanan Anda.
         </p>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef6f1;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:22px;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#eef6f1;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:16px;">
           <tr>
             <td width="52%" valign="top" style="padding:15px 18px 13px;border-bottom:1px solid #d5e5dc;">
               <div style="font-size:11px;font-weight:600;color:#526b61;letter-spacing:0.04em;text-transform:uppercase;">
@@ -290,6 +352,7 @@ export function renderServerETicketHtml(order) {
             </td>
           </tr>
         </table>
+        ${downloadCtaBlockHtml}
         <div style="font-size:14px;font-weight:700;color:#07261b;margin:0 0 10px;">
           Daftar Pemegang E-Ticket (${order.participants.length} Tiket)
         </div>
@@ -320,7 +383,7 @@ export function renderServerETicketHtml(order) {
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
                   <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">1.</td>
-                  <td valign="top" style="padding-bottom:4px;">Tunjukkan E-Ticket ini (dari email atau file unduhan PNG) beserta kartu identitas saat pengambilan Race Pack.</td>
+                  <td valign="top" style="padding-bottom:4px;">Tunjukkan E-Ticket ini (dari tombol unduhan PDF, lampiran email, atau layar ponsel) beserta kartu identitas saat pengambilan Race Pack.</td>
                 </tr>
                 <tr>
                   <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">2.</td>
@@ -346,8 +409,8 @@ export function renderServerETicketHtml(order) {
 </html>`
 }
 
-function wrapBase64Lines(str) {
-  const b64 = Buffer.from(str, 'utf-8').toString('base64')
+function wrapBase64Buffer(buf) {
+  const b64 = Buffer.isBuffer(buf) ? buf.toString('base64') : Buffer.from(String(buf), 'utf-8').toString('base64')
   const lines = []
   for (let i = 0; i < b64.length; i += 76) {
     lines.push(b64.slice(i, i + 76))
@@ -363,9 +426,13 @@ function sanitizeHeaderAddr(addr) {
   return String(addr ?? '').replace(/[\r\n<>"]/g, '').trim()
 }
 
+function sanitizeFilename(name) {
+  return String(name ?? 'ETicket.pdf').replace(/[^a-zA-Z0-9._-]/g, '-')
+}
+
 /**
- * Minimal, dependency-free RFC-5321 / RFC-5322 SMTP client supporting both
- * Implicit TLS (Port 465) and Explicit STARTTLS (Port 587).
+ * Minimal, dependency-free RFC-5321 / RFC-5322 / RFC-2046 SMTP client supporting
+ * Implicit TLS (Port 465), STARTTLS (Port 587), and PDF file attachments (`multipart/mixed`).
  */
 export async function sendViaSmtp(cfg, mail) {
   const host = cfg.smtpHost.trim()
@@ -501,7 +568,7 @@ export async function sendViaSmtp(cfg, mail) {
     await sendCommand('DATA', [354])
 
     const msgId = `<etk-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@jtown.id>`
-    const headers = [
+    const baseHeaders = [
       `From: ${fromName} <${fromAddr}>`,
       `To: <${toAddr}>`,
       ...(ccList.length > 0 ? [`Cc: ${ccList.map((c) => `<${c}>`).join(', ')}`] : []),
@@ -509,11 +576,40 @@ export async function sendViaSmtp(cfg, mail) {
       `Message-ID: ${msgId}`,
       `Date: ${new Date().toUTCString()}`,
       'MIME-Version: 1.0',
-      'Content-Type: text/html; charset=UTF-8',
-      'Content-Transfer-Encoding: base64',
     ]
 
-    const mimeData = `${headers.join('\r\n')}\r\n\r\n${wrapBase64Lines(mail.html)}\r\n.`
+    let mimeData = ''
+    if (mail.attachment && mail.attachment.content) {
+      const boundary = `----=_Part_JTown_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+      const safeFile = sanitizeFilename(mail.attachment.filename)
+      const headers = [
+        ...baseHeaders,
+        `Content-Type: multipart/mixed; boundary="${boundary}"`,
+      ]
+      const bodyParts = [
+        `--${boundary}`,
+        'Content-Type: text/html; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+        '',
+        wrapBase64Buffer(mail.html),
+        `--${boundary}`,
+        `Content-Type: ${mail.attachment.contentType || 'application/pdf'}; name="${safeFile}"`,
+        `Content-Disposition: attachment; filename="${safeFile}"`,
+        'Content-Transfer-Encoding: base64',
+        '',
+        wrapBase64Buffer(mail.attachment.content),
+        `--${boundary}--`,
+      ]
+      mimeData = `${headers.join('\r\n')}\r\n\r\n${bodyParts.join('\r\n')}\r\n.`
+    } else {
+      const headers = [
+        ...baseHeaders,
+        'Content-Type: text/html; charset=UTF-8',
+        'Content-Transfer-Encoding: base64',
+      ]
+      mimeData = `${headers.join('\r\n')}\r\n\r\n${wrapBase64Buffer(mail.html)}\r\n.`
+    }
+
     await sendCommand(mimeData, [250])
     socket.write('QUIT\r\n')
     socket.end()
@@ -529,6 +625,18 @@ export async function sendViaResend(cfg, mail) {
   const fromEmail = sanitizeHeaderAddr(cfg.senderEmail || 'onboarding@resend.dev')
   const fromField = `${cfg.senderName || 'JTOWN Superhero Run'} <${fromEmail}>`
 
+  const attachments =
+    mail.attachment && mail.attachment.content
+      ? [
+          {
+            filename: sanitizeFilename(mail.attachment.filename),
+            content: Buffer.isBuffer(mail.attachment.content)
+              ? mail.attachment.content.toString('base64')
+              : Buffer.from(String(mail.attachment.content)).toString('base64'),
+          },
+        ]
+      : undefined
+
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -541,6 +649,7 @@ export async function sendViaResend(cfg, mail) {
       cc: mail.cc && mail.cc.length > 0 ? mail.cc : undefined,
       subject: mail.subject,
       html: mail.html,
+      attachments,
     }),
   })
 
@@ -554,12 +663,102 @@ export async function sendViaResend(cfg, mail) {
 }
 
 /**
+ * Internal trusted server dispatch used by authenticated Admin approvals & verified PAID order
+ * resends so batch Admin approvals never collide with public IP rate limits.
+ */
+export async function dispatchTrustedServerETicketEmail(env, body, meta = {}) {
+  const to = typeof body?.to === 'string' ? body.to.trim().toLowerCase() : ''
+  if (!isValidStrictEmail(to)) {
+    return {
+      status: 400,
+      headers: {},
+      payload: {
+        ok: false,
+        configured: true,
+        error: 'Alamat email tujuan tidak valid.',
+      },
+    }
+  }
+
+  const cc = Array.isArray(body?.cc)
+    ? Array.from(
+        new Set(
+          body.cc
+            .filter((item) => isValidStrictEmail(item))
+            .map((item) => item.trim().toLowerCase())
+            .filter((item) => item !== to),
+        ),
+      ).slice(0, 5)
+    : []
+
+  const validated = validateAndNormalizeETicketOrder(body?.order)
+  if (!validated.ok) {
+    return {
+      status: 400,
+      headers: {},
+      payload: {
+        ok: false,
+        configured: true,
+        error: validated.error,
+      },
+    }
+  }
+
+  // Build signed stateless PDF download link
+  const publicOrigin = resolvePublicOrigin(meta.headers, env)
+  const downloadToken = createETicketDownloadToken(validated.order, env)
+  const downloadUrl =
+    downloadToken && publicOrigin
+      ? `${publicOrigin}/api/download-eticket?token=${encodeURIComponent(downloadToken)}`
+      : downloadToken
+        ? `/api/download-eticket?token=${encodeURIComponent(downloadToken)}`
+        : ''
+
+  const cfg = parseServerEmailConfig(env)
+  if (!isEmailRelayConfigured(cfg)) {
+    return {
+      status: 200,
+      headers: {},
+      payload: {
+        ok: false,
+        configured: false,
+        downloadUrl: downloadUrl || undefined,
+        error: 'Kredensial SMTP / Resend pada Environment Variables server belum dikonfigurasi.',
+      },
+    }
+  }
+
+  const subject = `[E-Ticket Resmi] ${EVENT_BRAND.brandName} — Kode Booking ${validated.order.bookingCode} (${validated.order.participants.length} Tiket)`
+  const html = renderServerETicketHtml(validated.order, downloadUrl)
+  const pdfBuffer = generateETicketPdfBuffer(validated.order)
+  const pdfFilename = `ETicket-${validated.order.bookingCode}-${validated.order.participants.length}-Tiket.pdf`
+
+  const attachment = {
+    filename: pdfFilename,
+    contentType: 'application/pdf',
+    content: pdfBuffer,
+  }
+
+  const result =
+    cfg.provider === 'resend'
+      ? await sendViaResend(cfg, { to, cc, subject, html, attachment })
+      : await sendViaSmtp(cfg, { to, cc, subject, html, attachment })
+
+  return {
+    status: 200,
+    headers: {},
+    payload: {
+      ok: true,
+      configured: true,
+      messageId: result.messageId,
+      downloadUrl: downloadUrl || undefined,
+      message: `Email & PDF E-Ticket berhasil dikirim ke ${to}${cc.length > 0 ? ` (+${cc.length} CC)` : ''}.`,
+    },
+  }
+}
+
+/**
  * Hardened handler logic for both local Vite dev middleware and Vercel Serverless Functions.
- * Enforces:
- * 1. Same-Origin / Allowlist verification (blocks external spam/CSRF calls)
- * 2. Strict structured E-Ticket schema validation (rejects raw arbitrary HTML / subjects)
- * 3. Per-IP & per-order sliding-window rate limiting
- * 4. Server-only HTML template rendering with full HTML escaping & URL stripping
  */
 export async function processSendETicketRequest(env, body, meta = {}) {
   // 1. Block cross-origin or headerless third-party abuse
@@ -591,32 +790,7 @@ export async function processSendETicketRequest(env, body, meta = {}) {
     }
   }
 
-  // 3. Validate destination emails strictly
-  const to = typeof body?.to === 'string' ? body.to.trim().toLowerCase() : ''
-  if (!isValidStrictEmail(to)) {
-    return {
-      status: 400,
-      headers: {},
-      payload: {
-        ok: false,
-        configured: true,
-        error: 'Alamat email tujuan tidak valid.',
-      },
-    }
-  }
-
-  const cc = Array.isArray(body?.cc)
-    ? Array.from(
-        new Set(
-          body.cc
-            .filter((item) => isValidStrictEmail(item))
-            .map((item) => item.trim().toLowerCase())
-            .filter((item) => item !== to),
-        ),
-      ).slice(0, 5)
-    : []
-
-  // 4. Reject arbitrary HTML relay — validate strict structured E-Ticket order payload
+  // 3. Validate destination emails & order payload
   const validated = validateAndNormalizeETicketOrder(body?.order)
   if (!validated.ok) {
     return {
@@ -630,7 +804,7 @@ export async function processSendETicketRequest(env, body, meta = {}) {
     }
   }
 
-  // 5. Per-Order resend flood guard (max 4 sends / 15 minutes per Order ID)
+  // 4. Per-Order resend flood guard (max 4 sends / 15 minutes per Order ID)
   const orderLimit = checkRateLimit('eticket-order', validated.order.orderId, 4, 15 * 60 * 1000)
   if (!orderLimit.allowed) {
     return {
@@ -644,37 +818,5 @@ export async function processSendETicketRequest(env, body, meta = {}) {
     }
   }
 
-  // 6. Check server SMTP/Resend configuration
-  const cfg = parseServerEmailConfig(env)
-  if (!isEmailRelayConfigured(cfg)) {
-    return {
-      status: 200,
-      headers: {},
-      payload: {
-        ok: false,
-        configured: false,
-        error: 'Kredensial SMTP / Resend pada Environment Variables server belum dikonfigurasi.',
-      },
-    }
-  }
-
-  // 7. Render official subject & HTML strictly on the server (raw body.html/subject ignored)
-  const subject = `[E-Ticket Resmi] ${EVENT_BRAND.brandName} — Kode Booking ${validated.order.bookingCode} (${validated.order.participants.length} Tiket)`
-  const html = renderServerETicketHtml(validated.order)
-
-  const result =
-    cfg.provider === 'resend'
-      ? await sendViaResend(cfg, { to, cc, subject, html })
-      : await sendViaSmtp(cfg, { to, cc, subject, html })
-
-  return {
-    status: 200,
-    headers: {},
-    payload: {
-      ok: true,
-      configured: true,
-      messageId: result.messageId,
-      message: `Email berhasil dikirim ke ${to}${cc.length > 0 ? ` (+${cc.length} CC)` : ''}.`,
-    },
-  }
+  return dispatchTrustedServerETicketEmail(env, body, meta)
 }

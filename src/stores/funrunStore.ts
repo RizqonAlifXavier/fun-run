@@ -1,56 +1,48 @@
 import { computed, ref } from 'vue'
 import {
   createDefaultTiers,
-  createSeedOrders,
   DEFAULT_CATEGORIES,
   DEFAULT_EVENT_INFO,
-  DEFAULT_PG_CONFIG,
+  DEFAULT_PAYMENT_INFO,
+  GIVEAWAY_PROGRAM,
+  OFFICIAL_QRIS_IMAGE_URL,
+  OFFICIAL_QRIS_MERCHANT,
+  OFFICIAL_QRIS_SHA256,
 } from '@/data/defaultConfig'
 import {
-  buildETicketEmailHtml,
-  clearSentEmailCache,
-  DEFAULT_EMAIL_CONFIG,
-  dispatchETicketEmail,
-} from '@/services/emailTicketService'
-import {
-  applyGatewayWebhook,
-  clearGatewaySessionCache,
-  createPaymentSession,
-  inquirePaymentSession,
-  registerExistingPaymentSessions,
-} from '@/services/paymentGateway'
+  exportFullReportXlsx,
+  exportParticipantsBiodataXlsx,
+  exportPaymentsRecapXlsx,
+} from '@/utils/excelExport'
 import type {
-  BankChannel,
   BuyerContact,
   BuyerView,
   CreateOrderResult,
   EffectiveSalesStatus,
-  EmailServiceConfig,
-  ETicketRecord,
-  GuardEventLog,
+  GiveawayPublicInfo,
+  ManualPaymentMethod,
   ParticipantBio,
-  PaymentGatewayConfig,
-  PaymentStatus,
+  PaymentInfoConfig,
   PortalMode,
   PricingTier,
   RaceCategory,
   RaceCategoryId,
   RegistrationOrder,
   SalesMode,
+  ScheduleControlMode,
   WaitlistBroadcast,
   WaitlistEntry,
 } from '@/types/funrun'
 import {
   escapeCsvCell,
-  getCategoryPrice,
+  getTierControlMode,
   parseLocalDateTime,
   resolveActiveTier,
+  resolveCategorySalesStatus,
 } from '@/utils/pricing'
 import {
   isValidEmail,
-  isValidEndpointUrl,
   isValidIndonesianPhone,
-  sanitizeBibName,
   sanitizeEmail,
   sanitizePhoneDigits,
   sanitizeText,
@@ -58,66 +50,101 @@ import {
   toE164IndonesianPhone,
 } from '@/utils/security'
 
-export const MAX_TICKETS_PER_ORDER = 10
+export const MAX_TICKETS_PER_ORDER = 4
 
-const STORAGE_KEYS = {
-  tiers: 'jtownrun_2027_v5_tiers',
-  salesMode: 'jtownrun_2027_v5_sales_mode',
-  waitlist: 'jtownrun_2027_v5_waitlist',
-  broadcast: 'jtownrun_2027_v5_broadcast',
-  myWaitlistId: 'jtownrun_2027_v5_my_waitlist',
-  pgConfig: 'jtownrun_2027_v6_mandiri_pg_config',
-  emailConfig: 'jtownrun_2027_v6_email_config',
-  orders: 'jtownrun_2027_v5_orders',
-  categories: 'jtownrun_2027_v6_categories',
-  guardLogs: 'jtownrun_2027_v5_guard_logs',
-} as const
+export type ApiTransport = (input: string, init?: RequestInit) => Promise<Response>
+
+let customTransport: ApiTransport | null = null
+
+/** Allows headless Node tests to wire the real Fetch handlers directly without an HTTP socket. */
+export function setApiTransportForTests(transport: ApiTransport | null): void {
+  customTransport = transport
+}
+
+async function apiFetch(path: string, init?: RequestInit): Promise<Response> {
+  if (customTransport) {
+    return customTransport(path, init)
+  }
+  return fetch(path, {
+    credentials: 'same-origin',
+    ...init,
+  })
+}
 
 const SESSION_KEYS = {
-  activeOrderId: 'jtownrun_active_order_id',
+  activeOrder: 'jtownrun_active_order_v7',
   checkoutIdempKey: 'jtownrun_checkout_idemp_key',
+  holdSecrets: 'jtownrun_hold_secrets_v7',
+  myWaitlist: 'jtownrun_my_waitlist_v7',
 } as const
-
-const MAX_WAITLIST_ENTRIES = 600
-const MAX_GUARD_LOGS = 80
-
-const hasBrowserStorage = (): boolean =>
-  typeof globalThis !== 'undefined' && typeof globalThis.localStorage !== 'undefined'
 
 const hasSessionStorage = (): boolean =>
   typeof globalThis !== 'undefined' && typeof globalThis.sessionStorage !== 'undefined'
 
-function safeLoad<T>(key: string, fallback: () => T): T {
-  if (!hasBrowserStorage()) return fallback()
+function readSessionJson<T>(key: string, fallback: T): T {
+  if (!hasSessionStorage()) return fallback
   try {
-    const raw = globalThis.localStorage.getItem(key)
-    if (!raw) return fallback()
-    return JSON.parse(raw) as T
+    const raw = globalThis.sessionStorage.getItem(key)
+    return raw ? (JSON.parse(raw) as T) : fallback
   } catch {
-    return fallback()
+    return fallback
   }
 }
 
-function safeSave<T>(key: string, value: T): boolean {
-  if (!hasBrowserStorage()) return true
-  const serialized = JSON.stringify(value)
+function writeSessionJson(key: string, value: unknown): void {
+  if (!hasSessionStorage()) return
   try {
-    globalThis.localStorage.setItem(key, serialized)
-    return true
-  } catch {
-    try {
-      globalThis.localStorage.removeItem(STORAGE_KEYS.guardLogs)
-      globalThis.localStorage.setItem(key, serialized)
-      return true
-    } catch {
-      return false
+    if (value === null || value === undefined) {
+      globalThis.sessionStorage.removeItem(key)
+    } else {
+      globalThis.sessionStorage.setItem(key, JSON.stringify(value))
     }
+  } catch {
+    // ignore quota errors
   }
+}
+
+const memoryHoldSecrets = new Map<string, string>()
+
+function readHoldSecrets(): Record<string, string> {
+  const persisted = readSessionJson<Record<string, string>>(SESSION_KEYS.holdSecrets, {})
+  for (const [k, v] of memoryHoldSecrets.entries()) {
+    persisted[k] = v
+  }
+  return persisted
+}
+
+function saveHoldSecret(orderId: string, secret: string): void {
+  memoryHoldSecrets.set(orderId, secret)
+  const map = readHoldSecrets()
+  map[orderId] = secret
+  writeSessionJson(SESSION_KEYS.holdSecrets, map)
+}
+
+function getHoldSecret(orderId: string): string {
+  return memoryHoldSecrets.get(orderId) ?? readHoldSecrets()[orderId] ?? ''
+}
+
+function removeHoldSecret(orderId: string): void {
+  memoryHoldSecrets.delete(orderId)
+  const map = readHoldSecrets()
+  delete map[orderId]
+  writeSessionJson(SESSION_KEYS.holdSecrets, map)
 }
 
 function readHashPortalMode(): PortalMode {
   if (typeof window === 'undefined') return 'buyer'
-  return window.location.hash.toLowerCase().startsWith('#/admin') ? 'admin' : 'buyer'
+  const hash = window.location.hash.toLowerCase()
+  const pathname = window.location.pathname.toLowerCase()
+  if (
+    hash.startsWith('#/admin') ||
+    hash === '#admin' ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  ) {
+    return 'admin'
+  }
+  return 'buyer'
 }
 
 function scrollWindowTop(): void {
@@ -126,126 +153,97 @@ function scrollWindowTop(): void {
   }
 }
 
+// --- Reactive Global Store State ---
 const portalMode = ref<PortalMode>(readHashPortalMode())
 const buyerView = ref<BuyerView>('home')
 const preselectedCategoryId = ref<RaceCategoryId>('funrun')
-const lastCheckedQuery = ref('')
+
+const storageMode = ref<'supabase' | 'memory'>('memory')
+const categories = ref<RaceCategory[]>(structuredClone(DEFAULT_CATEGORIES))
+const tiers = ref<PricingTier[]>(createDefaultTiers())
+const giveaway = ref<GiveawayPublicInfo>({
+  codeLabel: GIVEAWAY_PROGRAM.code,
+  promoPeriodLabel: GIVEAWAY_PROGRAM.promoPeriodLabel,
+  announcementLabel: GIVEAWAY_PROGRAM.announcementLabel,
+  totalSlots: GIVEAWAY_PROGRAM.totalSlots,
+  usedSlots: 0,
+  remainingSlots: GIVEAWAY_PROGRAM.totalSlots,
+  activeFrom: GIVEAWAY_PROGRAM.activeFrom,
+  activeUntil: GIVEAWAY_PROGRAM.activeUntil,
+})
+const salesMode = ref<SalesMode>('auto')
+const paymentInfo = ref<PaymentInfoConfig>({ ...DEFAULT_PAYMENT_INFO })
+const orders = ref<RegistrationOrder[]>([])
+const waitlist = ref<WaitlistEntry[]>([])
+const lastBroadcast = ref<WaitlistBroadcast | null>(null)
+const myWaitlistEntry = ref<WaitlistEntry | null>(
+  readSessionJson<WaitlistEntry | null>(SESSION_KEYS.myWaitlist, null),
+)
+
+const isSubmittingCheckout = ref(false)
+const isUploadingProof = ref(false)
+const isSyncingPublic = ref(false)
+const lastLookupError = ref('')
+const registrationResetTick = ref(0)
 
 const adminSessionExpiresAt = ref<number | null>(null)
 const isAdminAuthenticated = ref<boolean>(false)
 const isCheckingAdminSession = ref<boolean>(false)
 const adminLockoutUntilMs = ref<number>(0)
 
-function loadNormalizedCategories(): RaceCategory[] {
-  const loaded = safeLoad(STORAGE_KEYS.categories, () => structuredClone(DEFAULT_CATEGORIES))
-  return DEFAULT_CATEGORIES.map((defCat) => {
-    const cached = loaded.find((c) => c.id === defCat.id)
-    if (!cached) return structuredClone(defCat)
-    return {
-      ...structuredClone(defCat),
-      quota: cached.quota || defCat.quota,
-      registeredCount: cached.registeredCount ?? 0,
-    }
-  })
-}
-
-function loadNormalizedPgConfig(): PaymentGatewayConfig {
-  const loaded = safeLoad(STORAGE_KEYS.pgConfig, () => structuredClone(DEFAULT_PG_CONFIG))
-  if (!loaded.billerCode || !loaded.channels?.some((c) => c.id === 'mandiri_va')) {
-    return structuredClone(DEFAULT_PG_CONFIG)
-  }
-  return {
-    ...DEFAULT_PG_CONFIG,
-    ...loaded,
-    billerCode: loaded.billerCode ?? DEFAULT_PG_CONFIG.billerCode,
-    snapChannelId: loaded.snapChannelId ?? DEFAULT_PG_CONFIG.snapChannelId,
-  }
-}
-
-function loadNormalizedOrders(): RegistrationOrder[] {
-  const rawOrders = safeLoad(STORAGE_KEYS.orders, () => createSeedOrders())
-  return rawOrders.map((ord) => {
-    const lead = ord.participants[0]
-    const bookingCode = ord.bookingCode || `JTR-${ord.orderId.replace(/\D/g, '').slice(-6)}`
-    const buyer: BuyerContact = ord.buyer ?? {
-      fullName: lead?.fullName ?? 'Pemesan Tiket',
-      email: lead?.email ?? 'info@jtown.id',
-      phone: lead?.phone ?? '081200000000',
-    }
-    return {
-      ...ord,
-      bookingCode,
-      buyer,
-      participants: ord.participants.map((p) => ({
-        ...p,
-        categoryId: p.categoryId ?? ord.categoryId,
-        categoryName: p.categoryName ?? ord.categoryName,
-      })),
-    }
-  })
-}
-
-const categories = ref<RaceCategory[]>(loadNormalizedCategories())
-const tiers = ref<PricingTier[]>(safeLoad(STORAGE_KEYS.tiers, () => createDefaultTiers()))
-const pgConfig = ref<PaymentGatewayConfig>(loadNormalizedPgConfig())
-const emailConfig = ref<EmailServiceConfig>(
-  safeLoad(STORAGE_KEYS.emailConfig, () => structuredClone(DEFAULT_EMAIL_CONFIG)),
-)
-const orders = ref<RegistrationOrder[]>(loadNormalizedOrders())
-const guardLogs = ref<GuardEventLog[]>(safeLoad(STORAGE_KEYS.guardLogs, () => []))
-const salesMode = ref<SalesMode>(safeLoad(STORAGE_KEYS.salesMode, () => 'coming_soon'))
-const waitlist = ref<WaitlistEntry[]>(safeLoad(STORAGE_KEYS.waitlist, () => []))
-const lastBroadcast = ref<WaitlistBroadcast | null>(
-  safeLoad(STORAGE_KEYS.broadcast, () => null),
-)
-const myWaitlistId = ref<string | null>(safeLoad(STORAGE_KEYS.myWaitlistId, () => null))
-
-registerExistingPaymentSessions(orders.value)
-
-function reconcileRegisteredCountsFromOrders(): void {
-  const paidCounts: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
-  for (const order of orders.value) {
-    if (order.payment.status !== 'PAID') continue
-    for (const p of order.participants) {
-      const pCat = p.categoryId ?? order.categoryId
-      paidCounts[pCat] += 1
-    }
-  }
-  for (const cat of categories.value) {
-    if (cat.registeredCount < paidCounts[cat.id]) {
-      cat.registeredCount = paidCounts[cat.id]
-    }
-  }
-}
-reconcileRegisteredCountsFromOrders()
-
-// Per-key and per-buyer synchronous anti-double-payment locks
-const inFlightIdempotencyKeys = new Set<string>()
-const inFlightFingerprints = new Set<string>()
-const settlingOrderIds = new Set<string>()
-const inFlightReservedSeats: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
-const isPaymentLocked = ref(false)
-
-let orderSequenceCounter = (() => {
-  let maxSeq = 1000
-  for (const existing of orders.value) {
-    const match = /^JTR-2027-(\d+)/.exec(existing.orderId)
-    const parsed = match?.[1] ? Number(match[1]) : 0
-    if (Number.isFinite(parsed) && parsed > maxSeq) {
-      maxSeq = parsed
-    }
-  }
-  return maxSeq
-})()
-
 const nowMs = ref<number>(Date.now())
 const simulatedNowMs = ref<number | null>(null)
 let initialized = false
 let intervalHandle: ReturnType<typeof globalThis.setInterval> | null = null
 
+interface ServerCategorySummary {
+  id: RaceCategoryId
+  name: string
+  quota: number
+  salesMode?: ScheduleControlMode
+  openAt?: string
+  closeAt?: string
+  confirmedCount: number
+  reservedCount: number
+  availableCount: number
+}
+
+function mergeServerCategories(serverCats: ServerCategorySummary[]): void {
+  if (!Array.isArray(serverCats) || serverCats.length === 0) return
+  categories.value = DEFAULT_CATEGORIES.map((defCat) => {
+    const srv = serverCats.find((c) => c.id === defCat.id)
+    if (!srv) return structuredClone(defCat)
+    return {
+      ...structuredClone(defCat),
+      quota: srv.quota,
+      salesMode: srv.salesMode ?? 'auto',
+      openAt: srv.openAt ?? '',
+      closeAt: srv.closeAt ?? '',
+      registeredCount: srv.confirmedCount,
+      reservedCount: srv.reservedCount,
+      availableCount: srv.availableCount,
+    }
+  })
+}
+
+function upsertOrderInList(order: RegistrationOrder): void {
+  const idx = orders.value.findIndex((o) => o.orderId === order.orderId)
+  if (idx >= 0) {
+    orders.value[idx] = order
+  } else {
+    orders.value.unshift(order)
+  }
+}
+
 function ensureInitialized(): void {
   if (initialized) return
   initialized = true
+
+  // Restore any active buyer order saved in this tab session so refresh is effortless
+  const cachedOrder = readSessionJson<RegistrationOrder | null>(SESSION_KEYS.activeOrder, null)
+  if (cachedOrder) {
+    upsertOrderInList(cachedOrder)
+  }
 
   if (typeof window !== 'undefined') {
     intervalHandle = globalThis.setInterval(() => {
@@ -259,17 +257,18 @@ function ensureInitialized(): void {
         adminSessionExpiresAt.value !== null &&
         currentNow > adminSessionExpiresAt.value
       ) {
-        logoutAdmin()
-      }
-      sweepExpiredPendingOrders(currentNow)
-      if (isSalesOpen.value && waitlist.value.some((w) => !w.notifiedAt)) {
-        notifyWaitlistNow()
+        void logoutAdmin()
       }
     }, 1000)
 
-    window.addEventListener('hashchange', () => {
+    const syncPortalFromUrl = () => {
       portalMode.value = readHashPortalMode()
-    })
+    }
+    window.addEventListener('hashchange', syncPortalFromUrl)
+    window.addEventListener('popstate', syncPortalFromUrl)
+
+    // Immediately pull live server quotas & pricing
+    void refreshPublicState()
   }
 }
 
@@ -283,121 +282,103 @@ export function stopStoreClock(): void {
 
 const effectiveNowMs = computed<number>(() => simulatedNowMs.value ?? nowMs.value)
 const pricingState = computed(() => resolveActiveTier(tiers.value, effectiveNowMs.value))
+
+function getCategorySalesStatus(categoryId: RaceCategoryId): EffectiveSalesStatus {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  return resolveCategorySalesStatus(
+    cat,
+    salesMode.value,
+    pricingState.value.phase,
+    effectiveNowMs.value,
+    pricingState.value.activeTier,
+  )
+}
+
 const effectiveSalesStatus = computed<EffectiveSalesStatus>(() => {
   if (salesMode.value === 'coming_soon') return 'COMING_SOON'
   if (salesMode.value === 'closed') return 'CLOSED'
-  if (salesMode.value === 'open') return 'OPEN'
-  if (pricingState.value.phase === 'COMING_SOON') return 'COMING_SOON'
-  if (pricingState.value.phase === 'ENDED') return 'CLOSED'
-  return 'OPEN'
+  const statuses = categories.value.map((c) => getCategorySalesStatus(c.id))
+  if (statuses.includes('OPEN')) return 'OPEN'
+  if (statuses.includes('COMING_SOON')) return 'COMING_SOON'
+  return 'CLOSED'
 })
 const isSalesOpen = computed<boolean>(() => effectiveSalesStatus.value === 'OPEN')
-const myWaitlistEntry = computed<WaitlistEntry | null>(
-  () => waitlist.value.find((w) => w.id === myWaitlistId.value) ?? waitlist.value[0] ?? null,
-)
-const enabledChannels = computed<BankChannel[]>(() =>
-  pgConfig.value.channels.filter((c) => c.enabled),
-)
 const adminLockoutRemainingSec = computed<number>(() =>
   Math.max(0, Math.ceil((adminLockoutUntilMs.value - nowMs.value) / 1000)),
 )
 
-function persistAll(): void {
-  safeSave(STORAGE_KEYS.orders, orders.value)
-  safeSave(STORAGE_KEYS.categories, categories.value)
-  safeSave(STORAGE_KEYS.tiers, tiers.value)
-  safeSave(STORAGE_KEYS.salesMode, salesMode.value)
-  safeSave(STORAGE_KEYS.waitlist, waitlist.value.slice(0, MAX_WAITLIST_ENTRIES))
-  safeSave(STORAGE_KEYS.broadcast, lastBroadcast.value)
-  safeSave(STORAGE_KEYS.myWaitlistId, myWaitlistId.value)
-  safeSave(STORAGE_KEYS.pgConfig, pgConfig.value)
-  safeSave(STORAGE_KEYS.emailConfig, emailConfig.value)
-  safeSave(STORAGE_KEYS.guardLogs, guardLogs.value.slice(0, MAX_GUARD_LOGS))
-}
-
-function recordGuardEvent(
-  reason: GuardEventLog['reason'],
-  message: string,
-  orderId?: string,
-  idempotencyKey?: string,
-): void {
-  guardLogs.value.unshift({
-    id: `GRD-${Date.now()}-${secureRandomToken(4)}`,
-    timestamp: new Date().toISOString(),
-    reason,
-    orderId,
-    idempotencyKey,
-    message: sanitizeText(message, 220),
-  })
-  if (guardLogs.value.length > MAX_GUARD_LOGS) {
-    guardLogs.value.length = MAX_GUARD_LOGS
-  }
-  safeSave(STORAGE_KEYS.guardLogs, guardLogs.value)
-}
-
-function sweepExpiredPendingOrders(referenceNowMs: number = Date.now()): number {
-  let expiredCount = 0
-  for (let i = 0; i < orders.value.length; i++) {
-    const ord = orders.value[i]
-    if (!ord || ord.payment.status !== 'PENDING') continue
-    if (settlingOrderIds.has(ord.orderId)) continue
-
-    const expiresMs = new Date(ord.payment.expiresAt).getTime()
-    if (Number.isFinite(expiresMs) && referenceNowMs >= expiresMs) {
-      const updatedPayment = applyGatewayWebhook(
-        ord.payment,
-        'EXPIRED',
-        'Batas waktu pembayaran berakhir otomatis. Silakan buat ulang pembayaran baru.',
-      )
-      orders.value[i] = {
-        ...ord,
-        payment: updatedPayment,
-      }
-      expiredCount += 1
-    }
-  }
-
-  if (expiredCount > 0) {
-    persistAll()
-  }
-  return expiredCount
-}
-
-/**
- * Counts seats currently held by active (unexpired) `PENDING` orders + in-flight requests per category.
- */
-function getReservedPendingCount(
-  categoryId: RaceCategoryId,
-  referenceNowMs: number = Date.now(),
-): number {
-  let reserved = inFlightReservedSeats[categoryId] ?? 0
-  for (const ord of orders.value) {
-    if (ord.payment.status !== 'PENDING') continue
-    const expMs = new Date(ord.payment.expiresAt).getTime()
-    if (expMs <= referenceNowMs) continue
-    for (const p of ord.participants) {
-      if ((p.categoryId ?? ord.categoryId) === categoryId) {
-        reserved += 1
-      }
-    }
-  }
-  return reserved
-}
-
-function getAvailableQuota(
-  categoryId: RaceCategoryId,
-  referenceNowMs: number = Date.now(),
-): number {
+function getCategoryQuotaCap(categoryId: RaceCategoryId): number {
   const cat = categories.value.find((c) => c.id === categoryId)
   if (!cat) return 0
-  const reserved = getReservedPendingCount(categoryId, referenceNowMs)
-  return Math.max(0, cat.quota - cat.registeredCount - reserved)
+  if (categoryId === 'funrun') {
+    const waveCap = Number(pricingState.value.activeTier.waveQuota) || 0
+    if (waveCap > 0 && cat.quota >= waveCap) return waveCap
+  }
+  return cat.quota
+}
+
+function getReservedPendingCount(categoryId: RaceCategoryId): number {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  if (!cat) return 0
+  if (categoryId === 'funrun') {
+    const t = pricingState.value.activeTier
+    const waveCap = Number(t.waveQuota) || 0
+    if (waveCap > 0 && cat.quota >= waveCap && typeof t.waveReservedCount === 'number') {
+      return t.waveReservedCount
+    }
+  }
+  return cat.reservedCount ?? 0
+}
+
+function getAvailableQuota(categoryId: RaceCategoryId): number {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  if (!cat) return 0
+  const catAvailable =
+    typeof cat.availableCount === 'number'
+      ? Math.max(0, cat.availableCount)
+      : Math.max(0, cat.quota - cat.registeredCount - (cat.reservedCount ?? 0))
+  if (categoryId === 'funrun') {
+    const t = pricingState.value.activeTier
+    const waveCap = Number(t.waveQuota) || 0
+    if (waveCap > 0 && typeof t.waveAvailableCount === 'number') {
+      return Math.min(catAvailable, Math.max(0, t.waveAvailableCount))
+    }
+  }
+  return catAvailable
+}
+
+function clearAdminOrdersFromPublicMemory(): void {
+  const active = readSessionJson<RegistrationOrder | null>(SESSION_KEYS.activeOrder, null)
+  orders.value = active ? [active] : []
+}
+
+function clearNonPendingSessionOrder(): boolean {
+  const saved = getActiveSessionOrder()
+  const isUnexpiredPending =
+    saved?.payment.status === 'PENDING_PROOF' &&
+    new Date(saved.payment.expiresAt).getTime() > Date.now()
+
+  // Allow buyers who already uploaded proof or finished/failed an order to start cleanly via CTAs
+  if (saved && !isUnexpiredPending) {
+    saveActiveOrder(null)
+    clearAdminOrdersFromPublicMemory()
+    rotateCheckoutIdempotencyKey()
+    registrationResetTick.value += 1
+    return true
+  }
+  return false
 }
 
 function switchPortal(mode: PortalMode): void {
   portalMode.value = mode
+  if (mode === 'buyer') {
+    clearAdminOrdersFromPublicMemory()
+  }
   if (typeof window !== 'undefined') {
     const targetHash = mode === 'admin' ? '#/admin' : '#/'
+    if (mode === 'buyer' && window.location.pathname.toLowerCase().startsWith('/admin')) {
+      window.history.replaceState(null, '', '/')
+    }
     if (window.location.hash !== targetHash) {
       window.location.hash = targetHash
     }
@@ -417,21 +398,393 @@ function startRegistration(categoryId?: RaceCategoryId): void {
   if (categoryId) {
     preselectedCategoryId.value = categoryId
   }
+  clearNonPendingSessionOrder()
   setBuyerView('register')
+  void refreshPublicState()
 }
 
+function openRegistrationTab(): void {
+  clearNonPendingSessionOrder()
+  setBuyerView('register')
+  void refreshPublicState()
+}
+
+// --- Public Server API Sync ---
+function applyLockedPaymentInfo(serverPaymentInfo?: PaymentInfoConfig): void {
+  paymentInfo.value = {
+    ...DEFAULT_PAYMENT_INFO,
+    ...(serverPaymentInfo ?? {}),
+    qrisImageUrl: OFFICIAL_QRIS_IMAGE_URL,
+    qrisSha256: OFFICIAL_QRIS_SHA256,
+    qrisMerchantName: OFFICIAL_QRIS_MERCHANT,
+  }
+}
+async function refreshPublicState(): Promise<void> {
+  if (typeof window === 'undefined' && !customTransport) return
+  isSyncingPublic.value = true
+  try {
+    const res = await apiFetch('/api/tickets', { method: 'GET' })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      storageMode?: 'supabase' | 'memory'
+      salesMode?: SalesMode
+      tiers?: PricingTier[]
+      categories?: ServerCategorySummary[]
+      giveaway?: GiveawayPublicInfo
+      paymentInfo?: PaymentInfoConfig
+    }
+    if (res.ok && data.ok) {
+      if (data.storageMode) storageMode.value = data.storageMode
+      if (data.salesMode) salesMode.value = data.salesMode
+      if (Array.isArray(data.tiers) && data.tiers.length > 0) tiers.value = data.tiers
+      if (Array.isArray(data.categories)) mergeServerCategories(data.categories)
+      if (data.giveaway) giveaway.value = { ...giveaway.value, ...data.giveaway }
+      if (data.paymentInfo) applyLockedPaymentInfo(data.paymentInfo)
+    }
+  } catch {
+    // keep last known snapshot on transient network drop
+  } finally {
+    isSyncingPublic.value = false
+  }
+}
+
+export function generateIdempotencyKey(): string {
+  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${secureRandomToken(8)}`
+}
+
+function getOrCreateCheckoutIdempotencyKey(): string {
+  if (!hasSessionStorage()) return generateIdempotencyKey()
+  try {
+    const existing = globalThis.sessionStorage.getItem(SESSION_KEYS.checkoutIdempKey)
+    if (existing && /^IDEMP-JTR-[A-Z0-9-]+$/.test(existing)) return existing
+    const fresh = generateIdempotencyKey()
+    globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
+    return fresh
+  } catch {
+    return generateIdempotencyKey()
+  }
+}
+
+function rotateCheckoutIdempotencyKey(): string {
+  const fresh = generateIdempotencyKey()
+  if (hasSessionStorage()) {
+    try {
+      globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
+    } catch {
+      // ignore
+    }
+  }
+  return fresh
+}
+
+function saveActiveOrder(order: RegistrationOrder | null): void {
+  writeSessionJson(SESSION_KEYS.activeOrder, order)
+  if (order) {
+    upsertOrderInList(order)
+  }
+}
+
+function getActiveSessionOrder(): RegistrationOrder | null {
+  const saved = readSessionJson<RegistrationOrder | null>(SESSION_KEYS.activeOrder, null)
+  if (!saved) return null
+  return orders.value.find((o) => o.orderId === saved.orderId) ?? saved
+}
+
+function getOrderById(orderId: string): RegistrationOrder | null {
+  return orders.value.find((o) => o.orderId === orderId) ?? null
+}
+
+function canCancelHold(orderId: string): boolean {
+  return Boolean(getHoldSecret(orderId))
+}
+
+/**
+ * Atomic server-side Ticket War checkout triggered immediately when the buyer clicks
+ * "Lanjut ke Pembayaran" (locks adult Fun Run 5K and/or child Kids Dash 1K seats for 10m).
+ */
+async function checkoutAndLockSeats(params: {
+  buyer: BuyerContact
+  participants: ParticipantBio[]
+  waiverAccepted: boolean
+  preferredMethod?: ManualPaymentMethod
+  idempotencyKey: string
+}): Promise<CreateOrderResult> {
+  if (!params.waiverAccepted) {
+    throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
+  }
+  if (params.participants.length < 1 || params.participants.length > MAX_TICKETS_PER_ORDER) {
+    throw new Error(`Maksimal pembelian adalah ${MAX_TICKETS_PER_ORDER} tiket per pemesanan.`)
+  }
+
+  isSubmittingCheckout.value = true
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'checkout',
+        idempotencyKey: params.idempotencyKey,
+        preferredMethod: 'qris_statis',
+        buyer: {
+          fullName: sanitizeText(params.buyer.fullName, 80),
+          email: sanitizeEmail(params.buyer.email),
+          phone: sanitizePhoneDigits(params.buyer.phone),
+        },
+        participants: params.participants,
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      resumed?: boolean
+      order?: RegistrationOrder
+      holdSecret?: string
+      existingOrder?: RegistrationOrder
+      code?: string
+      error?: string
+    }
+
+    await refreshPublicState()
+
+    if (res.ok && data.ok && data.order) {
+      if (data.holdSecret) {
+        saveHoldSecret(data.order.orderId, data.holdSecret)
+      }
+      saveActiveOrder(data.order)
+      return {
+        order: data.order,
+        resumed: Boolean(data.resumed),
+        holdSecret: data.holdSecret,
+        guardMessage: data.resumed
+          ? `Melanjutkan pesanan aktif Anda (${data.order.bookingCode}) agar tidak terjadi pemesanan ganda.`
+          : undefined,
+      }
+    }
+
+    throw new Error(data.error || 'Gagal mengunci kuota tiket. Silakan coba lagi.')
+  } finally {
+    isSubmittingCheckout.value = false
+  }
+}
+
+async function uploadOrderPaymentProof(params: {
+  orderId: string
+  bookingCode: string
+  paymentMethod: ManualPaymentMethod
+  fileBase64: string
+  senderName?: string
+  note?: string
+}): Promise<{ ok: boolean; order?: RegistrationOrder; message: string }> {
+  isUploadingProof.value = true
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'upload_proof',
+        orderId: params.orderId,
+        bookingCode: params.bookingCode,
+        paymentMethod: 'qris_statis',
+        fileBase64: params.fileBase64,
+        senderName: sanitizeText(params.senderName ?? '', 80),
+        note: sanitizeText(params.note ?? '', 160),
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      error?: string
+    }
+
+    await refreshPublicState()
+
+    if (res.ok && data.ok && data.order) {
+      removeHoldSecret(data.order.orderId)
+      saveActiveOrder(data.order)
+      rotateCheckoutIdempotencyKey()
+      return {
+        ok: true,
+        order: data.order,
+        message:
+          'Bukti pembayaran berhasil dikirim! Kuota tiket Anda aman terkunci menunggu verifikasi panitia.',
+      }
+    }
+
+    return {
+      ok: false,
+      message: data.error || 'Gagal mengunggah bukti pembayaran.',
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Koneksi terputus saat mengunggah bukti.',
+    }
+  } finally {
+    isUploadingProof.value = false
+  }
+}
+
+async function claimGiveawayCode(params: {
+  orderId: string
+  bookingCode: string
+  promoCode: string
+  senderName?: string
+}): Promise<{ ok: boolean; order?: RegistrationOrder; message: string }> {
+  isUploadingProof.value = true
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'claim_giveaway',
+        orderId: params.orderId,
+        bookingCode: params.bookingCode,
+        promoCode: sanitizeText(params.promoCode, 24).toUpperCase(),
+        senderName: sanitizeText(params.senderName ?? '', 80),
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      error?: string
+    }
+
+    await refreshPublicState()
+
+    if (res.ok && data.ok && data.order) {
+      removeHoldSecret(data.order.orderId)
+      saveActiveOrder(data.order)
+      rotateCheckoutIdempotencyKey()
+      return {
+        ok: true,
+        order: data.order,
+        message: 'Kode referal berhasil diklaim! Menunggu persetujuan panitia untuk penerbitan E-Ticket.',
+      }
+    }
+
+    return {
+      ok: false,
+      message: data.error || 'Gagal memproses kode referal.',
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Koneksi terputus saat memproses kode referal.',
+    }
+  } finally {
+    isUploadingProof.value = false
+  }
+}
+
+async function cancelActiveHold(
+  orderId: string,
+  bookingCode: string,
+): Promise<{ ok: boolean; message: string }> {
+  const holdSecret = getHoldSecret(orderId)
+  if (!holdSecret) {
+    return { ok: false, message: 'Kunci kuota hanya dapat dibatalkan dari sesi pembuat pesanan.' }
+  }
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'cancel_hold',
+        orderId,
+        bookingCode,
+        holdSecret,
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    if (res.ok && data.ok) {
+      removeHoldSecret(orderId)
+      saveActiveOrder(null)
+      rotateCheckoutIdempotencyKey()
+      await refreshPublicState()
+      return { ok: true, message: 'Kunci slot dibatalkan. Anda dapat mengubah pesanan sekarang.' }
+    }
+    return { ok: false, message: data.error || 'Gagal membatalkan kunci slot.' }
+  } catch {
+    return { ok: false, message: 'Gagal terhubung ke server untuk membatalkan kunci slot.' }
+  }
+}
+
+async function lookupOrdersFromServer(query: string): Promise<RegistrationOrder[]> {
+  lastLookupError.value = ''
+  const q = sanitizeText(query, 100)
+  if (q.length < 4) return []
+  try {
+    const res = await apiFetch(`/api/tickets?lookup=${encodeURIComponent(q)}`, { method: 'GET' })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      orders?: RegistrationOrder[]
+      categories?: ServerCategorySummary[]
+      error?: string
+    }
+    if (res.ok && data.ok) {
+      if (Array.isArray(data.categories)) mergeServerCategories(data.categories)
+      const list = Array.isArray(data.orders) ? data.orders : []
+      for (const ord of list) {
+        if (ord.orderId) upsertOrderInList(ord)
+      }
+      return list
+    }
+    lastLookupError.value =
+      data.error ||
+      (res.status === 429
+        ? 'Terlalu banyak permintaan cek status. Tunggu sebentar lalu coba lagi.'
+        : 'Gagal memeriksa status pesanan dari server.')
+    return []
+  } catch {
+    lastLookupError.value = 'Koneksi ke server terputus saat memeriksa status pesanan.'
+    return []
+  }
+}
+
+async function addWaitlistEntry(
+  entry: Omit<WaitlistEntry, 'id' | 'createdAt'>,
+): Promise<WaitlistEntry> {
+  const cleanName = sanitizeText(entry.name, 80)
+  const cleanEmail = sanitizeEmail(entry.email)
+  const cleanPhone = sanitizePhoneDigits(entry.phone)
+  if (cleanName.length < 2) throw new Error('Nama lengkap minimal 2 karakter.')
+  if (!isValidEmail(cleanEmail)) throw new Error('Format email tidak valid.')
+  if (!isValidIndonesianPhone(cleanPhone)) throw new Error('Nomor WhatsApp tidak valid.')
+
+  const res = await apiFetch('/api/tickets', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'waitlist',
+      name: cleanName,
+      email: cleanEmail,
+      phone: cleanPhone,
+      categoryId: entry.categoryId,
+    }),
+  })
+  const data = (await res.json().catch(() => ({}))) as {
+    ok?: boolean
+    entry?: WaitlistEntry
+    error?: string
+  }
+  if (!res.ok || !data.ok || !data.entry) {
+    throw new Error(data.error || 'Gagal menyimpan pendaftaran pengingat.')
+  }
+  myWaitlistEntry.value = data.entry
+  writeSessionJson(SESSION_KEYS.myWaitlist, data.entry)
+  return data.entry
+}
+
+// --- Admin Authentication & Server Orders Management ---
 async function checkAdminSession(): Promise<boolean> {
-  if (typeof window === 'undefined' || typeof fetch !== 'function') {
+  if (typeof window === 'undefined' && !customTransport) {
     isAdminAuthenticated.value = false
     adminSessionExpiresAt.value = null
     return false
   }
-
   isCheckingAdminSession.value = true
   try {
-    const res = await fetch('/api/admin-auth', {
+    const res = await apiFetch('/api/admin-auth', {
       method: 'GET',
-      credentials: 'same-origin',
       headers: { Accept: 'application/json' },
     })
     const data = (await res.json().catch(() => ({}))) as {
@@ -441,6 +794,7 @@ async function checkAdminSession(): Promise<boolean> {
     if (res.ok && data.authenticated) {
       isAdminAuthenticated.value = true
       adminSessionExpiresAt.value = typeof data.expiresAt === 'number' ? data.expiresAt : null
+      await refreshAdminSnapshot()
       return true
     }
     isAdminAuthenticated.value = false
@@ -467,16 +821,12 @@ async function loginAdmin(
       error: `Terlalu banyak percobaan gagal. Coba lagi dalam ${remaining} detik.`,
     }
   }
-
   const cleanPin = sanitizeText(pin, 64)
-  if (!cleanPin) {
-    return { ok: false, error: 'Masukkan PIN Admin terlebih dahulu.' }
-  }
+  if (!cleanPin) return { ok: false, error: 'Masukkan PIN Admin terlebih dahulu.' }
 
   try {
-    const res = await fetch('/api/admin-auth', {
+    const res = await apiFetch('/api/admin-auth', {
       method: 'POST',
-      credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'login', pin: cleanPin }),
     })
@@ -492,27 +842,16 @@ async function loginAdmin(
       isAdminAuthenticated.value = true
       adminSessionExpiresAt.value = typeof data.expiresAt === 'number' ? data.expiresAt : null
       adminLockoutUntilMs.value = 0
+      await refreshAdminSnapshot()
       return { ok: true }
     }
 
     if (typeof data.lockoutSec === 'number' && data.lockoutSec > 0) {
       adminLockoutUntilMs.value = Date.now() + data.lockoutSec * 1000
-      recordGuardEvent(
-        'RATE_LIMIT_LOCK',
-        `Terlalu banyak percobaan PIN Admin gagal. Login dikunci selama ${data.lockoutSec} detik.`,
-      )
     }
-
-    return {
-      ok: false,
-      lockoutSec: data.lockoutSec,
-      error: data.error || 'PIN Admin tidak sesuai.',
-    }
+    return { ok: false, lockoutSec: data.lockoutSec, error: data.error || 'PIN Admin tidak sesuai.' }
   } catch {
-    return {
-      ok: false,
-      error: 'Gagal terhubung ke server autentikasi Admin. Pastikan server API berjalan.',
-    }
+    return { ok: false, error: 'Gagal terhubung ke server autentikasi Admin.' }
   }
 }
 
@@ -520,732 +859,296 @@ async function logoutAdmin(): Promise<void> {
   isAdminAuthenticated.value = false
   adminSessionExpiresAt.value = null
   simulatedNowMs.value = null
-  if (typeof window !== 'undefined' && typeof fetch === 'function') {
-    try {
-      await fetch('/api/admin-auth', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'logout' }),
-      })
-    } catch {
-      // ignore network errors during logout cleanup
-    }
-  }
-}
-
-export function generateIdempotencyKey(): string {
-  return `IDEMP-JTR-${Date.now().toString(36).toUpperCase()}-${secureRandomToken(8)}`
-}
-
-function getOrCreateCheckoutIdempotencyKey(): string {
-  if (!hasSessionStorage()) return generateIdempotencyKey()
+  clearAdminOrdersFromPublicMemory()
   try {
-    const existing = globalThis.sessionStorage.getItem(SESSION_KEYS.checkoutIdempKey)
-    if (existing && /^IDEMP-JTR-[A-Z0-9-]+$/.test(existing)) return existing
-    const fresh = generateIdempotencyKey()
-    globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
-    return fresh
-  } catch {
-    return generateIdempotencyKey()
-  }
-}
-
-function rotateCheckoutIdempotencyKey(): string {
-  const fresh = generateIdempotencyKey()
-  if (hasSessionStorage()) {
-    try {
-      globalThis.sessionStorage.setItem(SESSION_KEYS.checkoutIdempKey, fresh)
-      globalThis.sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
-    } catch {
-      // ignore
-    }
-  }
-  return fresh
-}
-
-function saveActiveOrderId(orderId: string | null): void {
-  if (!hasSessionStorage()) return
-  try {
-    if (orderId) {
-      globalThis.sessionStorage.setItem(SESSION_KEYS.activeOrderId, orderId)
-    } else {
-      globalThis.sessionStorage.removeItem(SESSION_KEYS.activeOrderId)
-    }
+    await apiFetch('/api/admin-auth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'logout' }),
+    })
   } catch {
     // ignore
   }
 }
 
-function getOrderById(orderId: string): RegistrationOrder | null {
-  if (!orderId) return null
-  return orders.value.find((o) => o.orderId === orderId) ?? null
-}
-
-function getActiveSessionOrder(): RegistrationOrder | null {
-  if (!hasSessionStorage()) return null
+async function refreshAdminSnapshot(opts?: { preserveConfigEdits?: boolean }): Promise<void> {
   try {
-    const activeId = globalThis.sessionStorage.getItem(SESSION_KEYS.activeOrderId)
-    if (!activeId) return null
-    return getOrderById(activeId)
+    const res = await apiFetch('/api/admin-orders', { method: 'GET' })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      storageMode?: 'supabase' | 'memory'
+      salesMode?: SalesMode
+      tiers?: PricingTier[]
+      categories?: ServerCategorySummary[]
+      giveaway?: GiveawayPublicInfo
+      orders?: RegistrationOrder[]
+      waitlist?: WaitlistEntry[]
+      paymentInfo?: PaymentInfoConfig
+    }
+    if (res.ok && data.ok) {
+      if (data.storageMode) storageMode.value = data.storageMode
+      if (data.salesMode) salesMode.value = data.salesMode
+      if (!opts?.preserveConfigEdits) {
+        if (Array.isArray(data.tiers) && data.tiers.length > 0) tiers.value = data.tiers
+        if (Array.isArray(data.categories)) mergeServerCategories(data.categories)
+      }
+      if (data.giveaway) giveaway.value = { ...giveaway.value, ...data.giveaway }
+      if (Array.isArray(data.orders)) orders.value = data.orders
+      if (Array.isArray(data.waitlist)) waitlist.value = data.waitlist
+      if (data.paymentInfo) applyLockedPaymentInfo(data.paymentInfo)
+    }
   } catch {
-    return null
+    // ignore transient drops
   }
 }
 
-function buildBuyerFingerprint(
-  buyer: BuyerContact,
-  categoryBreakdownKey: string,
-): string {
-  const email = sanitizeEmail(buyer.email)
-  const phone = sanitizePhoneDigits(buyer.phone)
-  return `${email}|${phone}|${categoryBreakdownKey}`
-}
-
-function allocateUniqueOrderId(): string {
-  const existingIds = new Set(orders.value.map((o) => o.orderId))
-  while (true) {
-    orderSequenceCounter += 1
-    const candidate = `JTR-2027-${orderSequenceCounter}-${secureRandomToken(2)}`
-    if (!existingIds.has(candidate)) {
-      return candidate
+async function adminApproveOrder(orderId: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'approve', orderId }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      error?: string
     }
-  }
-}
-
-function allocateUniqueBookingCode(): string {
-  const existingCodes = new Set(orders.value.map((o) => o.bookingCode))
-  while (true) {
-    const candidate = `JTR-${secureRandomToken(6)}`
-    if (!existingCodes.has(candidate)) {
-      return candidate
-    }
-  }
-}
-
-function sanitizeParticipantBio(
-  p: ParticipantBio,
-  fallbackCategoryId: RaceCategoryId,
-  fallbackBuyer: BuyerContact,
-  activeTier: PricingTier,
-): ParticipantBio {
-  const catId = p.categoryId ?? fallbackCategoryId
-  const catObj = categories.value.find((c) => c.id === catId)
-  const fullName = sanitizeText(p.fullName, 80)
-  const rawBib = p.bibName ? sanitizeBibName(p.bibName) : sanitizeBibName(fullName)
-  const cleanEmail = sanitizeEmail(p.email) || sanitizeEmail(fallbackBuyer.email)
-  const cleanPhone = sanitizePhoneDigits(p.phone) || sanitizePhoneDigits(fallbackBuyer.phone)
-
-  return {
-    ...p,
-    categoryId: catId,
-    categoryName: catObj?.name ?? (catId === 'kiddash' ? 'Kids Dash (Anak-anak)' : 'Fun Run (Dewasa)'),
-    unitPrice: getCategoryPrice(activeTier, catId),
-    fullName,
-    bibName: rawBib || 'RUNNER',
-    email: cleanEmail,
-    phone: cleanPhone,
-    emergencyName: sanitizeText(p.emergencyName, 80) || sanitizeText(fallbackBuyer.fullName, 80),
-    emergencyPhone: sanitizePhoneDigits(p.emergencyPhone) || cleanPhone,
-  }
-}
-
-/**
- * Generates sequential, strictly collision-free BIB numbers (`FR-1001..`, `KD-2001..`)
- * AND individual E-Ticket numbers (`ETK-...-01`) per participant category!
- */
-function assignBibAndTicketNumbersForOrder(order: RegistrationOrder): ParticipantBio[] {
-  const usedBibsByCat: Record<RaceCategoryId, Set<string>> = {
-    funrun: new Set<string>(),
-    kiddash: new Set<string>(),
-  }
-  const highestByCat: Record<RaceCategoryId, number> = {
-    funrun: (categories.value.find((c) => c.id === 'funrun')?.bibStartNumber ?? 1001) - 1,
-    kiddash: (categories.value.find((c) => c.id === 'kiddash')?.bibStartNumber ?? 2001) - 1,
-  }
-
-  for (const existing of orders.value) {
-    for (const p of existing.participants) {
-      if (!p.assignedBibNumber) continue
-      const pCat = p.categoryId ?? existing.categoryId
-      usedBibsByCat[pCat].add(p.assignedBibNumber)
-      const parts = p.assignedBibNumber.split('-')
-      const numPart = Number(parts[1])
-      if (!Number.isNaN(numPart) && numPart > highestByCat[pCat]) {
-        highestByCat[pCat] = numPart
-      }
-    }
-  }
-
-  const orderDigits = order.orderId.replace(/\D/g, '').slice(-6) || '202701'
-
-  return order.participants.map((p, idx) => {
-    const pCat = p.categoryId ?? order.categoryId
-    const catConfig = categories.value.find((c) => c.id === pCat)
-    const prefix = catConfig?.bibPrefix ?? (pCat === 'kiddash' ? 'KD' : 'FR')
-
-    let bib = p.assignedBibNumber ?? ''
-    if (!bib) {
-      do {
-        highestByCat[pCat] += 1
-        bib = `${prefix}-${highestByCat[pCat]}`
-      } while (usedBibsByCat[pCat].has(bib))
-      usedBibsByCat[pCat].add(bib)
-    }
-
-    const seq = String(idx + 1).padStart(2, '0')
-    const ticketNumber = p.ticketNumber ?? `ETK-${orderDigits}-${seq}`
-    const qrPayload =
-      p.ticketQrPayload ??
-      `JTOWN2027|BOOK:${order.bookingCode}|ETK:${ticketNumber}|BIB:${bib}|NAME:${p.bibName}`
-
-    return {
-      ...p,
-      categoryId: pCat,
-      assignedBibNumber: bib,
-      ticketNumber,
-      ticketQrPayload: qrPayload,
-    }
-  })
-}
-
-function buildImmediateETicketRecord(order: RegistrationOrder): ETicketRecord {
-  const primaryRecipient = sanitizeEmail(order.buyer.email)
-  const ccSet = new Set<string>()
-  for (const p of order.participants) {
-    const pMail = sanitizeEmail(p.email)
-    if (isValidEmail(pMail) && pMail !== primaryRecipient) {
-      ccSet.add(pMail)
-    }
-  }
-  const ccEmails = Array.from(ccSet)
-  const subject = `[E-Ticket Resmi] ${DEFAULT_EVENT_INFO.brandName} — Kode Booking ${order.bookingCode} (${order.participants.length} Tiket)`
-  const emailHtml = buildETicketEmailHtml(order)
-  const isBrowserRuntime = typeof window !== 'undefined'
-  const sentAt = new Date().toISOString()
-
-  return {
-    bookingCode: order.bookingCode,
-    status: isBrowserRuntime || emailConfig.value.mode === 'production' ? 'SENDING' : 'SENT',
-    recipientEmail: primaryRecipient,
-    ccEmails,
-    subject,
-    messageId: `ETK-MAIL-${order.bookingCode}-${secureRandomToken(4)}`,
-    sentAt: isBrowserRuntime || emailConfig.value.mode === 'production' ? undefined : sentAt,
-    attempts: 1,
-    deliveryMode: isBrowserRuntime ? 'smtp_relay' : 'sandbox_outbox',
-    lastNote: isBrowserRuntime
-      ? `Sedang mengirim E-Ticket ke ${primaryRecipient}...`
-      : `E-Ticket resmi (${order.participants.length} tiket) otomatis terkirim ke ${primaryRecipient}${ccEmails.length > 0 ? ` (+${ccEmails.length} email peserta)` : ''}.`,
-    emailHtml,
-  }
-}
-
-function summarizeCategoryCounts(counts: Record<RaceCategoryId, number>): string {
-  const parts: string[] = []
-  if (counts.funrun > 0) {
-    parts.push(counts.funrun === 1 ? 'Fun Run (Dewasa)' : `${counts.funrun}x Fun Run (Dewasa)`)
-  }
-  if (counts.kiddash > 0) {
-    parts.push(
-      counts.kiddash === 1 ? 'Kids Dash (Anak-anak)' : `${counts.kiddash}x Kids Dash (Anak-anak)`,
-    )
-  }
-  return parts.join(' + ') || 'Fun Run (Dewasa)'
-}
-
-/**
- * Creates a multi-ticket / multi-passenger booking (up to 10 tickets with distinct names & categories)
- * for 1 Buyer/Booker, protected against double-clicks, idempotency replays, and quota overbooking.
- */
-async function createOrderAndPayment(params: {
-  categoryId: RaceCategoryId
-  buyer?: BuyerContact
-  participants: ParticipantBio[]
-  waiverAccepted: boolean
-  channel: BankChannel
-  idempotencyKey: string
-  cardLast4?: string
-}): Promise<CreateOrderResult> {
-  if (!isSalesOpen.value) {
-    throw new Error(
-      effectiveSalesStatus.value === 'COMING_SOON'
-        ? 'Penjualan tiket masih Coming Soon dan belum dibuka.'
-        : 'Penjualan tiket sudah ditutup.',
-    )
-  }
-
-  if (!params.waiverAccepted) {
-    throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
-  }
-
-  if (params.participants.length < 1 || params.participants.length > MAX_TICKETS_PER_ORDER) {
-    throw new Error(
-      `Jumlah tiket per pemesanan harus antara 1 hingga ${MAX_TICKETS_PER_ORDER} peserta.`,
-    )
-  }
-
-  const nowEpoch = Date.now()
-  sweepExpiredPendingOrders(nowEpoch)
-
-  const activeResolution = pricingState.value
-  const lockedTier = activeResolution.activeTier
-
-  const rawLead = params.participants[0]
-  const resolvedBuyer: BuyerContact = {
-    fullName: sanitizeText(params.buyer?.fullName ?? rawLead?.fullName ?? '', 80),
-    email: sanitizeEmail(params.buyer?.email ?? rawLead?.email ?? ''),
-    phone: sanitizePhoneDigits(params.buyer?.phone ?? rawLead?.phone ?? ''),
-  }
-
-  const sanitizedParticipants = params.participants.map((p) =>
-    sanitizeParticipantBio(p, params.categoryId, resolvedBuyer, lockedTier),
-  )
-
-  const requestedByCat: Record<RaceCategoryId, number> = { funrun: 0, kiddash: 0 }
-  for (const p of sanitizedParticipants) {
-    requestedByCat[p.categoryId ?? params.categoryId] += 1
-  }
-
-  const breakdownKey = `FR:${requestedByCat.funrun}|KD:${requestedByCat.kiddash}`
-  const fingerprint = buildBuyerFingerprint(resolvedBuyer, breakdownKey)
-
-  // Layer 1: Per-key & per-buyer in-flight double-click guard
-  if (
-    inFlightIdempotencyKeys.has(params.idempotencyKey) ||
-    inFlightFingerprints.has(fingerprint)
-  ) {
-    recordGuardEvent(
-      'IN_FLIGHT_CLICK',
-      'Klik ganda terdeteksi saat pemesanan peserta yang sama sedang diproses. Permintaan kedua diblokir.',
-      undefined,
-      params.idempotencyKey,
-    )
-    const existing = orders.value.find((o) => o.idempotencyKey === params.idempotencyKey)
-    if (existing) {
+    if (res.ok && data.ok && data.order) {
+      upsertOrderInList(data.order)
+      await refreshPublicState()
       return {
-        order: existing,
-        blockedDuplicate: true,
-        guardMessage:
-          'Permintaan pembayaran sedang diproses. Tombol dikunci untuk mencegah pemotongan saldo ganda.',
+        ok: true,
+        message: `Pesanan ${data.order.bookingCode} disetujui! BIB & E-Ticket diterbitkan (${data.order.eticket?.lastNote ?? 'siap diunduh'}).`,
       }
     }
-    throw new Error(
-      'Pemesanan Anda sedang diproses, mohon tunggu sebentar agar tidak terjadi pembayaran ganda.',
-    )
-  }
-
-  // Layer 2: Idempotency key check against existing orders
-  const byIdemp = orders.value.find((o) => o.idempotencyKey === params.idempotencyKey)
-  if (byIdemp) {
-    recordGuardEvent(
-      'IDEMPOTENCY_HIT',
-      `Idempotency Key ${params.idempotencyKey} sudah dipakai pada ${byIdemp.orderId}. Tagihan lama dikembalikan tanpa membuat tagihan baru.`,
-      byIdemp.orderId,
-      params.idempotencyKey,
-    )
-    saveActiveOrderId(byIdemp.orderId)
-    return {
-      order: byIdemp,
-      blockedDuplicate: true,
-      guardMessage:
-        byIdemp.payment.status === 'PAID'
-          ? `Order ${byIdemp.orderId} sudah LUNAS dan E-Ticket telah dikirim ke ${byIdemp.buyer.email}.`
-          : `Tagihan aktif ${byIdemp.orderId} sudah tersedia. Menampilkan transaksi yang sama tanpa membuat tagihan baru.`,
-    }
-  }
-
-  // Layer 3: Active unexpired PENDING duplicate check by buyer fingerprint
-  const activePending = orders.value.find((o) => {
-    if (o.buyerFingerprint !== fingerprint) return false
-    if (o.payment.status !== 'PENDING') return false
-    return new Date(o.payment.expiresAt).getTime() > nowEpoch
-  })
-
-  if (activePending) {
-    recordGuardEvent(
-      'ACTIVE_PENDING_ORDER',
-      `Pemesan dengan kontak sama masih memiliki tagihan PENDING aktif (${activePending.orderId}). Tagihan baru diblokir.`,
-      activePending.orderId,
-      params.idempotencyKey,
-    )
-    saveActiveOrderId(activePending.orderId)
-    return {
-      order: activePending,
-      blockedDuplicate: true,
-      guardMessage: `Anda masih memiliki tagihan aktif (${activePending.orderId}) yang belum dibayar. Sistem mengalihkan ke tagihan tersebut agar tidak terjadi pembayaran ganda.`,
-    }
-  }
-
-  // Layer 4: Atomic Quota & Pending Reservation Guard per category
-  for (const catId of ['funrun', 'kiddash'] as const) {
-    const needed = requestedByCat[catId]
-    if (needed <= 0) continue
-    const cat = categories.value.find((c) => c.id === catId)
-    if (!cat) {
-      throw new Error('Kategori tiket tidak ditemukan.')
-    }
-    const availableSeats = getAvailableQuota(catId, nowEpoch)
-    if (needed > availableSeats) {
-      recordGuardEvent(
-        'QUOTA_RESERVATION_GUARD',
-        `Permintaan ${needed} tiket ${cat.name} ditolak karena sisa slot tersedia tinggal ${availableSeats}.`,
-        undefined,
-        params.idempotencyKey,
-      )
-      throw new Error(
-        availableSeats <= 0
-          ? `Mohon maaf, kuota kategori ${cat.name} sudah penuh (termasuk tagihan aktif peserta lain).`
-          : `Sisa kuota tersedia untuk ${cat.name} tinggal ${availableSeats} tiket.`,
-      )
-    }
-  }
-
-  // Synchronously lock buyer + idempotency key + per-category seat reservations BEFORE any `await`
-  inFlightIdempotencyKeys.add(params.idempotencyKey)
-  inFlightFingerprints.add(fingerprint)
-  inFlightReservedSeats.funrun += requestedByCat.funrun
-  inFlightReservedSeats.kiddash += requestedByCat.kiddash
-  isPaymentLocked.value = inFlightIdempotencyKeys.size > 0
-
-  const orderId = allocateUniqueOrderId()
-  const bookingCode = allocateUniqueBookingCode()
-
-  try {
-    const quantity = sanitizedParticipants.length
-    const subtotal = sanitizedParticipants.reduce(
-      (sum, p) => sum + (p.unitPrice ?? getCategoryPrice(lockedTier, p.categoryId ?? params.categoryId)),
-      0,
-    )
-    const primaryCatId: RaceCategoryId =
-      requestedByCat.funrun >= requestedByCat.kiddash ? 'funrun' : 'kiddash'
-    const categorySummary = summarizeCategoryCounts(requestedByCat)
-    const unitPriceRepresentative = Math.round(subtotal / quantity)
-
-    const paymentSession = await createPaymentSession(
-      {
-        orderId,
-        idempotencyKey: params.idempotencyKey,
-        amount: subtotal,
-        channel: params.channel,
-        customerName: resolvedBuyer.fullName || 'Pemesan Tiket',
-        customerEmail: resolvedBuyer.email || 'info@jtown.id',
-        customerPhone: resolvedBuyer.phone || '081200000000',
-        description: `Booking ${bookingCode} — ${categorySummary} (${lockedTier.name})`,
-        cardLast4: params.cardLast4,
-      },
-      pgConfig.value,
-    )
-
-    const newOrder: RegistrationOrder = {
-      orderId,
-      bookingCode,
-      idempotencyKey: params.idempotencyKey,
-      buyerFingerprint: fingerprint,
-      buyer: resolvedBuyer,
-      createdAt: new Date().toISOString(),
-      pricingTimestampUsed: new Date(effectiveNowMs.value).toISOString(),
-      categoryId: primaryCatId,
-      categoryName: categorySummary,
-      tierId: lockedTier.id,
-      tierName: lockedTier.name,
-      unitPrice: unitPriceRepresentative,
-      quantity,
-      subtotal,
-      adminFee: paymentSession.adminFee,
-      totalAmount: paymentSession.totalAmount,
-      waiverAccepted: params.waiverAccepted,
-      participants: sanitizedParticipants,
-      payment: paymentSession,
-    }
-
-    orders.value.unshift(newOrder)
-    saveActiveOrderId(newOrder.orderId)
-    persistAll()
-    return {
-      order: newOrder,
-      blockedDuplicate: false,
-    }
-  } finally {
-    inFlightReservedSeats.funrun = Math.max(0, inFlightReservedSeats.funrun - requestedByCat.funrun)
-    inFlightReservedSeats.kiddash = Math.max(
-      0,
-      inFlightReservedSeats.kiddash - requestedByCat.kiddash,
-    )
-    inFlightIdempotencyKeys.delete(params.idempotencyKey)
-    inFlightFingerprints.delete(fingerprint)
-    isPaymentLocked.value = inFlightIdempotencyKeys.size > 0
+    return { ok: false, message: data.error || 'Gagal menyetujui pesanan.' }
+  } catch {
+    return { ok: false, message: 'Gagal terhubung ke server saat menyetujui pesanan.' }
   }
 }
 
-/**
- * Processes Bank Mandiri SNAP BI webhook / settlement transitions:
- * - Issues unique BIB numbers & individual E-Ticket numbers per participant
- * - Automatically generates & dispatches the official E-Ticket email to `order.buyer.email`
- */
-function handlePaymentWebhook(
+async function adminRejectOrder(
   orderId: string,
-  nextStatus: PaymentStatus,
-  note?: string,
-  options?: { paidAmount?: number },
-): { order: RegistrationOrder | null; blocked: boolean; message?: string } {
-  const idx = orders.value.findIndex((o) => o.orderId === orderId)
-  if (idx === -1) return { order: null, blocked: false, message: 'Order ID tidak ditemukan.' }
-
-  const existing = orders.value[idx]
-  if (!existing) return { order: null, blocked: false }
-
-  if (existing.payment.status === 'PAID') {
-    if (nextStatus === 'PAID') {
-      const msg = `Transaksi ${orderId} sudah berstatus LUNAS. Webhook/settlement duplikat diabaikan agar kuota, BIB & E-Ticket tidak terbit ganda.`
-      recordGuardEvent('ALREADY_PAID_LOCK', msg, orderId, existing.idempotencyKey)
-      return { order: existing, blocked: true, message: msg }
-    }
-    const msg = `Transaksi ${orderId} sudah LUNAS dan tidak dapat diubah kembali menjadi ${nextStatus}.`
-    recordGuardEvent('ALREADY_PAID_LOCK', msg, orderId, existing.idempotencyKey)
-    return { order: existing, blocked: true, message: msg }
-  }
-
-  if (
-    nextStatus === 'PAID' &&
-    options?.paidAmount !== undefined &&
-    Math.round(options.paidAmount) !== Math.round(existing.totalAmount)
-  ) {
-    const msg = `Nominal webhook (${options.paidAmount}) tidak sesuai dengan tagihan ${orderId} (${existing.totalAmount}). Settlement ditolak.`
-    recordGuardEvent('WEBHOOK_SECURITY_REJECT', msg, orderId, existing.idempotencyKey)
-    return { order: existing, blocked: true, message: msg }
-  }
-
-  if (settlingOrderIds.has(orderId)) {
-    const msg = `Settlement ${orderId} sedang berjalan — permintaan berulang diblokir.`
-    recordGuardEvent('IN_FLIGHT_CLICK', msg, orderId, existing.idempotencyKey)
-    return { order: existing, blocked: true, message: msg }
-  }
-
-  settlingOrderIds.add(orderId)
+  reason = '',
+): Promise<{ ok: boolean; message: string }> {
   try {
-    const wasExpiredOrFailed =
-      existing.payment.status === 'EXPIRED' || existing.payment.status === 'FAILED'
-
-    const updatedPayment = applyGatewayWebhook(existing.payment, nextStatus, note)
-
-    let updatedParticipants = existing.participants
-    let eticketRecord = existing.eticket
-
-    if (nextStatus === 'PAID') {
-      const alreadyHadBibs = existing.participants.every((p) => Boolean(p.assignedBibNumber))
-      const draftOrder: RegistrationOrder = {
-        ...existing,
-        payment: updatedPayment,
-      }
-      updatedParticipants = assignBibAndTicketNumbersForOrder(draftOrder)
-
-      if (!alreadyHadBibs) {
-        for (const p of updatedParticipants) {
-          const pCatId = p.categoryId ?? existing.categoryId
-          const cat = categories.value.find((c) => c.id === pCatId)
-          if (cat) {
-            cat.registeredCount += 1
-          }
-        }
-      }
-
-      const settledOrderDraft: RegistrationOrder = {
-        ...draftOrder,
-        participants: updatedParticipants,
-      }
-      eticketRecord = buildImmediateETicketRecord(settledOrderDraft)
-
-      // In browser or production mode, always dispatch real email via /api/send-eticket SMTP/Resend relay!
-      if (typeof window !== 'undefined' || emailConfig.value.mode === 'production') {
-        void dispatchETicketEmail(settledOrderDraft, emailConfig.value).then((delivered) => {
-          const targetIdx = orders.value.findIndex((o) => o.orderId === orderId)
-          const currentOrd = targetIdx !== -1 ? orders.value[targetIdx] : undefined
-          if (currentOrd && targetIdx !== -1) {
-            orders.value[targetIdx] = {
-              ...currentOrd,
-              eticket: delivered,
-            }
-            persistAll()
-          }
-        })
-      }
-
-      if (wasExpiredOrFailed) {
-        recordGuardEvent(
-          'LATE_PAID_RECONCILED',
-          `Pembayaran ${orderId} masuk setelah status ${existing.payment.status}. Dana terverifikasi — E-Ticket & BIB tetap diterbitkan otomatis ke ${existing.buyer.email}.`,
-          orderId,
-          existing.idempotencyKey,
-        )
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reject', orderId, reason }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      error?: string
+    }
+    if (res.ok && data.ok && data.order) {
+      upsertOrderInList(data.order)
+      await refreshPublicState()
+      return {
+        ok: true,
+        message: `Pesanan ${data.order.bookingCode} ditolak dan kuota telah dilepas kembali ke publik.`,
       }
     }
-
-    const updatedOrder: RegistrationOrder = {
-      ...existing,
-      participants: updatedParticipants,
-      payment: updatedPayment,
-      eticket: eticketRecord,
-    }
-
-    orders.value[idx] = updatedOrder
-    persistAll()
-    return { order: updatedOrder, blocked: false }
-  } finally {
-    settlingOrderIds.delete(orderId)
+    return { ok: false, message: data.error || 'Gagal menolak pesanan.' }
+  } catch {
+    return { ok: false, message: 'Gagal terhubung ke server saat menolak pesanan.' }
   }
 }
 
-/**
- * Resends (or forwards) the official E-Ticket email for a `PAID` order.
- */
 async function resendOrderETicketEmail(
   orderId: string,
-  overrideRecipientEmail?: string,
-): Promise<{ ok: boolean; message: string; eticket?: ETicketRecord }> {
-  const idx = orders.value.findIndex((o) => o.orderId === orderId)
-  const existing = idx !== -1 ? orders.value[idx] : undefined
-  if (!existing || idx === -1) {
-    return { ok: false, message: 'Pesanan tidak ditemukan.' }
-  }
-  if (existing.payment.status !== 'PAID') {
-    return { ok: false, message: 'E-Ticket hanya diterbitkan setelah pembayaran berstatus LUNAS.' }
-  }
-
-  const delivered = await dispatchETicketEmail(existing, emailConfig.value, {
-    overrideRecipientEmail,
-    forceResend: true,
-  })
-  orders.value[idx] = {
-    ...existing,
-    eticket: delivered,
-  }
-  persistAll()
-  return {
-    ok: delivered.status === 'SENT',
-    message: delivered.lastNote,
-    eticket: delivered,
-  }
-}
-
-async function syncOrderPaymentStatus(orderId: string): Promise<{
-  order: RegistrationOrder | null
-  changed: boolean
-  message: string
-}> {
+  overrideEmail?: string,
+): Promise<{ ok: boolean; message: string }> {
   const existing = getOrderById(orderId)
-  if (!existing) {
-    return {
-      order: null,
-      changed: false,
-      message: 'Nomor pesanan tidak ditemukan.',
+  if (!existing || existing.payment.status !== 'PAID') {
+    return { ok: false, message: 'E-Ticket hanya dapat dikirim untuk pesanan yang sudah disetujui.' }
+  }
+  // Admin portal resends via authenticated admin endpoint; buyer portal calls /api/send-eticket directly
+  if (portalMode.value === 'admin' && isAdminAuthenticated.value) {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'resend_email', orderId, email: overrideEmail }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      message?: string
+      error?: string
     }
+    if (res.ok && data.ok && data.order) {
+      upsertOrderInList(data.order)
+      return { ok: true, message: data.message || 'Email E-Ticket berhasil dikirim ulang.' }
+    }
+    return { ok: false, message: data.error || 'Gagal mengirim ulang email E-Ticket.' }
   }
 
-  if (existing.payment.status === 'PAID') {
-    return {
-      order: existing,
-      changed: false,
-      message: `Pesanan ${orderId} sudah LUNAS dan E-Ticket telah dikirim ke ${existing.buyer.email}.`,
+  // Buyer portal resends strictly via server-verified PAID order endpoint (never client-forged payloads)
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'resend_eticket',
+        orderId: existing.orderId,
+        bookingCode: existing.bookingCode,
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      message?: string
+      error?: string
     }
-  }
-
-  const inquiry = await inquirePaymentSession(
-    orderId,
-    existing.payment,
-    pgConfig.value,
-    Date.now(),
-  )
-
-  if (inquiry.status !== existing.payment.status) {
-    const applied = handlePaymentWebhook(orderId, inquiry.status, inquiry.statusNote)
-    return {
-      order: applied.order,
-      changed: true,
-      message:
-        inquiry.status === 'PAID'
-          ? `Pembayaran ${orderId} terkonfirmasi LUNAS! E-Ticket resmi telah dikirim ke ${existing.buyer.email}.`
-          : inquiry.statusNote,
+    if (res.ok && data.ok && data.order) {
+      upsertOrderInList(data.order)
+      return { ok: true, message: data.message || 'Email E-Ticket berhasil dikirim ulang.' }
     }
-  }
-
-  return {
-    order: existing,
-    changed: false,
-    message:
-      existing.payment.status === 'PENDING'
-        ? 'Tagihan masih menunggu pembayaran. Jika baru saja membayar, silakan cek kembali beberapa detik lagi.'
-        : inquiry.statusNote,
+    return { ok: false, message: data.error || 'Gagal mengirim ulang email E-Ticket.' }
+  } catch {
+    return { ok: false, message: 'Gagal terhubung ke server saat mengirim ulang email E-Ticket.' }
   }
 }
 
-function findOrders(query: string): RegistrationOrder[] {
-  const q = sanitizeText(query, 80).toLowerCase()
-  if (!q) return orders.value
-  const qDigits = sanitizePhoneDigits(query)
-
-  return orders.value.filter((o) => {
-    if (o.orderId.toLowerCase().includes(q)) return true
-    if (o.bookingCode.toLowerCase().includes(q)) return true
-    if (o.buyer.email.toLowerCase().includes(q)) return true
-    if (o.buyer.fullName.toLowerCase().includes(q)) return true
-    if (qDigits.length >= 6 && o.buyer.phone.includes(qDigits)) return true
-    if (o.payment.vaNumber && o.payment.vaNumber.includes(q)) return true
-    return o.participants.some(
-      (p) =>
-        p.email.toLowerCase().includes(q) ||
-        p.fullName.toLowerCase().includes(q) ||
-        p.bibName.toLowerCase().includes(q) ||
-        (p.ticketNumber?.toLowerCase().includes(q) ?? false) ||
-        (qDigits.length >= 6 && p.phone.includes(qDigits)) ||
-        (p.assignedBibNumber?.toLowerCase().includes(q) ?? false),
-    )
-  })
-}
-
-function updateCategoryQuota(categoryId: RaceCategoryId, nextQuota: number): void {
+async function updateCategoryQuota(
+  categoryId: RaceCategoryId,
+  nextQuota: number,
+): Promise<{ ok: boolean; error?: string }> {
   const cat = categories.value.find((c) => c.id === categoryId)
-  if (!cat) return
-  const minAllowed = Math.max(1, cat.registeredCount)
-  cat.quota = Math.max(minAllowed, Math.round(Number(nextQuota) || minAllowed))
-  persistAll()
-}
-
-function updateTier(updated: PricingTier): void {
-  const idx = tiers.value.findIndex((t) => t.id === updated.id)
-  if (idx !== -1) {
-    tiers.value[idx] = {
-      ...updated,
-      name: sanitizeText(updated.name, 48) || 'Tier Tiket',
-      tag: sanitizeText(updated.tag, 24).toUpperCase() || 'TIER',
-      prices: {
-        funrun: Math.max(0, Math.round(Number(updated.prices.funrun) || 0)),
-        kiddash: Math.max(0, Math.round(Number(updated.prices.kiddash) || 0)),
-      },
+  if (!cat) return { ok: false, error: 'Kategori tidak ditemukan.' }
+  const safeQuota = Math.max(cat.registeredCount, Math.round(Number(nextQuota) || 0))
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'update_quota', categoryId, quota: safeQuota }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    if (!res.ok || !data.ok) {
+      await refreshPublicState()
+      return { ok: false, error: data.error || 'Gagal menyimpan kuota ke server.' }
     }
-    persistAll()
+    cat.quota = safeQuota
+    await refreshPublicState()
+    return { ok: true }
+  } catch {
+    await refreshPublicState()
+    return { ok: false, error: 'Gagal terhubung ke server saat menyimpan kuota.' }
   }
 }
 
-function addTier(newTier: PricingTier): void {
-  tiers.value.push({
-    ...newTier,
-    name: sanitizeText(newTier.name, 48) || 'Gelombang Baru',
-    tag: sanitizeText(newTier.tag, 24).toUpperCase() || 'TIER',
-  })
-  persistAll()
+async function updateCategorySchedule(
+  categoryId: RaceCategoryId,
+  payload: { salesMode: ScheduleControlMode; openAt?: string; closeAt?: string },
+): Promise<{ ok: boolean; error?: string }> {
+  const cat = categories.value.find((c) => c.id === categoryId)
+  if (!cat) return { ok: false, error: 'Kategori tidak ditemukan.' }
+  const cleanOpenAt = sanitizeText(payload.openAt ?? '', 32)
+  const cleanCloseAt = sanitizeText(payload.closeAt ?? '', 32)
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'update_category_schedule',
+        categoryId,
+        salesMode: payload.salesMode,
+        openAt: cleanOpenAt,
+        closeAt: cleanCloseAt,
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    if (!res.ok || !data.ok) {
+      await refreshPublicState()
+      return { ok: false, error: data.error || 'Gagal menyimpan pengaturan kategori ke server.' }
+    }
+    cat.salesMode = payload.salesMode
+    cat.openAt = cleanOpenAt
+    cat.closeAt = cleanCloseAt
+    await refreshPublicState()
+    return { ok: true }
+  } catch {
+    await refreshPublicState()
+    return { ok: false, error: 'Gagal terhubung ke server saat menyimpan pengaturan kategori.' }
+  }
 }
 
-function deleteTier(tierId: string): void {
-  if (tiers.value.length <= 1) return
-  tiers.value = tiers.value.filter((t) => t.id !== tierId)
-  persistAll()
+async function persistTiersToServer(): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'save_tiers', tiers: tiers.value }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    if (!res.ok || !data.ok) {
+      await refreshPublicState()
+      return { ok: false, error: data.error || 'Gagal menyimpan gelombang harga ke server.' }
+    }
+    await refreshPublicState()
+    return { ok: true }
+  } catch {
+    await refreshPublicState()
+    return { ok: false, error: 'Gagal terhubung ke server saat menyimpan gelombang harga.' }
+  }
 }
 
-function resetTiersToDefault(): void {
+async function updateTier(updated: PricingTier): Promise<{ ok: boolean; error?: string }> {
+  const idx = tiers.value.findIndex((t) => t.id === updated.id)
+  if (idx === -1) return { ok: false, error: 'Gelombang harga tidak ditemukan.' }
+  const nextMode: ScheduleControlMode = getTierControlMode(updated)
+
+  // If this tier is set to manual_open, reset any other manual_open tier back to auto so only 1 price is active
+  if (nextMode === 'manual_open') {
+    tiers.value = tiers.value.map((t) =>
+      t.id !== updated.id && getTierControlMode(t) === 'manual_open'
+        ? { ...t, mode: 'auto', enabled: true }
+        : t,
+    )
+  }
+
+  tiers.value[idx] = {
+    ...updated,
+    name: sanitizeText(updated.name, 48) || 'Tier Tiket',
+    tag: sanitizeText(updated.tag, 24).toUpperCase() || 'TIER',
+    mode: nextMode,
+    enabled: nextMode !== 'manual_closed',
+    waveQuota: Math.max(0, Math.round(Number(updated.waveQuota) || 0)),
+    prices: {
+      funrun: Math.max(0, Math.round(Number(updated.prices.funrun) || 0)),
+      kiddash: Math.max(0, Math.round(Number(updated.prices.kiddash) || 0)),
+    },
+  }
+  return persistTiersToServer()
+}
+
+async function resetTiersToDefault(): Promise<{ ok: boolean; error?: string }> {
   tiers.value = createDefaultTiers()
   simulatedNowMs.value = null
-  persistAll()
+  return persistTiersToServer()
+}
+
+async function setSalesMode(mode: SalesMode): Promise<{ ok: boolean; error?: string }> {
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'set_sales_mode', salesMode: mode }),
+    })
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string }
+    if (!res.ok || !data.ok) {
+      await refreshPublicState()
+      return { ok: false, error: data.error || 'Gagal menyimpan status penjualan ke server.' }
+    }
+    salesMode.value = mode
+    await refreshPublicState()
+    return { ok: true }
+  } catch {
+    await refreshPublicState()
+    return { ok: false, error: 'Gagal terhubung ke server saat mengubah status penjualan.' }
+  }
 }
 
 function setSimulatedTime(epochMs: number | null): void {
@@ -1263,150 +1166,36 @@ function jumpToTier(tierId: string): void {
   }
 }
 
-function updatePgConfig(next: PaymentGatewayConfig): void {
-  const safeApiUrl = isValidEndpointUrl(next.apiBaseUrl)
-    ? next.apiBaseUrl.trim()
-    : DEFAULT_PG_CONFIG.apiBaseUrl
-  const safeWebhookUrl = isValidEndpointUrl(next.webhookUrl)
-    ? next.webhookUrl.trim()
-    : DEFAULT_PG_CONFIG.webhookUrl
-
-  pgConfig.value = {
-    ...next,
-    partnerBankName: sanitizeText(next.partnerBankName, 60) || 'Bank Mandiri',
-    apiBaseUrl: safeApiUrl,
-    merchantId: sanitizeText(next.merchantId, 40) || DEFAULT_PG_CONFIG.merchantId,
-    clientKey: sanitizeText(next.clientKey, 64) || DEFAULT_PG_CONFIG.clientKey,
-    billerCode: (next.billerCode ?? '89508').replace(/\D/g, '').slice(0, 8) || '89508',
-    snapChannelId: (next.snapChannelId ?? '95221').replace(/\D/g, '').slice(0, 8) || '95221',
-    webhookUrl: safeWebhookUrl,
-    expiryMinutes: Math.max(5, Math.min(1440, Math.round(Number(next.expiryMinutes) || 15))),
-    channels: next.channels.map((c) => ({
-      ...c,
-      adminFee: Math.max(0, Math.round(Number(c.adminFee) || 0)),
-      instructions: c.instructions.map((ins) => sanitizeText(ins, 180)),
-    })),
-  }
-  persistAll()
-}
-
-function updateEmailConfig(next: EmailServiceConfig): void {
-  emailConfig.value = {
-    ...next,
-    apiEndpoint: isValidEndpointUrl(next.apiEndpoint)
-      ? next.apiEndpoint.trim()
-      : DEFAULT_EMAIL_CONFIG.apiEndpoint,
-    senderName: sanitizeText(next.senderName, 60) || DEFAULT_EMAIL_CONFIG.senderName,
-    senderEmail: sanitizeEmail(next.senderEmail) || DEFAULT_EMAIL_CONFIG.senderEmail,
-  }
-  persistAll()
-}
-
-function notifyWaitlistNow(): number {
-  const pending = waitlist.value.filter((w) => !w.notifiedAt)
-  if (pending.length === 0) return 0
-  const nowIso = new Date().toISOString()
-  waitlist.value = waitlist.value.map((w) =>
-    w.notifiedAt ? w : { ...w, notifiedAt: nowIso },
-  )
-  lastBroadcast.value = {
-    sentAt: nowIso,
-    recipientCount: pending.length,
-    message: `Penjualan tiket ${DEFAULT_EVENT_INFO.brandName} telah DIBUKA! Pemberitahuan dikirim ke ${pending.length} pendaftar alert.`,
-  }
-  persistAll()
-  return pending.length
-}
-
-function setSalesMode(mode: SalesMode): void {
-  salesMode.value = mode
-  if (isSalesOpen.value) {
-    notifyWaitlistNow()
-  }
-  persistAll()
-}
-
-function addWaitlistEntry(entry: Omit<WaitlistEntry, 'id' | 'createdAt'>): WaitlistEntry {
-  const cleanName = sanitizeText(entry.name, 80)
-  const cleanEmail = sanitizeEmail(entry.email)
-  const cleanPhone = sanitizePhoneDigits(entry.phone)
-
-  if (cleanName.length < 2) {
-    throw new Error('Nama lengkap minimal 2 karakter.')
-  }
-  if (!isValidEmail(cleanEmail)) {
-    throw new Error('Format email tidak valid.')
-  }
-  if (!isValidIndonesianPhone(cleanPhone)) {
-    throw new Error('Nomor WhatsApp tidak valid.')
-  }
-
-  const existingIdx = waitlist.value.findIndex(
-    (w) => w.email === cleanEmail || w.phone === cleanPhone,
-  )
-  if (existingIdx !== -1) {
-    const existing = waitlist.value[existingIdx]!
-    const updated: WaitlistEntry = {
-      ...existing,
-      name: cleanName,
-      email: cleanEmail,
-      phone: cleanPhone,
-      categoryId: entry.categoryId,
-    }
-    waitlist.value[existingIdx] = updated
-    myWaitlistId.value = updated.id
-    persistAll()
-    return updated
-  }
-
-  const newEntry: WaitlistEntry = {
-    id: `WL-${Date.now()}-${secureRandomToken(4)}`,
-    name: cleanName,
-    email: cleanEmail,
-    phone: cleanPhone,
-    categoryId: entry.categoryId,
-    createdAt: new Date().toISOString(),
-  }
-  waitlist.value.unshift(newEntry)
-  if (waitlist.value.length > MAX_WAITLIST_ENTRIES) {
-    waitlist.value.length = MAX_WAITLIST_ENTRIES
-  }
-  myWaitlistId.value = newEntry.id
-  persistAll()
-  return newEntry
-}
-
 function formatWaNotificationLink(entry: WaitlistEntry): string {
   const normalized = toE164IndonesianPhone(entry.phone)
-  const catLabel = entry.categoryId === 'kiddash' ? 'Kids Dash 1K (Anak)' : 'Fun Run 5K (Dewasa)'
+  const catLabel = entry.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K'
   const text = `Halo ${entry.name}, kabar baik! Penjualan tiket ${DEFAULT_EVENT_INFO.brandName} untuk kategori ${catLabel} di ${DEFAULT_EVENT_INFO.venue} (24 Januari 2027) SUDAH DIBUKA. Yuk amankan slot Anda sekarang!`
   return `https://wa.me/${normalized}?text=${encodeURIComponent(text)}`
 }
 
-function resetDemoData(): void {
-  clearGatewaySessionCache()
-  clearSentEmailCache()
-  inFlightIdempotencyKeys.clear()
-  inFlightFingerprints.clear()
-  settlingOrderIds.clear()
-  inFlightReservedSeats.funrun = 0
-  inFlightReservedSeats.kiddash = 0
-  isPaymentLocked.value = false
-  orderSequenceCounter = 1000
-
+async function resetDemoData(): Promise<void> {
   categories.value = structuredClone(DEFAULT_CATEGORIES)
   tiers.value = createDefaultTiers()
-  salesMode.value = 'coming_soon'
+  giveaway.value = {
+    codeLabel: GIVEAWAY_PROGRAM.code,
+    promoPeriodLabel: GIVEAWAY_PROGRAM.promoPeriodLabel,
+    announcementLabel: GIVEAWAY_PROGRAM.announcementLabel,
+    totalSlots: GIVEAWAY_PROGRAM.totalSlots,
+    usedSlots: 0,
+    remainingSlots: GIVEAWAY_PROGRAM.totalSlots,
+    activeFrom: GIVEAWAY_PROGRAM.activeFrom,
+    activeUntil: GIVEAWAY_PROGRAM.activeUntil,
+  }
+  salesMode.value = 'auto'
+  orders.value = []
   waitlist.value = []
   lastBroadcast.value = null
-  myWaitlistId.value = null
-  pgConfig.value = structuredClone(DEFAULT_PG_CONFIG)
-  emailConfig.value = structuredClone(DEFAULT_EMAIL_CONFIG)
-  orders.value = createSeedOrders()
-  guardLogs.value = []
+  myWaitlistEntry.value = null
   simulatedNowMs.value = null
+  memoryHoldSecrets.clear()
+  writeSessionJson(SESSION_KEYS.activeOrder, null)
+  writeSessionJson(SESSION_KEYS.holdSecrets, {})
   rotateCheckoutIdempotencyKey()
-  persistAll()
 }
 
 function exportParticipantsCsv(): string {
@@ -1431,12 +1220,11 @@ function exportParticipantsCsv(): string {
     'Ukuran Jersey',
     'Kontak Darurat / Wali',
     'HP Darurat',
-    'Bank / Channel PG',
-    'Referensi SNAP PG',
+    'Metode Bayar',
+    'Nama Pengirim Bukti',
   ]
 
   const rows: string[] = [headers.map(escapeCsvCell).join(',')]
-
   for (const order of orders.value) {
     for (const p of order.participants) {
       rows.push(
@@ -1462,14 +1250,13 @@ function exportParticipantsCsv(): string {
           p.emergencyName,
           p.emergencyPhone,
           order.payment.channelName,
-          order.payment.pgReference,
+          order.payment.proofSenderName ?? '-',
         ]
           .map(escapeCsvCell)
           .join(','),
       )
     }
   }
-
   return rows.join('\n')
 }
 
@@ -1479,62 +1266,73 @@ export function useFunrunStore() {
   return {
     portalMode,
     buyerView,
+    storageMode,
+    registrationResetTick,
     isAdminAuthenticated,
     isCheckingAdminSession,
     adminLockoutRemainingSec,
     preselectedCategoryId,
-    lastCheckedQuery,
     categories,
     tiers,
-    pgConfig,
-    emailConfig,
-    enabledChannels,
+    giveaway,
+    paymentInfo,
     orders,
-    guardLogs,
     salesMode,
     effectiveSalesStatus,
     isSalesOpen,
     waitlist,
     lastBroadcast,
     myWaitlistEntry,
-    isPaymentLocked,
+    isSubmittingCheckout,
+    isUploadingProof,
+    isSyncingPublic,
+    lastLookupError,
     nowMs,
     simulatedNowMs,
     effectiveNowMs,
     pricingState,
+    getCategorySalesStatus,
+    getCategoryQuotaCap,
     getReservedPendingCount,
     getAvailableQuota,
-    sweepExpiredPendingOrders,
     switchPortal,
     setBuyerView,
     startRegistration,
+    openRegistrationTab,
+    clearNonPendingSessionOrder,
+    refreshPublicState,
     checkAdminSession,
     loginAdmin,
     logoutAdmin,
     setSalesMode,
     addWaitlistEntry,
-    notifyWaitlistNow,
     formatWaNotificationLink,
     getOrCreateCheckoutIdempotencyKey,
     rotateCheckoutIdempotencyKey,
-    saveActiveOrderId,
+    saveActiveOrder,
     getOrderById,
     getActiveSessionOrder,
-    createOrderAndPayment,
-    handlePaymentWebhook,
+    canCancelHold,
+    checkoutAndLockSeats,
+    uploadOrderPaymentProof,
+    claimGiveawayCode,
+    cancelActiveHold,
+    lookupOrdersFromServer,
+    refreshAdminSnapshot,
+    adminApproveOrder,
+    adminRejectOrder,
     resendOrderETicketEmail,
-    syncOrderPaymentStatus,
-    findOrders,
     updateCategoryQuota,
+    updateCategorySchedule,
     updateTier,
-    addTier,
-    deleteTier,
     resetTiersToDefault,
     setSimulatedTime,
     jumpToTier,
-    updatePgConfig,
-    updateEmailConfig,
     resetDemoData,
     exportParticipantsCsv,
+    exportFullWorkbookXlsx: () =>
+      exportFullReportXlsx(orders.value, categories.value, tiers.value),
+    exportParticipantsXlsx: () => exportParticipantsBiodataXlsx(orders.value),
+    exportPaymentsXlsx: () => exportPaymentsRecapXlsx(orders.value),
   }
 }

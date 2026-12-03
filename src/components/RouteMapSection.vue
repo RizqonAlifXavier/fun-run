@@ -35,7 +35,7 @@ const activeRoute = computed(
             :class="{ active: selectedRouteId === rt.categoryId }"
             @click="selectedRouteId = rt.categoryId"
           >
-            <span>{{ rt.categoryId === 'funrun' ? 'Fun Run' : 'Kids Dash' }}</span>
+            <span>{{ rt.categoryId === 'funrun' ? 'Umum' : 'Kids Dash' }}</span>
             <small>{{ rt.distanceLabel }}</small>
           </button>
         </div>
@@ -105,7 +105,7 @@ const activeRoute = computed(
 
             <!-- JTOWN Start/Finish Hub -->
             <rect x="44" y="226" width="128" height="78" rx="14" fill="#ffffff" />
-            <text x="108" y="255" text-anchor="middle" fill="#04291d" font-size="11" font-weight="800">
+            <text x="108" y="255" text-anchor="middle" fill="#04291d" font-size="11" font-weight="700">
               START / FINIS
             </text>
             <text x="108" y="274" text-anchor="middle" fill="#0d6e42" font-size="11" font-weight="700">
@@ -114,7 +114,7 @@ const activeRoute = computed(
 
             <!-- Checkpoint KM 1.8 (Water Station 1) -->
             <circle cx="290" cy="115" r="14" fill="#0f766e" stroke="#ffffff" stroke-width="3" />
-            <text x="290" y="119" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">
+            <text x="290" y="119" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">
               WS1
             </text>
             <text x="225" y="105" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
@@ -123,7 +123,7 @@ const activeRoute = computed(
 
             <!-- Checkpoint KM 3.2 (Turn + WS2 + Medis) -->
             <circle cx="565" cy="160" r="15" fill="#15803d" stroke="#ffffff" stroke-width="3" />
-            <text x="565" y="164" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="800">
+            <text x="565" y="164" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700">
               WS2
             </text>
             <text x="540" y="205" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
@@ -188,7 +188,7 @@ const activeRoute = computed(
 
             <!-- JTOWN Start/Finish Hub -->
             <rect x="64" y="205" width="136" height="78" rx="14" fill="#ffffff" />
-            <text x="132" y="234" text-anchor="middle" fill="#04291d" font-size="11" font-weight="800">
+            <text x="132" y="234" text-anchor="middle" fill="#04291d" font-size="11" font-weight="700">
               START / FINIS
             </text>
             <text x="132" y="253" text-anchor="middle" fill="#0d6e42" font-size="11" font-weight="700">
@@ -197,7 +197,7 @@ const activeRoute = computed(
 
             <!-- 300m Marker -->
             <circle cx="520" cy="170" r="14" fill="#0f766e" stroke="#ffffff" stroke-width="3" />
-            <text x="520" y="174" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">
+            <text x="520" y="174" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="700">
               0.3K
             </text>
             <text x="498" y="160" text-anchor="end" fill="#dcfce7" font-size="11" font-weight="700">
@@ -206,7 +206,7 @@ const activeRoute = computed(
 
             <!-- 700m Marker -->
             <circle cx="240" cy="95" r="14" fill="#15803d" stroke="#ffffff" stroke-width="3" />
-            <text x="240" y="99" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="800">
+            <text x="240" y="99" text-anchor="middle" fill="#ffffff" font-size="9" font-weight="700">
               0.7K
             </text>
             <text x="266" y="78" text-anchor="start" fill="#dcfce7" font-size="11" font-weight="700">
@@ -301,14 +301,14 @@ const activeRoute = computed(
   display: inline-block;
   font-size: 0.78rem;
   font-weight: 600;
-  letter-spacing: -0.005em;
+  letter-spacing: 0;
   color: #86efac;
   margin-bottom: 6px;
 }
 
 .route-header h2 {
-  font-size: clamp(1.55rem, 2.6vw, 2.1rem);
-  letter-spacing: -0.03em;
+  font-size: clamp(1.5rem, 2.6vw, 2.1rem);
+  letter-spacing: -0.02em;
 }
 
 .route-sub {
@@ -331,16 +331,18 @@ const activeRoute = computed(
   border: none;
   background: transparent;
   color: #d1fae5;
+  min-height: 36px;
   padding: 8px 14px;
   border-radius: 7px;
   cursor: pointer;
+  touch-action: manipulation;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   font-weight: 600;
   font-size: 0.85rem;
   white-space: nowrap;
-  transition: all 0.16s ease;
+  transition: background-color 0.16s var(--ease-out), color 0.16s var(--ease-out);
 }
 
 .route-tab small {
@@ -364,7 +366,7 @@ const activeRoute = computed(
 .route-grid {
   display: grid;
   grid-template-columns: 1.22fr 0.78fr;
-  gap: 22px;
+  gap: 24px;
   align-items: stretch;
 }
 
@@ -372,10 +374,10 @@ const activeRoute = computed(
   background: rgba(255, 255, 255, 0.05);
   border: 1px solid rgba(167, 243, 208, 0.16);
   border-radius: var(--radius-lg);
-  padding: 18px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .route-map-top {
@@ -418,9 +420,10 @@ const activeRoute = computed(
 
 .rm-item {
   padding: 4px 6px;
+  min-width: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   color: #86efac;
 }
 
@@ -558,16 +561,17 @@ const activeRoute = computed(
 
   .route-tab {
     width: 100%;
+    min-height: 44px;
     justify-content: center;
-    padding: 9px 8px;
-    font-size: 0.8rem;
-    gap: 5px;
+    padding: 8px;
+    font-size: 0.84rem;
+    gap: 6px;
   }
 
   .route-map-card {
-    padding: 14px;
+    padding: 16px;
     gap: 12px;
-    border-radius: 16px;
+    border-radius: 14px;
   }
 
   .route-metrics {
@@ -575,13 +579,13 @@ const activeRoute = computed(
   }
 
   .rm-item {
-    padding: 9px 10px;
+    padding: 8px;
     gap: 8px;
   }
 
   .route-checkpoints {
-    padding: 18px;
-    gap: 14px;
+    padding: 16px;
+    gap: 12px;
   }
 
   .cp-top {

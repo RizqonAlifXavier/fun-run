@@ -19,7 +19,7 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
         <div>
           <strong>Simulasi Jam Harga Dinamis</strong>
           <p class="field-hint">
-            Uji perpindahan harga Early Bird, Presale, dan Reguler sesuai jam.
+            Uji perpindahan harga Early Bird I, Early Bird II, Presales, dan Normal sesuai jam.
           </p>
         </div>
         <button type="button" class="btn btn-ghost btn-sm" @click="expanded = false">Tutup</button>
@@ -69,13 +69,13 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 <style scoped>
 .simulator-bar {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
   z-index: 45;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
-  gap: 10px;
+  gap: 8px;
 }
 
 .sim-panel {
@@ -112,16 +112,18 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 .sim-pill {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  padding: 9px 14px;
+  gap: 8px;
+  min-height: 40px;
+  padding: 8px 14px;
   border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: var(--bg-dark);
   color: #ffffff;
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 600;
   cursor: pointer;
-  box-shadow: var(--shadow-lg);
+  touch-action: manipulation;
+  box-shadow: var(--shadow-md);
 }
 
 .sim-dot {
