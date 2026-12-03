@@ -71,6 +71,10 @@ const store = useFunrunStore()
               <Calendar :size="14" />
               <span>{{ DEFAULT_EVENT_INFO.eventDateLabel }} &middot; {{ DEFAULT_EVENT_INFO.eventTimeLabel }}</span>
             </p>
+            <p class="footer-item">
+              <Calendar :size="14" />
+              <span>Race Pack: Sabtu, 23 Jan 2027 (10.00–20.00 WIB)</span>
+            </p>
           </div>
 
           <div class="footer-col">

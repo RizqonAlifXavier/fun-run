@@ -255,8 +255,8 @@ function scrollToRoute(): void {
               <dd>Umum 5K &amp; Kids Dash 1K</dd>
             </div>
             <div class="hero-fact">
-              <dt>Perlengkapan</dt>
-              <dd>Jersey Resmi &amp; BIB Fisik</dd>
+              <dt>Ambil Race Pack</dt>
+              <dd>Sabtu, 23 Jan · 10.00–20.00 WIB</dd>
             </div>
           </dl>
         </div>
@@ -462,7 +462,7 @@ function scrollToRoute(): void {
                 <span class="c-step-num mono">03</span>
                 <div class="c-step-body">
                   <strong>Pengambilan Race Pack di JTOWN</strong>
-                  <p>Ambil jersey resmi, nomor dada (BIB), dan perlengkapan lainnya pada Sabtu, 23 Januari 2027.</p>
+                  <p>Ambil jersey resmi, nomor dada (BIB), dan perlengkapan lainnya khusus pada Sabtu, 23 Januari 2027 (10.00–20.00 WIB) dengan E-Ticket &amp; kartu identitas (tutup saat hari-H lomba).</p>
                 </div>
               </li>
             </ol>
@@ -482,12 +482,12 @@ function scrollToRoute(): void {
                 <dd>{{ DEFAULT_EVENT_INFO.eventDateLabel }}</dd>
               </div>
               <div>
-                <dt>Waktu Acara</dt>
-                <dd>{{ DEFAULT_EVENT_INFO.eventTimeLabel }}</dd>
+                <dt>Waktu &amp; Flag Off</dt>
+                <dd>05.30–10.30 WIB (5K: 06.00 &middot; 1K: 07.00)</dd>
               </div>
               <div>
                 <dt>Pengambilan Race Pack</dt>
-                <dd>Sabtu, 23 Januari 2027</dd>
+                <dd>HANYA Sabtu, 23 Jan 2027 (10.00–20.00 WIB)</dd>
               </div>
             </dl>
 

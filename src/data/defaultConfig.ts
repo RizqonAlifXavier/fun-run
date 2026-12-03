@@ -149,7 +149,7 @@ export const KIDS_JERSEY_CHART: Array<{
 export const FAQ_ITEMS = [
   {
     q: 'Kapan dan di mana acara ini berlangsung?',
-    a: 'Acara berlangsung pada Minggu, 24 Januari 2027 bertempat di JTOWN Food & Entertainment Center.',
+    a: 'Acara berlangsung pada Minggu, 24 Januari 2027 pukul 05.30–10.30 WIB bertempat di JTOWN Food & Entertainment Center. Flag Off kategori Umum 5K dimulai pukul 06.00 WIB dan Kids Dash 1K pukul 07.00 WIB.',
   },
   {
     q: 'Apakah peserta harus memakai kostum superhero saat berlari?',
@@ -160,8 +160,12 @@ export const FAQ_ITEMS = [
     a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas 10 slot), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), Normal (27 Des–5 Jan, 150 slot), dan Skenario Normal Gelombang 2 (7–10 Jan, 50 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
   },
   {
-    q: 'Bagaimana pengambilan Nomor Dada (BIB) dan Jersey peserta?',
-    a: 'Nomor Dada (BIB) fisik, Jersey resmi, dan seluruh perlengkapan lomba (Race Pack) diambil langsung saat jadwal pengambilan Race Pack di JTOWN Food & Entertainment Center pada Sabtu, 23 Januari 2027.',
+    q: 'Bagaimana pengambilan Nomor Dada (BIB), Jersey, dan perlengkapan lainnya?',
+    a: 'Nomor Dada (BIB) fisik, Jersey resmi, dan seluruh perlengkapan lomba lainnya (Race Pack) HANYA diambil pada Sabtu, 23 Januari 2027 pukul 10.00–20.00 WIB di JTOWN Food & Entertainment Center dengan menunjukkan E-Ticket dan kartu identitas resmi asli (jika diwakilkan dalam 1 Kode Booking, wajib membawa salinan identitas peserta terkait). Tidak melayani pengambilan di hari-H lomba.',
+  },
+  {
+    q: 'Bagaimana metode pembayaran dan ketentuan pendaftaran peserta?',
+    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya admin/kode unik), batas waktu kirim bukti bayar 10 menit, dan upload bukti maksimal 1 kali per pesanan. Setiap email dan nomor HP hanya dapat digunakan satu kali untuk menghindari duplikasi data.',
   },
   {
     q: 'Apa syarat kesehatan peserta saat mengikuti lomba?',

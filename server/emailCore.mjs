@@ -23,6 +23,8 @@ const HTML_TAGS_REGEX = /<[^>]*>/g
 const EVENT_BRAND = {
   brandName: 'JTOWN SUPERHERO RUN 2027',
   eventDateLabel: 'Minggu, 24 Januari 2027',
+  eventTimeLabel: '05.30 – 10.30 WIB',
+  flagOffLabel: 'Umum 5K pukul 06.00 WIB · Kids Dash 1K pukul 07.00 WIB',
   venue: 'JTOWN Food & Entertainment Center',
   racePackLocation: 'JTOWN Food & Entertainment Center — Sabtu, 23 Januari 2027 (10.00–20.00 WIB)',
   organizer: 'JTOWN Superhero Run',
@@ -304,7 +306,10 @@ export function renderServerETicketHtml(order, downloadUrl = '') {
           ${escapeHtml(EVENT_BRAND.brandName)}
         </h1>
         <p style="margin:6px 0 0;font-size:13px;color:#d1fae5;line-height:1.45;">
-          ${escapeHtml(EVENT_BRAND.eventDateLabel)} &middot; ${escapeHtml(EVENT_BRAND.venue)}
+          ${escapeHtml(EVENT_BRAND.eventDateLabel)} (${escapeHtml(EVENT_BRAND.eventTimeLabel)}) &middot; ${escapeHtml(EVENT_BRAND.venue)}
+        </p>
+        <p style="margin:4px 0 0;font-size:12px;color:#86efac;font-weight:600;line-height:1.4;">
+          Flag Off: ${escapeHtml(EVENT_BRAND.flagOffLabel)}
         </p>
       </td>
     </tr>
@@ -374,24 +379,47 @@ export function renderServerETicketHtml(order, downloadUrl = '') {
             ${participantRowsHtml}
           </tbody>
         </table>
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7faf8;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7faf8;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:14px;">
           <tr>
             <td style="padding:16px 18px;font-size:12.5px;line-height:1.55;color:#375046;">
               <div style="font-size:13px;font-weight:700;color:#07261b;margin-bottom:8px;">
-                Petunjuk Pengambilan Race Pack (Jersey &amp; Nomor BIB Fisik)
+                Pengambilan Race Pack &amp; Perlengkapan Lainnya (Jersey &amp; Nomor BIB Fisik)
               </div>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">1.</td>
-                  <td valign="top" style="padding-bottom:4px;">Tunjukkan E-Ticket ini (dari tombol unduhan PDF, lampiran email, atau layar ponsel) beserta kartu identitas saat pengambilan Race Pack.</td>
+                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:5px;">1.</td>
+                  <td valign="top" style="padding-bottom:5px;">Tunjukkan E-Ticket ini (dari tombol unduhan PDF, lampiran email, atau layar ponsel) beserta <strong style="color:#07261b;">kartu identitas resmi asli (KTP/SIM/Kartu Pelajar/KK)</strong> saat pengambilan Race Pack, jersey, BIB, dan perlengkapan lomba lainnya.</td>
                 </tr>
                 <tr>
-                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">2.</td>
-                  <td valign="top" style="padding-bottom:4px;">Lokasi &amp; Jadwal: <strong style="color:#07261b;">${escapeHtml(EVENT_BRAND.racePackLocation)}</strong>.</td>
+                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:5px;">2.</td>
+                  <td valign="top" style="padding-bottom:5px;">Lokasi &amp; Jadwal Pengambilan: <strong style="color:#07261b;">HANYA Sabtu, 23 Januari 2027 pukul 10.00–20.00 WIB</strong> di <strong style="color:#07261b;">${escapeHtml(EVENT_BRAND.venue)}</strong>. Pengambilan tidak dilayani pada hari-H lomba (24 Januari 2027).</td>
                 </tr>
                 <tr>
                   <td width="18" valign="top" style="font-weight:700;color:#0d6e42;">3.</td>
-                  <td valign="top">Apabila mewakili peserta lain dalam satu Kode Booking, harap membawa salinan identitas peserta terkait.</td>
+                  <td valign="top">Apabila mewakili peserta lain dalam satu Kode Booking, harap membawa salinan/foto kartu identitas peserta terkait.</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fffbeb;border:1px solid #f5d08a;border-radius:10px;border-collapse:separate;">
+          <tr>
+            <td style="padding:15px 18px;font-size:12.5px;line-height:1.55;color:#4a3b14;">
+              <div style="font-size:13px;font-weight:700;color:#1f2937;margin-bottom:8px;">
+                Informasi Penting Hari Lomba &amp; Ketentuan Kesehatan
+              </div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">&bull;</td>
+                  <td valign="top" style="padding-bottom:4px;"><strong>Jadwal Hari Lomba (${escapeHtml(EVENT_BRAND.eventDateLabel)}):</strong> Open Gate mulai <strong>05.30 WIB</strong>, Flag Off <strong>Umum 5K pukul 06.00 WIB</strong> &amp; <strong>Kids Dash 1K pukul 07.00 WIB</strong> di <strong>${escapeHtml(EVENT_BRAND.venue)}</strong> (selesai 10.30 WIB).</td>
+                </tr>
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">&bull;</td>
+                  <td valign="top" style="padding-bottom:4px;"><strong>Atribut &amp; Kehadiran:</strong> Hadir minimal 30 menit sebelum Flag Off memakai Jersey Resmi &amp; BIB terpasang di dada (tanpa perlu kostum khusus). Anak 5–12 tahun wajib didampingi orang tua/wali.</td>
+                </tr>
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#b45309;">&bull;</td>
+                  <td valign="top"><strong>Ketentuan Kesehatan:</strong> Peserta wajib berada dalam kondisi fisik yang sehat saat mengikuti acara. Apabila terjadi kambuh penyakit bawaan selama acara berlangsung, hal tersebut bukan tanggung jawab pihak penyelenggara.</td>
                 </tr>
               </table>
             </td>
@@ -407,6 +435,47 @@ export function renderServerETicketHtml(order, downloadUrl = '') {
   </table>
 </body>
 </html>`
+}
+
+/**
+ * Generates plain-text email fallback matching the HTML E-Ticket so text-only clients
+ * always see exact Race Pack pickup dates, Flag Off times, and health terms.
+ */
+export function renderServerETicketText(order, downloadUrl = '') {
+  const paidDateLabel = formatDateTimeIdServer(order.paidAt)
+  const participantLines = order.participants
+    .map(
+      (p, i) =>
+        `  ${i + 1}. ${p.fullName} | ${p.categoryName} | Jersey ${p.jerseySize} | Tiket ${p.ticketNumber} | BIB ${p.assignedBibNumber} (${p.bibName})`,
+    )
+    .join('\n')
+
+  return [
+    `E-TICKET RESMI - ${EVENT_BRAND.brandName}`,
+    `${EVENT_BRAND.eventDateLabel} (${EVENT_BRAND.eventTimeLabel}) - ${EVENT_BRAND.venue}`,
+    `Flag Off: ${EVENT_BRAND.flagOffLabel}`,
+    '',
+    `Halo ${order.buyerName},`,
+    `Pembayaran Anda telah terverifikasi (${paidDateLabel}).`,
+    `Kode Booking : ${order.bookingCode}`,
+    `Order ID     : ${order.orderId}`,
+    `Total Bayar  : ${formatIdrServer(order.totalAmount)} (${formatChannelLabel(order.channelName)})`,
+    ...(downloadUrl ? [`Unduh PDF    : ${downloadUrl}`] : []),
+    '',
+    `Daftar Pemegang E-Ticket (${order.participants.length} Tiket):`,
+    participantLines,
+    '',
+    'PENGAMBILAN RACE PACK & PERLENGKAPAN LAINNYA (JERSEY & BIB FISIK):',
+    `1. Jadwal & Lokasi: HANYA Sabtu, 23 Januari 2027 pukul 10.00-20.00 WIB di ${EVENT_BRAND.venue} (tidak buka saat hari-H lomba 24 Januari 2027).`,
+    '2. Tunjukkan E-Ticket ini (PDF/layar ponsel) beserta kartu identitas resmi asli (KTP/SIM/Kartu Pelajar/KK).',
+    '3. Jika mewakili peserta lain dalam satu Kode Booking, wajib membawa salinan identitas peserta terkait.',
+    '',
+    'INFORMASI PENTING HARI LOMBA & KESEHATAN:',
+    `- Hari Lomba: ${EVENT_BRAND.eventDateLabel} | Open Gate 05.30 WIB | ${EVENT_BRAND.flagOffLabel}.`,
+    '- Peserta wajib berada dalam kondisi fisik sehat; kambuh penyakit bawaan bukan tanggung jawab penyelenggara.',
+    '',
+    `Bantuan Panitia: ${EVENT_BRAND.supportEmail} | ${EVENT_BRAND.supportWhatsapp}`,
+  ].join('\n')
 }
 
 function wrapBase64Buffer(buf) {
@@ -648,6 +717,7 @@ export async function sendViaResend(cfg, mail) {
       to: [mail.to],
       cc: mail.cc && mail.cc.length > 0 ? mail.cc : undefined,
       subject: mail.subject,
+      text: mail.text,
       html: mail.html,
       attachments,
     }),
@@ -730,6 +800,7 @@ export async function dispatchTrustedServerETicketEmail(env, body, meta = {}) {
 
   const subject = `[E-Ticket Resmi] ${EVENT_BRAND.brandName} — Kode Booking ${validated.order.bookingCode} (${validated.order.participants.length} Tiket)`
   const html = renderServerETicketHtml(validated.order, downloadUrl)
+  const text = renderServerETicketText(validated.order, downloadUrl)
   const pdfBuffer = generateETicketPdfBuffer(validated.order)
   const pdfFilename = `ETicket-${validated.order.bookingCode}-${validated.order.participants.length}-Tiket.pdf`
 
@@ -741,8 +812,8 @@ export async function dispatchTrustedServerETicketEmail(env, body, meta = {}) {
 
   const result =
     cfg.provider === 'resend'
-      ? await sendViaResend(cfg, { to, cc, subject, html, attachment })
-      : await sendViaSmtp(cfg, { to, cc, subject, html, attachment })
+      ? await sendViaResend(cfg, { to, cc, subject, text, html, attachment })
+      : await sendViaSmtp(cfg, { to, cc, subject, text, html, attachment })
 
   return {
     status: 200,

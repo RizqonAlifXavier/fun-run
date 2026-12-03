@@ -11,6 +11,7 @@ import {
 import {
   processSendETicketRequest,
   renderServerETicketHtml,
+  renderServerETicketText,
   validateAndNormalizeETicketOrder,
 } from '../server/emailCore.mjs'
 import {
@@ -27,6 +28,8 @@ import {
   handleTicketsPost,
 } from '../server/ticketApiHandlers.mjs'
 import { getSharedTicketStore } from '../server/ticketStoreCore.mjs'
+import { DEFAULT_PAYMENT_INFO } from '@/data/defaultConfig'
+import { buildETicketEmailHtml } from '@/services/emailTicketService'
 import {
   generateIdempotencyKey,
   MAX_TICKETS_PER_ORDER,
@@ -275,14 +278,70 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
         })),
       }).toString('latin1')
       assert.equal(fourTicketPdf.includes('/Count 2'), true)
+      assert.equal(fourTicketPdf.includes('Sabtu, 23 Januari 2027 \\(10.00-20.00 WIB\\)'), true)
+      assert.equal(fourTicketPdf.includes('5K 06.00 / 1K 07.00'), true)
+      assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(fourTicketPdf), false)
 
-      const serverHtml = renderServerETicketHtml(
-        normalized.order,
-        `https://funrun.vercel.app/api/download-eticket?token=${encodeURIComponent(dlToken)}`,
-      )
+      const dlFullUrl = `https://funrun.vercel.app/api/download-eticket?token=${encodeURIComponent(dlToken)}`
+      const serverHtml = renderServerETicketHtml(normalized.order, dlFullUrl)
       assert.equal(serverHtml.includes('<script>'), false)
       assert.equal(serverHtml.includes('evil.example'), false)
       assert.equal(serverHtml.includes('Download E-Ticket'), true)
+      assert.equal(serverHtml.includes('Sabtu, 23 Januari 2027 pukul 10.00–20.00 WIB'), true)
+      assert.equal(serverHtml.includes('Umum 5K pukul 06.00 WIB'), true)
+      assert.equal(serverHtml.includes('Kids Dash 1K pukul 07.00 WIB'), true)
+      assert.equal(serverHtml.includes('kambuh penyakit bawaan'), true)
+      assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(serverHtml), false)
+
+      const serverText = renderServerETicketText(normalized.order, dlFullUrl)
+      assert.equal(serverText.includes('Sabtu, 23 Januari 2027 pukul 10.00-20.00 WIB'), true)
+      assert.equal(serverText.includes('kambuh penyakit bawaan'), true)
+      assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(serverText), false)
+
+      const clientPreviewHtml = buildETicketEmailHtml(
+        {
+          orderId: normalized.order.orderId,
+          bookingCode: normalized.order.bookingCode,
+          createdAt: normalized.order.paidAt,
+          categoryId: 'funrun',
+          categoryName: 'Umum 5K',
+          tierId: 'early-bird',
+          tierName: 'Early Bird II',
+          unitPrice: 155000,
+          quantity: 1,
+          subtotal: 155000,
+          adminFee: 0,
+          totalAmount: 155000,
+          waiverAccepted: true,
+          buyer: {
+            fullName: normalized.order.buyerName,
+            email: 'budi@jtown.id',
+            phone: '+6281234567890',
+          },
+          participants: [
+            {
+              ...makeParticipant(1, 'funrun'),
+              fullName: normalized.order.participants[0]!.fullName,
+              bibName: normalized.order.participants[0]!.bibName,
+              ticketNumber: normalized.order.participants[0]!.ticketNumber,
+              assignedBibNumber: normalized.order.participants[0]!.assignedBibNumber,
+            },
+          ],
+          payment: {
+            method: 'qris_statis',
+            channelName: DEFAULT_PAYMENT_INFO.mandiriAccountNumber,
+            status: 'PAID',
+            expiresAt: normalized.order.paidAt,
+            paidAt: normalized.order.paidAt,
+          },
+        },
+        dlFullUrl,
+      )
+      assert.equal(clientPreviewHtml.includes('Sabtu, 23 Januari 2027 pukul 10.00–20.00 WIB'), true)
+      assert.equal(clientPreviewHtml.includes('Umum 5K pukul 06.00 WIB'), true)
+      assert.equal(clientPreviewHtml.includes('Kids Dash 1K pukul 07.00 WIB'), true)
+      assert.equal(clientPreviewHtml.includes('kambuh penyakit bawaan'), true)
+      assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(clientPreviewHtml), false)
     }
   })
 

@@ -321,7 +321,7 @@ export function generateETicketPdfBuffer(order) {
       fillHex('#86efac')
       textTop('F2', 7.5, cardX + 16, cardY + 18, 'E-TICKET RESMI - JTOWN SUPERHERO RUN 2027')
       fillHex('#ffffff')
-      textTop('F2', 12.5, cardX + 16, cardY + 36, 'Minggu, 24 Januari 2027 - JTOWN')
+      textTop('F2', 10.5, cardX + 16, cardY + 36, 'Minggu, 24 Jan 2027 | Gate 05.30 WIB (5K 06.00 / 1K 07.00)')
 
       const seqText = `TIKET ${globalIdx + 1} DARI ${totalTickets}`
       fillHex('#bbf7d0')
@@ -389,7 +389,7 @@ export function generateETicketPdfBuffer(order) {
         7.5,
         cardX + 16,
         cardY + 168,
-        'Pengambilan Race Pack (Jersey & Nomor BIB Fisik):',
+        'Pengambilan Race Pack & Perlengkapan (Jersey, BIB & Lainnya):',
       )
       fillHex('#526b61')
       textTop(
@@ -397,7 +397,7 @@ export function generateETicketPdfBuffer(order) {
         7.5,
         cardX + 16,
         cardY + 181,
-        'JTOWN Food & Entertainment Center - Sabtu, 23 Januari 2027 (10.00-20.00 WIB)',
+        'JTOWN Food & Entertainment Center - HANYA Sabtu, 23 Januari 2027 (10.00-20.00 WIB)',
       )
       textTop(
         'F1',
@@ -408,10 +408,10 @@ export function generateETicketPdfBuffer(order) {
       )
       textTop(
         'F1',
-        6.8,
+        6.6,
         cardX + 16,
         cardY + 210,
-        'Bawa E-Ticket ini beserta kartu identitas resmi saat pengambilan Race Pack.',
+        'Wajib bawa E-Ticket & ID asli (tidak buka saat hari-H) | Peserta wajib dalam kondisi sehat.',
       )
 
       // Perforated vertical divider line

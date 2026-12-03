@@ -180,7 +180,10 @@ export function buildETicketEmailHtml(
           ${escapeHtml(DEFAULT_EVENT_INFO.brandName)}
         </h1>
         <p style="margin:6px 0 0;font-size:13px;color:#d1fae5;line-height:1.45;">
-          ${escapeHtml(DEFAULT_EVENT_INFO.eventDateLabel)} &middot; ${escapeHtml(DEFAULT_EVENT_INFO.venue)}
+          ${escapeHtml(DEFAULT_EVENT_INFO.eventDateLabel)} (${escapeHtml(DEFAULT_EVENT_INFO.eventTimeLabel)}) &middot; ${escapeHtml(DEFAULT_EVENT_INFO.venue)}
+        </p>
+        <p style="margin:4px 0 0;font-size:12px;color:#86efac;font-weight:600;line-height:1.4;">
+          Flag Off: Umum 5K pukul 06.00 WIB &middot; Kids Dash 1K pukul 07.00 WIB
         </p>
       </td>
     </tr>
@@ -259,24 +262,49 @@ export function buildETicketEmailHtml(
         </table>
 
         <!-- RACE PACK PICKUP INSTRUCTIONS -->
-        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7faf8;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f7faf8;border:1px solid #d5e5dc;border-radius:10px;border-collapse:separate;margin-bottom:14px;">
           <tr>
             <td style="padding:16px 18px;font-size:12.5px;line-height:1.55;color:#375046;">
               <div style="font-size:13px;font-weight:700;color:#07261b;margin-bottom:8px;">
-                Petunjuk Pengambilan Race Pack (Jersey &amp; Nomor BIB Fisik)
+                Pengambilan Race Pack &amp; Perlengkapan Lainnya (Jersey &amp; Nomor BIB Fisik)
               </div>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
                 <tr>
-                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">1.</td>
-                  <td valign="top" style="padding-bottom:4px;">Tunjukkan E-Ticket ini (dari email atau layar ponsel) beserta kartu identitas saat pengambilan Race Pack.</td>
+                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:5px;">1.</td>
+                  <td valign="top" style="padding-bottom:5px;">Tunjukkan E-Ticket ini (dari tombol unduhan PDF, lampiran email, atau layar ponsel) beserta <strong style="color:#07261b;">kartu identitas resmi asli (KTP/SIM/Kartu Pelajar/KK)</strong> saat pengambilan Race Pack, jersey, BIB, dan perlengkapan lomba lainnya.</td>
                 </tr>
                 <tr>
-                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">2.</td>
-                  <td valign="top" style="padding-bottom:4px;">Lokasi &amp; Jadwal: <strong style="color:#07261b;">${escapeHtml(DEFAULT_EVENT_INFO.racePackLocation)}</strong>.</td>
+                  <td width="18" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:5px;">2.</td>
+                  <td valign="top" style="padding-bottom:5px;">Lokasi &amp; Jadwal Pengambilan: <strong style="color:#07261b;">HANYA Sabtu, 23 Januari 2027 pukul 10.00–20.00 WIB</strong> di <strong style="color:#07261b;">${escapeHtml(DEFAULT_EVENT_INFO.venue)}</strong>. Pengambilan tidak dilayani pada hari-H lomba (24 Januari 2027).</td>
                 </tr>
                 <tr>
                   <td width="18" valign="top" style="font-weight:700;color:#0d6e42;">3.</td>
-                  <td valign="top">Apabila mewakili peserta lain dalam satu Kode Booking, harap membawa salinan identitas peserta terkait.</td>
+                  <td valign="top">Apabila mewakili peserta lain dalam satu Kode Booking, harap membawa salinan/foto kartu identitas peserta terkait.</td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+        </table>
+
+        <!-- RACE DAY & HEALTH NOTICE -->
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#fffbeb;border:1px solid #f5d08a;border-radius:10px;border-collapse:separate;">
+          <tr>
+            <td style="padding:15px 18px;font-size:12.5px;line-height:1.55;color:#4a3b14;">
+              <div style="font-size:13px;font-weight:700;color:#1f2937;margin-bottom:8px;">
+                Informasi Penting Hari Lomba &amp; Ketentuan Kesehatan
+              </div>
+              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">&bull;</td>
+                  <td valign="top" style="padding-bottom:4px;"><strong>Jadwal Hari Lomba (${escapeHtml(DEFAULT_EVENT_INFO.eventDateLabel)}):</strong> Open Gate mulai <strong>05.30 WIB</strong>, Flag Off <strong>Umum 5K pukul 06.00 WIB</strong> &amp; <strong>Kids Dash 1K pukul 07.00 WIB</strong> di <strong>${escapeHtml(DEFAULT_EVENT_INFO.venue)}</strong> (selesai 10.30 WIB).</td>
+                </tr>
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#0d6e42;padding-bottom:4px;">&bull;</td>
+                  <td valign="top" style="padding-bottom:4px;"><strong>Atribut &amp; Kehadiran:</strong> Hadir minimal 30 menit sebelum Flag Off memakai Jersey Resmi &amp; BIB terpasang di dada (tanpa perlu kostum khusus). Anak 5–12 tahun wajib didampingi orang tua/wali.</td>
+                </tr>
+                <tr>
+                  <td width="14" valign="top" style="font-weight:700;color:#b45309;">&bull;</td>
+                  <td valign="top"><strong>Ketentuan Kesehatan:</strong> Peserta wajib berada dalam kondisi fisik yang sehat saat mengikuti acara. Apabila terjadi kambuh penyakit bawaan selama acara berlangsung, hal tersebut bukan tanggung jawab pihak penyelenggara.</td>
                 </tr>
               </table>
             </td>

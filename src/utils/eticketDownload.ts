@@ -126,8 +126,8 @@ function drawSingleTicketCard(
   ctx.fillText(`TIKET ${idx + 1} DARI ${totalCount}`, stubX - 28, offsetY + 34)
 
   ctx.fillStyle = '#d1fae5'
-  ctx.font = `500 13px ${fontStack}`
-  ctx.fillText('24 Januari 2027 · JTOWN', stubX - 28, offsetY + 62)
+  ctx.font = `500 12px ${fontStack}`
+  ctx.fillText('24 Jan 2027 · 05.30 WIB (5K 06.00 · 1K 07.00)', stubX - 28, offsetY + 62)
   ctx.textAlign = 'left'
 
   // Participant Name & Booking Code row
@@ -200,14 +200,14 @@ function drawSingleTicketCard(
   // Footer Race Pack Info
   ctx.fillStyle = '#375046'
   ctx.font = `600 13px ${fontStack}`
-  ctx.fillText('Pengambilan Race Pack (Jersey & Nomor BIB Fisik):', offsetX + 32, offsetY + 336)
+  ctx.fillText('Pengambilan Race Pack & Perlengkapan (Jersey, BIB & Lainnya):', offsetX + 32, offsetY + 330)
 
-  ctx.fillStyle = '#526b61'
-  ctx.font = `500 13px ${fontStack}`
+  ctx.fillStyle = '#07261b'
+  ctx.font = `600 13px ${fontStack}`
   ctx.fillText(
     fitText(ctx, DEFAULT_EVENT_INFO.racePackLocation, mainW - 64),
     offsetX + 32,
-    offsetY + 358,
+    offsetY + 352,
   )
 
   ctx.fillStyle = '#526b61'
@@ -215,7 +215,15 @@ function drawSingleTicketCard(
   ctx.fillText(
     `Pemesan: ${order.buyer.fullName} · Order ID: ${order.orderId}`,
     offsetX + 32,
-    offsetY + 388,
+    offsetY + 378,
+  )
+
+  ctx.fillStyle = '#526b61'
+  ctx.font = `500 11.5px ${fontStack}`
+  ctx.fillText(
+    'Wajib bawa ID asli tgl 23 Jan (tidak buka di hari-H) · Peserta wajib kondisi sehat.',
+    offsetX + 32,
+    offsetY + 398,
   )
 
   // Perforated vertical divider line

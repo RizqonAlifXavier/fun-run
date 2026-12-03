@@ -1075,7 +1075,7 @@ async function submitWaitlist(): Promise<void> {
           <p>{{ guardAlert }}</p>
         </div>
 
-        <!-- STATE A: PENDING_PROOF (10-MINUTE LOCKED SLOT — QRIS / MANDIRI + 1-TAP PROOF UPLOAD) -->
+        <!-- STATE A: PENDING_PROOF (10-MINUTE LOCKED SLOT — QRIS STATIS JTOWN + 1x UPLOAD BUKTI) -->
         <div v-if="createdOrder.payment.status === 'PENDING_PROOF'" class="pending-grid">
           <div class="card checkout-main">
             <div class="checkout-head">
@@ -1652,8 +1652,8 @@ async function submitWaitlist(): Promise<void> {
 
                 <div class="bt-footer-note">
                   <span>
-                    <strong>Pengambilan Race Pack (Jersey &amp; BIB Fisik):</strong>
-                    {{ DEFAULT_EVENT_INFO.racePackLocation }}
+                    <strong>Pengambilan Race Pack &amp; Perlengkapan Lainnya:</strong>
+                    {{ DEFAULT_EVENT_INFO.racePackLocation }} &middot; Wajib bawa E-Ticket &amp; kartu identitas (tidak buka di hari-H) &middot; Open Gate 24 Jan pk. 05.30 WIB (Flag Off 5K 06.00 / 1K 07.00 WIB).
                   </span>
                 </div>
               </div>
