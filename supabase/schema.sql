@@ -102,6 +102,9 @@ create unique index if not exists idx_orders_payment_unique_id
   where payment_unique_id <> '';
 
 create index if not exists idx_orders_status_expires on public.orders (payment_status, expires_at);
+create index if not exists idx_orders_active_stats
+  on public.orders (payment_status, expires_at, tier_id)
+  where payment_status in ('PENDING_PROOF', 'WAITING_VERIFICATION', 'PAID');
 create index if not exists idx_orders_buyer_name on public.orders (buyer_name);
 create index if not exists idx_orders_buyer_email on public.orders (buyer_email);
 create index if not exists idx_orders_buyer_phone on public.orders (buyer_phone);
@@ -147,6 +150,13 @@ begin
   where payment_status = 'PENDING_PROOF'
     and expires_at <= p_now;
   get diagnostics v_count = row_count;
+
+  -- Bersihkan baris hold kadaluwarsa/batal yang tidak memiliki bukti bayar setelah > 24 jam agar DB tetap ringan
+  delete from public.orders
+  where payment_status in ('EXPIRED', 'CANCELLED')
+    and coalesce(proof_storage_path, '') = ''
+    and updated_at < p_now - interval '24 hours';
+
   return v_count;
 end;
 $$;
@@ -165,60 +175,77 @@ declare
   v_wave_stats jsonb := '{}'::jsonb;
   v_giveaway_used int := 0;
 begin
-  perform public.sweep_expired_orders(p_now);
-
+  -- Pure read-only (tanpa UPDATE pada setiap hit halaman publik) agar kuat menahan lonjakan trafik Ticket War
   select * into v_settings from public.event_settings where id = 1;
   if found then
     v_sales_mode := coalesce(v_settings.sales_mode, 'auto');
     v_tiers := coalesce(v_settings.tiers, '[]'::jsonb);
   end if;
 
-  select coalesce(jsonb_agg(
-    jsonb_build_object(
-      'id', c.id,
-      'name', c.name,
-      'quota', c.quota,
-      'salesMode', coalesce(c.sales_mode, 'auto'),
-      'openAt', coalesce(c.open_at, ''),
-      'closeAt', coalesce(c.close_at, ''),
-      'confirmedCount', coalesce(s.confirmed_qty, 0),
-      'reservedCount', coalesce(s.reserved_qty, 0),
-      'availableCount', greatest(0, c.quota - coalesce(s.confirmed_qty, 0) - coalesce(s.reserved_qty, 0))
-    ) order by c.id
-  ), '[]'::jsonb)
-  into v_cats
-  from public.race_categories c
-  left join lateral (
+  with active_orders as (
     select
-      sum(case when o.payment_status in ('WAITING_VERIFICATION', 'PAID')
-               then (case when c.id = 'funrun' then o.funrun_qty else o.kiddash_qty end) else 0 end)::int as confirmed_qty,
-      sum(case when o.payment_status = 'PENDING_PROOF' and o.expires_at > p_now
-               then (case when c.id = 'funrun' then o.funrun_qty else o.kiddash_qty end) else 0 end)::int as reserved_qty
-    from public.orders o
-  ) s on true;
-
-  select coalesce(jsonb_object_agg(w.tier_id, jsonb_build_object(
-    'confirmedCount', w.confirmed_cnt,
-    'reservedCount', w.reserved_cnt
-  )), '{}'::jsonb)
-  into v_wave_stats
-  from (
+      tier_id,
+      funrun_qty,
+      kiddash_qty,
+      payment_status,
+      is_giveaway,
+      promo_code
+    from public.orders
+    where payment_status in ('WAITING_VERIFICATION', 'PAID')
+       or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+  ),
+  cat_totals as (
+    select
+      coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int as fr_conf,
+      coalesce(sum(case when payment_status = 'PENDING_PROOF' then funrun_qty else 0 end), 0)::int as fr_res,
+      coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then kiddash_qty else 0 end), 0)::int as kd_conf,
+      coalesce(sum(case when payment_status = 'PENDING_PROOF' then kiddash_qty else 0 end), 0)::int as kd_res,
+      coalesce(sum(case
+        when payment_status in ('WAITING_VERIFICATION', 'PAID')
+         and (coalesce(is_giveaway, false) = true or upper(coalesce(promo_code, '')) in ('JTOWNRUN1', 'JTOWNRUN2'))
+        then greatest(1, funrun_qty)
+        else 0
+      end), 0)::int as gw_used
+    from active_orders
+  ),
+  wave_totals as (
     select
       tier_id,
       coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int as confirmed_cnt,
-      coalesce(sum(case when payment_status = 'PENDING_PROOF' and expires_at > p_now then funrun_qty else 0 end), 0)::int as reserved_cnt
-    from public.orders
+      coalesce(sum(case when payment_status = 'PENDING_PROOF' then funrun_qty else 0 end), 0)::int as reserved_cnt
+    from active_orders
     where coalesce(is_giveaway, false) = false
       and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
       and funrun_qty > 0
     group by tier_id
-  ) w;
-
-  select coalesce(sum(greatest(1, funrun_qty)), 0)::int
-  into v_giveaway_used
-  from public.orders
-  where (coalesce(is_giveaway, false) = true or upper(coalesce(promo_code, '')) in ('JTOWNRUN1', 'JTOWNRUN2'))
-    and payment_status in ('WAITING_VERIFICATION', 'PAID');
+  )
+  select
+    coalesce((
+      select jsonb_agg(
+        jsonb_build_object(
+          'id', c.id,
+          'name', c.name,
+          'quota', c.quota,
+          'salesMode', coalesce(c.sales_mode, 'auto'),
+          'openAt', coalesce(c.open_at, ''),
+          'closeAt', coalesce(c.close_at, ''),
+          'confirmedCount', case when c.id = 'funrun' then ct.fr_conf else ct.kd_conf end,
+          'reservedCount', case when c.id = 'funrun' then ct.fr_res else ct.kd_res end,
+          'availableCount', greatest(0, c.quota - (case when c.id = 'funrun' then ct.fr_conf + ct.fr_res else ct.kd_conf + ct.kd_res end))
+        ) order by c.id
+      )
+      from public.race_categories c
+      cross join cat_totals ct
+    ), '[]'::jsonb),
+    coalesce((
+      select jsonb_object_agg(w.tier_id, jsonb_build_object(
+        'confirmedCount', w.confirmed_cnt,
+        'reservedCount', w.reserved_cnt
+      ))
+      from wave_totals w
+    ), '{}'::jsonb),
+    coalesce((select gw_used from cat_totals), 0)
+  into v_cats, v_wave_stats, v_giveaway_used;
 
   return jsonb_build_object(
     'salesMode', v_sales_mode,

@@ -112,8 +112,8 @@ export function checkRateLimit(bucketName, key, maxRequests, windowMs, nowMs = D
     rateBuckets.set(bucketName, store)
   }
 
-  // Prevent unbounded memory growth on long-lived dev/preview instances
-  if (store.size > 2000) {
+  // Prevent unbounded memory growth on long-lived dev/preview/warm serverless instances
+  if (store.size > 1000) {
     for (const [k, timestamps] of store.entries()) {
       const fresh = timestamps.filter((ts) => nowMs - ts < windowMs)
       if (fresh.length === 0) {

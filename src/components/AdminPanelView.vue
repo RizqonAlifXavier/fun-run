@@ -71,16 +71,25 @@ const proofModalOrder = computed<RegistrationOrder | null>(() =>
 let adminPollHandle: number | null = null
 let noticeTimer: number | null = null
 
+function handleAdminVisibilitySync(): void {
+  if (document.visibilityState === 'visible' && store.isAdminAuthenticated.value && !busyOrderId.value) {
+    void store.refreshAdminSnapshot({ preserveConfigEdits: activeTab.value === 'tickets' })
+  }
+}
+
 onMounted(() => {
   void store.checkAdminSession()
   adminPollHandle = window.setInterval(() => {
+    if (document.visibilityState === 'hidden') return
     if (store.isAdminAuthenticated.value && !busyOrderId.value) {
       void store.refreshAdminSnapshot({ preserveConfigEdits: activeTab.value === 'tickets' })
     }
   }, 15000)
+  document.addEventListener('visibilitychange', handleAdminVisibilitySync)
 })
 
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleAdminVisibilitySync)
   if (adminPollHandle !== null) {
     window.clearInterval(adminPollHandle)
     adminPollHandle = null

@@ -316,6 +316,13 @@ function maskSenderName(name) {
   return `${str.slice(0, 2)}***${str.slice(-1)}`
 }
 
+function maskEmailsInText(text) {
+  return String(text ?? '').replace(
+    /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g,
+    (em) => maskEmail(em) || '***',
+  )
+}
+
 function randomCode(len = 6) {
   const alpha = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
   const bytes = crypto.randomBytes(len)
@@ -612,6 +619,7 @@ export function sanitizeOrderForPublic(order, opts = {}) {
   const copy = structuredClone(order)
   delete copy.holdSecret
   delete copy.idempotencyKey
+  delete copy.buyerFingerprint
   if (copy.payment) {
     delete copy.payment.proofStoragePath
     delete copy.payment.proofNote
@@ -632,6 +640,7 @@ export function sanitizeOrderForPublic(order, opts = {}) {
       ...copy.eticket,
       recipientEmail: maskEmail(copy.eticket.recipientEmail),
       ccEmails: [],
+      lastNote: copy.eticket.lastNote ? maskEmailsInText(copy.eticket.lastNote) : undefined,
     }
   }
   if (redactPendingOrderId && copy.payment?.status === 'PENDING_PROOF') {
@@ -687,9 +696,12 @@ async function populateApprovedETicketsAndDispatchEmail(order, env, originHeader
     ),
   )
 
+  const vercelHost = String(env.VERCEL_PROJECT_PRODUCTION_URL || env.VERCEL_URL || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '')
   const headersForEmail = originHeaders && (originHeaders.origin || originHeaders.host)
     ? originHeaders
-    : { host: 'localhost:5173', origin: 'http://localhost:5173' }
+    : vercelHost
+      ? { host: vercelHost, origin: `https://${vercelHost}` }
+      : { host: 'localhost:5173', origin: 'http://localhost:5173' }
 
   const emailRes = await dispatchTrustedServerETicketEmail(
     env,
@@ -1010,6 +1022,12 @@ export function createTicketStore(env = {}) {
   const supabaseKey = String(env.SUPABASE_SERVICE_ROLE_KEY ?? '').trim()
   const paymentInfo = getPaymentInfoFromEnv(env)
 
+  const PUBLIC_STATE_CACHE_TTL_MS = 1500
+  let cachedSupabasePublicState = null
+  const invalidatePublicStateCache = () => {
+    cachedSupabasePublicState = null
+  }
+
   // --- IN-MEMORY MUTEX FALLBACK STATE ---
   const mem = {
     salesMode: 'auto',
@@ -1179,13 +1197,22 @@ export function createTicketStore(env = {}) {
   }
 
   return {
-    async getPublicState(nowMs = Date.now()) {
+    async getPublicState(nowMs = Date.now(), opts = {}) {
       if (useSupabase) {
+        const realNow = Date.now()
+        if (
+          !opts?.bypassCache &&
+          cachedSupabasePublicState &&
+          realNow < cachedSupabasePublicState.expiresAtRealMs &&
+          Math.abs(nowMs - cachedSupabasePublicState.nowMs) < 5000
+        ) {
+          return cachedSupabasePublicState.data
+        }
         const raw = await sbRpc('get_public_ticket_state', { p_now: new Date(nowMs).toISOString() })
         const baseTiers =
           normalizeOfficialTiers(raw?.tiers) ?? structuredClone(DEFAULT_SERVER_TIERS)
         const { tiers, giveaway } = mergeSbWaveAndGiveaway(baseTiers, raw)
-        return {
+        const result = {
           storageMode: 'supabase',
           salesMode: raw?.salesMode || 'auto',
           tiers,
@@ -1193,6 +1220,12 @@ export function createTicketStore(env = {}) {
           giveaway,
           paymentInfo,
         }
+        cachedSupabasePublicState = {
+          data: result,
+          nowMs,
+          expiresAtRealMs: Date.now() + PUBLIC_STATE_CACHE_TTL_MS,
+        }
+        return result
       }
 
       return withMutex(() => {
@@ -1249,13 +1282,14 @@ export function createTicketStore(env = {}) {
 
     async reserveOrder(input, nowMs = Date.now()) {
       if (useSupabase) {
-        const state = await this.getPublicState(nowMs)
+        const state = await this.getPublicState(nowMs, { bypassCache: true })
         const check = validateAndPrepareCheckout(input, state, paymentInfo, nowMs)
         if (!check.ok) return check
         const res = await sbRpc('reserve_ticket_order', {
           p_payload: check.prepared,
           p_now: new Date(nowMs).toISOString(),
         })
+        invalidatePublicStateCache()
         if (res.status === 'RESERVED') {
           const mapped = mapDbRowToOrder(res.order)
           return {
@@ -1519,6 +1553,7 @@ export function createTicketStore(env = {}) {
           p_payment_unique_id: expectedPaymentUniqueId,
         })
         if (rpcRes.status === 'OK') {
+          invalidatePublicStateCache()
           return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(rpcRes.order), { maskPii: false }) }
         }
 
@@ -1676,6 +1711,7 @@ export function createTicketStore(env = {}) {
           p_now: new Date(nowMs).toISOString(),
         })
         if (res.status === 'OK') {
+          invalidatePublicStateCache()
           return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(res.order), { maskPii: false }) }
         }
         if (res.status === 'REFERRAL_CODE_USED') {
@@ -1832,6 +1868,7 @@ export function createTicketStore(env = {}) {
           p_hold_secret: holdSecret,
           p_now: new Date(nowMs).toISOString(),
         })
+        invalidatePublicStateCache()
         if (res.status === 'CANCELLED') return { ok: true }
         if (res.status === 'FORBIDDEN') return { ok: false, status: 403, error: 'Token sesi pembatalan tidak cocok.' }
         return { ok: false, status: 400, error: 'Pesanan tidak dapat dibatalkan.' }
@@ -1889,7 +1926,8 @@ export function createTicketStore(env = {}) {
 
     async getAdminSnapshot(nowMs = Date.now()) {
       if (useSupabase) {
-        const pub = await this.getPublicState(nowMs)
+        await sbRpc('sweep_expired_orders', { p_now: new Date(nowMs).toISOString() }).catch(() => undefined)
+        const pub = await this.getPublicState(nowMs, { bypassCache: true })
         const [orderRows, settingRows] = await Promise.all([
           sbRest('orders?select=*&order=created_at.desc&limit=5000', { method: 'GET' }),
           sbRest('event_settings?id=eq.1&select=*', { method: 'GET' }),
@@ -1997,6 +2035,7 @@ export function createTicketStore(env = {}) {
             error: 'Kuota kategori sudah penuh oleh peserta lain. Naikkan kuota kategori terlebih dahulu jika ingin menyetujui pesanan ini.',
           }
         }
+        invalidatePublicStateCache()
         let mapped = mapDbRowToOrder(res.order)
         if (res.status === 'APPROVED') {
           mapped = await populateApprovedETicketsAndDispatchEmail(mapped, env, input?.originHeaders)
@@ -2215,6 +2254,7 @@ export function createTicketStore(env = {}) {
             method: 'PATCH',
             body: JSON.stringify({ quota, updated_at: new Date().toISOString() }),
           })
+          invalidatePublicStateCache()
           return { ok: true }
         }
         if (action === 'update_category_schedule') {
@@ -2233,6 +2273,7 @@ export function createTicketStore(env = {}) {
               updated_at: new Date().toISOString(),
             }),
           })
+          invalidatePublicStateCache()
           return { ok: true }
         }
         if (action === 'save_tiers') {
@@ -2249,6 +2290,7 @@ export function createTicketStore(env = {}) {
             headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
             body: JSON.stringify({ id: 1, tiers: normalized, updated_at: new Date().toISOString() }),
           })
+          invalidatePublicStateCache()
           return { ok: true }
         }
         if (action === 'set_sales_mode') {
@@ -2260,6 +2302,7 @@ export function createTicketStore(env = {}) {
             headers: { Prefer: 'resolution=merge-duplicates,return=minimal' },
             body: JSON.stringify({ id: 1, sales_mode: mode, updated_at: new Date().toISOString() }),
           })
+          invalidatePublicStateCache()
           return { ok: true }
         }
         return { ok: false, status: 400, error: 'Aksi konfigurasi tidak dikenali.' }

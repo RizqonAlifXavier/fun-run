@@ -480,22 +480,36 @@ onMounted(async () => {
     }
   }
 
-  // Keep live quota updated during Ticket War while on Step 1
+  // Keep live quota updated during Ticket War while tab is active on Step 1
   publicPollHandle = window.setInterval(() => {
+    if (document.visibilityState === 'hidden') return
     if (step.value === 1 && store.isSalesOpen.value) {
       void store.refreshPublicState()
     }
-  }, 8000)
+  }, 12000)
 
-  // Auto-poll server every 20s while waiting for Admin approval (stays well within rate limit)
+  // Auto-poll server every 20s while waiting for Admin approval (pauses when tab hidden)
   orderPollHandle = window.setInterval(() => {
+    if (document.visibilityState === 'hidden') return
     if (step.value === 2 && createdOrder.value?.payment.status === 'WAITING_VERIFICATION') {
       void refreshActiveOrderFromServer(true)
     }
   }, 20000)
+
+  document.addEventListener('visibilitychange', handleTabVisibilitySync)
 })
 
+function handleTabVisibilitySync(): void {
+  if (document.visibilityState !== 'visible') return
+  if (step.value === 1 && store.isSalesOpen.value) {
+    void store.refreshPublicState()
+  } else if (step.value === 2 && createdOrder.value?.payment.status === 'WAITING_VERIFICATION') {
+    void refreshActiveOrderFromServer(true)
+  }
+}
+
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', handleTabVisibilitySync)
   if (publicPollHandle !== null) {
     window.clearInterval(publicPollHandle)
     publicPollHandle = null

@@ -119,6 +119,16 @@ function getLockoutRemainingSec(ip, nowMs) {
 }
 
 function recordFailedLoginAttempt(ip, nowMs) {
+  if (loginAttemptMap.size > 1000) {
+    for (const [k, rec] of loginAttemptMap.entries()) {
+      const fresh = rec.attempts.filter((ts) => nowMs - ts < ATTEMPT_WINDOW_MS)
+      if (rec.lockedUntil <= nowMs && fresh.length === 0) {
+        loginAttemptMap.delete(k)
+      } else {
+        loginAttemptMap.set(k, { attempts: fresh, lockedUntil: rec.lockedUntil })
+      }
+    }
+  }
   const existing = loginAttemptMap.get(ip) ?? { attempts: [], lockedUntil: 0 }
   const recent = existing.attempts.filter((ts) => nowMs - ts < ATTEMPT_WINDOW_MS)
   recent.push(nowMs)

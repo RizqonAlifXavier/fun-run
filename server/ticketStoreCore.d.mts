@@ -101,7 +101,7 @@ export type ReserveOrderResult =
     }
 
 export interface TicketStoreInstance {
-  getPublicState(nowMs?: number): Promise<{
+  getPublicState(nowMs?: number, opts?: { bypassCache?: boolean }): Promise<{
     storageMode: 'supabase' | 'memory'
     salesMode: string
     tiers: any[]

@@ -65,14 +65,18 @@ export async function handleTicketsGet(request, env = process.env) {
   const lookup = (url.searchParams.get('lookup') ?? '').trim()
 
   const state = await store.getPublicState()
-  let orders
   if (lookup) {
     // 120 req / 10 min per IP comfortably accommodates 20s WAITING_VERIFICATION auto-polling
     const limited = rateLimited('tickets-lookup', request, 120, 10 * 60 * 1000)
     if (limited) return limited
-    orders = await store.lookupPublicOrders(lookup)
+    const orders = await store.lookupPublicOrders(lookup)
+    return json({ ok: true, ...state, orders }, 200, { 'Cache-Control': 'private, no-store' })
   }
-  return json({ ok: true, ...state, orders })
+
+  // Edge micro-cache (2s + 3s SWR) di Vercel CDN menyerap lonjakan ribuan hit /api/tickets tanpa membebani Supabase
+  const cacheHeader =
+    env.VERCEL === '1' ? 'public, max-age=0, s-maxage=2, stale-while-revalidate=3' : 'no-store'
+  return Response.json({ ok: true, ...state }, { status: 200, headers: { 'Cache-Control': cacheHeader } })
 }
 
 /** POST /api/tickets — checkout (seat lock), upload_proof, cancel_hold, resend_eticket, waitlist. */

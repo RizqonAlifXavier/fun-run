@@ -548,17 +548,20 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       assert.equal(dupPhoneOtherSession.existingOrder, undefined)
     }
 
-    // Lookup via +62 variant finds the order, masks email & phone, and redacts orderId for PENDING_PROOF
+    // Lookup via +62 variant finds the order, masks email & phone, strips buyerFingerprint, and redacts orderId for PENDING_PROOF
     const byPhone = await store.lookupPublicOrders('+6281233334444', t0 + 2000)
     assert.equal(byPhone.length, 1)
+    assert.equal(byPhone[0]?.buyerFingerprint, undefined)
     assert.equal(byPhone[0]?.buyer?.email?.includes('***'), true)
     assert.equal(byPhone[0]?.buyer?.phone?.includes('••••'), true)
     assert.equal(byPhone[0]?.orderId, '')
 
-    // Lookup via exact bookingCode still reveals orderId so buyer can upload on another device
+    // Lookup via exact bookingCode still reveals orderId so buyer can upload on another device, without leaking raw email in eticket
     const byCode = await store.lookupPublicOrders(first.order.bookingCode, t0 + 2000)
     assert.equal(byCode.length, 1)
+    assert.equal(byCode[0]?.buyerFingerprint, undefined)
     assert.equal(byCode[0]?.orderId, first.order.orderId)
+    assert.equal(byCode[0]?.eticket?.lastNote?.includes('budi.santoso@example.com'), false)
 
     // Path traversal orderId is rejected with 400
     const traversal = await store.submitPaymentProof(
@@ -784,6 +787,13 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       env,
     )
     assert.equal(paidResend.status, 200)
+
+    const paidPublicLookup = await store.lookupPublicOrders(firstPaidBookingCode)
+    assert.equal(paidPublicLookup.length, 1)
+    assert.equal(paidPublicLookup[0]?.buyerFingerprint, undefined)
+    assert.equal(paidPublicLookup[0]?.buyer?.email?.includes('***'), true)
+    assert.equal(paidPublicLookup[0]?.eticket?.recipientEmail?.includes('***'), true)
+    assert.equal(JSON.stringify(paidPublicLookup[0]).includes('batch1@test.id'), false)
   })
 
   it('8. Validates supabase/schema.sql integrity and refuses stateful Vercel mutations when Supabase is unconfigured', async () => {
@@ -804,13 +814,32 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(schemaSql.includes('p_payment_unique_id text default null'), true)
     assert.equal(schemaSql.includes('PAYMENT_ID_MISMATCH'), true)
     assert.equal(schemaSql.includes('file_size_limit = 524288'), true)
+    assert.equal(schemaSql.includes('idx_orders_active_stats'), true)
+    assert.equal(schemaSql.includes('delete from public.orders'), true)
+    const getPubStart = schemaSql.indexOf('create or replace function public.get_public_ticket_state')
+    const getPubEnd = schemaSql.indexOf('$$;', getPubStart)
+    const getPubBody = schemaSql.slice(getPubStart, getPubEnd)
+    assert.equal(getPubBody.includes('sweep_expired_orders'), false)
 
-    // On Vercel (VERCEL=1) without Supabase, ALL stateful mutations return 503
+    // On Vercel (VERCEL=1) without Supabase, ALL stateful mutations return 503, while GET /api/tickets uses Edge s-maxage=2 cache (and no-store on ?lookup=)
     const vercelNoSupabaseEnv = {
       VERCEL: '1',
       ADMIN_PIN: 'VercelPin#2027',
       ADMIN_SESSION_SECRET: 'vercel-secret-minimum-32-characters!!',
     }
+    const pubCacheRes = await handleTicketsGet(
+      new Request('https://funrun.vercel.app/api/tickets'),
+      vercelNoSupabaseEnv,
+    )
+    assert.equal(pubCacheRes.status, 200)
+    assert.equal(pubCacheRes.headers.get('cache-control')?.includes('s-maxage=2'), true)
+
+    const lookupCacheRes = await handleTicketsGet(
+      new Request('https://funrun.vercel.app/api/tickets?lookup=JTR-TEST'),
+      vercelNoSupabaseEnv,
+    )
+    assert.equal(lookupCacheRes.status, 200)
+    assert.equal(lookupCacheRes.headers.get('cache-control'), 'private, no-store')
     const { token } = createSignedSessionToken(vercelNoSupabaseEnv)
     const headers = {
       'content-type': 'application/json',
