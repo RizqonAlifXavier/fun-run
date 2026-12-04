@@ -47,10 +47,13 @@ import {
   escapeCsvCell,
   formatWaveShortPeriod,
   getPublicWaveQuotaDisplay,
+  getTierStatus,
+  isAdditionalTierVisible,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategoryCountdown,
   resolveCategorySalesStatus,
+  resolveTierCountdown,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
@@ -411,14 +414,14 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.equal(resolveActiveTier(tiers, duringNormal1).activeTier.waveQuota, 150)
     assert.equal(resolveActiveTier(tiers, duringNormal1).activeTier.prices.funrun, 225000)
 
-    // On Jan 6 pause: Umum 5K is COMING_SOON for Normal Gel. 2, while Kids Dash stays OPEN at 175k!
+    // On Jan 6 pause: Umum 5K is COMING_SOON for Gelombang Tambahan, while Kids Dash stays OPEN at 175k!
     const jan6State = resolveActiveTier(tiers, gapJan6)
     assert.equal(jan6State.phase, 'COMING_SOON')
-    assert.equal(jan6State.nextTier?.name, 'Normal Gelombang 2')
+    assert.equal(jan6State.nextTier?.name, 'Gelombang Tambahan')
     assert.equal(resolveCategorySalesStatus(frCat, 'auto', jan6State.phase, gapJan6), 'COMING_SOON')
     assert.equal(resolveCategorySalesStatus(kidCat, 'auto', jan6State.phase, gapJan6), 'OPEN')
 
-    assert.equal(resolveActiveTier(tiers, duringNormal2).activeTier.name, 'Normal Gelombang 2')
+    assert.equal(resolveActiveTier(tiers, duringNormal2).activeTier.name, 'Gelombang Tambahan')
     assert.equal(resolveActiveTier(tiers, duringNormal2).activeTier.waveQuota, 50)
     assert.equal(resolveActiveTier(tiers, duringNormal2).activeTier.prices.funrun, 225000)
     assert.equal(resolveActiveTier(tiers, afterLast).phase, 'ENDED')
@@ -463,6 +466,35 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.ok(frOpenCd.remainingMs > 0)
     assert.ok(frSoldCd.label.includes('Early Bird II'))
     assert.ok(kdOpenCd.remainingMs > 0)
+
+    // Gelombang Tambahan (`normal-2`) stays hidden until its window starts (or Admin manually opens it)
+    const addTier = tiers[4]!
+    assert.equal(isAdditionalTierVisible(addTier, beforeWar, 'auto'), false)
+    assert.equal(isAdditionalTierVisible(addTier, duringWar, 'auto'), false)
+    assert.equal(isAdditionalTierVisible(addTier, duringNormal1, 'auto'), false)
+    assert.equal(isAdditionalTierVisible(addTier, gapJan6, 'auto'), false)
+    assert.equal(isAdditionalTierVisible(addTier, duringNormal2, 'auto'), true)
+    assert.equal(isAdditionalTierVisible({ ...addTier, mode: 'manual_open' }, beforeWar, 'auto'), true)
+    assert.equal(isAdditionalTierVisible({ ...addTier, mode: 'manual_closed' }, duringNormal2, 'auto'), false)
+
+    // Per-wave countdown resolves `Dibuka dalam` -> `Berakhir dalam` -> `sold_out` / `ended`
+    const eb1Before = resolveTierCountdown(warTier, getTierStatus(warTier, beforeWar), beforeWar)
+    assert.equal(eb1Before.state, 'upcoming')
+    assert.equal(eb1Before.label, 'Dibuka dalam')
+    assert.equal(eb1Before.remainingMs, parseLocalDateTime(warTier.startAt) - beforeWar)
+
+    const eb1Active = resolveTierCountdown(warTier, getTierStatus(warTier, duringWar), duringWar)
+    assert.equal(eb1Active.state, 'active')
+    assert.equal(eb1Active.label, 'Berakhir dalam')
+    assert.equal(eb1Active.remainingMs, parseLocalDateTime(warTier.endAt) - duringWar)
+
+    const eb1SoldOut = resolveTierCountdown(warTier, 'SOLD_OUT', duringWar)
+    assert.equal(eb1SoldOut.state, 'sold_out')
+    assert.equal(eb1SoldOut.remainingMs, 0)
+
+    const eb1Ended = resolveTierCountdown(warTier, getTierStatus(warTier, duringEarlyBird), duringEarlyBird)
+    assert.equal(eb1Ended.state, 'ended')
+    assert.equal(eb1Ended.remainingMs, 0)
   })
 
   it('3. Instant Seat Lock on "Lanjut ke Pembayaran": exact nominal (0 fee, backend paymentUniqueId), max 4 tickets, cancel hold & proof upload workflow', async () => {

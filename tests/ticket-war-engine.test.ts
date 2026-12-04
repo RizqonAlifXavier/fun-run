@@ -970,7 +970,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
         ['Early Bird II', 155000, 175000, 100],
         ['Presales', 185000, 175000, 100],
         ['Normal', 225000, 175000, 150],
-        ['Normal Gelombang 2', 225000, 175000, 50],
+        ['Gelombang Tambahan', 225000, 175000, 50],
       ],
     )
     assert.equal(pub.categories.find((c) => c.id === 'funrun')?.quota, 427)

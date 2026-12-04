@@ -100,9 +100,9 @@ export const DEFAULT_SERVER_TIERS = [
   },
   {
     id: 'normal-2',
-    name: 'Normal Gelombang 2',
-    tag: 'NORMAL GEL. 2',
-    description: 'Skenario Gelombang 2 tarif Normal (7–10 Jan 2027) tambahan kuota 50 tiket Umum 5K.',
+    name: 'Gelombang Tambahan',
+    tag: 'TAMBAHAN',
+    description: 'Gelombang Tambahan tarif Normal (7–10 Jan 2027) dengan kuota ekstra 50 tiket Umum 5K.',
     startAt: '2027-01-07T00:00',
     endAt: '2027-01-10T23:59',
     enabled: true,
@@ -2311,7 +2311,7 @@ export function createTicketStore(env = {}) {
             return {
               ok: false,
               status: 400,
-              error: 'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Normal Gelombang 2).',
+              error: 'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Gelombang Tambahan).',
             }
           }
           await sbRest('event_settings', {
@@ -2359,7 +2359,7 @@ export function createTicketStore(env = {}) {
             return {
               ok: false,
               status: 400,
-              error: 'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Normal Gelombang 2).',
+              error: 'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Gelombang Tambahan).',
             }
           }
           mem.tiers = normalized

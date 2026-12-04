@@ -24,8 +24,10 @@ import {
   getNormalPrice,
   getPublicWaveQuotaDisplay,
   getTierStatus,
+  isAdditionalTierVisible,
   isWaveQuotaExhausted,
   resolveCategoryCountdown,
+  resolveTierCountdown,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
@@ -42,7 +44,22 @@ const isComingSoon = computed(() => salesStatus.value === 'COMING_SOON')
 const isClosed = computed(() => salesStatus.value === 'CLOSED')
 const displayTier = computed(() => (isComingSoon.value ? upcomingTier.value : activeTier.value))
 const mainTiers = computed(() => store.tiers.value.slice(0, 4))
-const normalWave2Tier = computed(() => store.tiers.value[4] ?? null)
+const additionalTier = computed(() => store.tiers.value[4] ?? null)
+const showAdditionalWave = computed(() =>
+  Boolean(
+    additionalTier.value &&
+      isAdditionalTierVisible(
+        additionalTier.value,
+        store.effectiveNowMs.value,
+        store.salesMode.value,
+      ),
+  ),
+)
+const visibleTiersForCards = computed(() =>
+  store.tiers.value.filter((t) =>
+    isAdditionalTierVisible(t, store.effectiveNowMs.value, store.salesMode.value),
+  ),
+)
 const inWaveGap = computed(
   () =>
     isComingSoon.value &&
@@ -87,26 +104,59 @@ function waveQuotaSummary(tier: PricingTier): string {
   return `Kuota Umum 5K: ${cap} slot`
 }
 
-function tierStatusBadge(tier: PricingTier): { label: string; cls: string } {
-  if (store.salesMode.value === 'coming_soon') {
-    return { label: 'Coming Soon', cls: 'badge-bank' }
-  }
+function effectiveTierScheduleStatus(tier: PricingTier) {
   const status = getTierStatus(
     tier,
     store.effectiveNowMs.value,
     store.pricingState.value.manualOpenTierId,
   )
+  const frCat = store.categories.value.find((c) => c.id === 'funrun')
+  const frQuotaFull = Boolean(
+    frCat &&
+      typeof frCat.availableCount === 'number' &&
+      frCat.availableCount <= 0 &&
+      (frCat.reservedCount ?? 0) <= 0,
+  )
+  if (
+    (status === 'ACTIVE' || status === 'MANUAL_OPEN') &&
+    (isWaveQuotaExhausted(tier) || frQuotaFull)
+  ) {
+    return 'SOLD_OUT' as const
+  }
+  if (
+    (status === 'ACTIVE' || status === 'MANUAL_OPEN') &&
+    (store.salesMode.value === 'closed' || frCat?.salesMode === 'manual_closed')
+  ) {
+    return 'DISABLED' as const
+  }
+  return status
+}
+
+function tierStatusBadge(tier: PricingTier): { label: string; cls: string } {
+  const status = effectiveTierScheduleStatus(tier)
+  if (store.salesMode.value === 'closed' || status === 'DISABLED') {
+    return { label: 'Ditutup', cls: 'badge-danger' }
+  }
   if (status === 'SOLD_OUT') return { label: 'Sold Out', cls: 'badge-danger' }
-  if (status === 'MANUAL_OPEN') return { label: 'Dibuka Manual', cls: 'badge-lime' }
-  if (status === 'ACTIVE') return { label: 'Aktif Sekarang', cls: 'badge-lime' }
-  if (status === 'DISABLED') return { label: 'Ditutup', cls: 'badge-danger' }
-  if (status === 'ENDED') return { label: 'Berakhir', cls: 'badge-neutral' }
-  if (isComingSoon.value) {
+  if (store.salesMode.value === 'coming_soon') {
+    if (status === 'ENDED') return { label: 'Berakhir', cls: 'badge-neutral' }
     return { label: 'Coming Soon', cls: 'badge-bank' }
   }
-  if (status === 'STANDBY') return { label: 'Jadwal Otomatis', cls: 'badge-neutral' }
-  if (status === 'UPCOMING') return { label: 'Segera Hadir', cls: 'badge-bank' }
-  return { label: 'Berakhir', cls: 'badge-neutral' }
+  if (status === 'MANUAL_OPEN' || status === 'ACTIVE') {
+    return { label: 'Dibuka', cls: 'badge-lime' }
+  }
+  if (status === 'ENDED') return { label: 'Berakhir', cls: 'badge-neutral' }
+  if (status === 'STANDBY') return { label: 'Menunggu Jadwal', cls: 'badge-neutral' }
+  return { label: 'Segera Hadir', cls: 'badge-bank' }
+}
+
+function tierCountdown(tier: PricingTier) {
+  return resolveTierCountdown(
+    tier,
+    effectiveTierScheduleStatus(tier),
+    store.effectiveNowMs.value,
+    store.salesMode.value,
+  )
 }
 
 function tierPhaseDescription(tier: PricingTier, idx: number): string {
@@ -388,6 +438,23 @@ function toggleFaq(idx: number): void {
               </span>
             </div>
 
+            <div class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
+              <span class="tier-cd-label">{{ tierCountdown(tier).label }}</span>
+              <strong v-if="tierCountdown(tier).remainingMs > 0" class="tier-cd-timer mono">
+                <Clock :size="12" />
+                <span>{{ formatCountdown(tierCountdown(tier).remainingMs) }}</span>
+              </strong>
+              <span v-else class="tier-cd-static mono">
+                {{
+                  tierCountdown(tier).state === 'sold_out'
+                    ? 'Sold Out'
+                    : tierCountdown(tier).state === 'active'
+                      ? 'Dibuka'
+                      : 'Selesai'
+                }}
+              </span>
+            </div>
+
             <div class="tier-col-rates">
               <div class="tier-rate-row">
                 <span>Umum 5K</span>
@@ -401,23 +468,40 @@ function toggleFaq(idx: number): void {
           </div>
         </div>
 
-        <!-- SKENARIO NORMAL GELOMBANG 2 -->
-        <div v-if="normalWave2Tier" class="promo-scenario-single">
-          <div class="promo-card card">
+        <!-- GELOMBANG TAMBAHAN (TERSEMBUNYI HINGGA PERIODE DIBUKA) -->
+        <div v-if="showAdditionalWave && additionalTier" class="promo-scenario-single">
+          <div class="promo-card card" :class="{ 'tier-col-active': effectiveTierScheduleStatus(additionalTier) === 'ACTIVE' || effectiveTierScheduleStatus(additionalTier) === 'MANUAL_OPEN' }">
             <div class="promo-card-head">
-              <span class="tier-step-label mono">Skenario Gelombang 2</span>
-              <span class="badge" :class="tierStatusBadge(normalWave2Tier).cls">
-                {{ tierStatusBadge(normalWave2Tier).label }}
+              <span class="tier-step-label mono">Gelombang Tambahan</span>
+              <span class="badge" :class="tierStatusBadge(additionalTier).cls">
+                {{ tierStatusBadge(additionalTier).label }}
               </span>
             </div>
-            <h3>{{ normalWave2Tier.name }} (Umum 5K &middot; {{ formatIDR(normalWave2Tier.prices.funrun) }})</h3>
+            <h3>{{ additionalTier.name }} (Umum 5K &middot; {{ formatIDR(additionalTier.prices.funrun) }})</h3>
             <p class="tier-col-desc">
-              {{ normalWave2Tier.description }} Otomatis Sold Out apabila kuota 50 slot terpenuhi.
-              Kids Dash 1K tetap tersedia di tarif Rp 175.000 selama kuota 150 masih ada.
+              Gelombang Tambahan tarif Normal (7–10 Jan 2027) dengan kuota ekstra 50 tiket Umum 5K.
+              Otomatis Sold Out apabila kuota 50 slot terpenuhi. Kids Dash 1K tetap tersedia di tarif
+              Rp 175.000 selama kuota 150 masih ada.
             </p>
+            <div class="tier-countdown-bar" :class="`is-${tierCountdown(additionalTier).state}`">
+              <span class="tier-cd-label">{{ tierCountdown(additionalTier).label }}</span>
+              <strong v-if="tierCountdown(additionalTier).remainingMs > 0" class="tier-cd-timer mono">
+                <Clock :size="12" />
+                <span>{{ formatCountdown(tierCountdown(additionalTier).remainingMs) }}</span>
+              </strong>
+              <span v-else class="tier-cd-static mono">
+                {{
+                  tierCountdown(additionalTier).state === 'sold_out'
+                    ? 'Sold Out'
+                    : tierCountdown(additionalTier).state === 'active'
+                      ? 'Dibuka'
+                      : 'Selesai'
+                }}
+              </span>
+            </div>
             <div class="promo-meta-row">
-              <span>{{ formatDateTimeID(normalWave2Tier.startAt) }} &ndash; {{ formatTierEndID(normalWave2Tier.endAt) }} WIB</span>
-              <strong class="mono">{{ waveQuotaSummary(normalWave2Tier) }}</strong>
+              <span>{{ formatDateTimeID(additionalTier.startAt) }} &ndash; {{ formatTierEndID(additionalTier.endAt) }} WIB</span>
+              <strong class="mono">{{ waveQuotaSummary(additionalTier) }}</strong>
             </div>
           </div>
         </div>
@@ -582,7 +666,7 @@ function toggleFaq(idx: number): void {
 
                 <div class="cat-wave-rows">
                   <div
-                    v-for="tier in store.tiers.value"
+                    v-for="tier in visibleTiersForCards"
                     :key="`${cat.id}-${tier.id}`"
                     class="cat-wave-row"
                     :class="{
@@ -1714,6 +1798,53 @@ function toggleFaq(idx: number): void {
   font-size: 0.74rem;
   font-weight: 600;
   color: var(--bg-dark);
+}
+
+.tier-countdown-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-muted);
+  font-size: 0.75rem;
+}
+
+.tier-countdown-bar.is-active {
+  background: #ecfdf5;
+  border-color: #a7f3d0;
+}
+
+.tier-countdown-bar.is-sold_out {
+  background: #fef2f2;
+  border-color: #fecaca;
+}
+
+.tier-countdown-bar.is-ended {
+  background: #f8fafc;
+  border-color: var(--border-color);
+  opacity: 0.85;
+}
+
+.tier-cd-label {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.tier-cd-timer,
+.tier-cd-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+  color: var(--bg-dark);
+  white-space: nowrap;
+}
+
+.tier-countdown-bar.is-sold_out .tier-cd-static {
+  color: #991b1b;
 }
 
 .promo-scenario-single {

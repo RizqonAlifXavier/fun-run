@@ -335,6 +335,81 @@ export interface CategoryCountdownMeta {
   remainingMs: number
 }
 
+export interface TierCountdownMeta {
+  label: string
+  remainingMs: number
+  state: 'upcoming' | 'active' | 'sold_out' | 'ended'
+}
+
+/**
+ * Hides contingency/additional waves (`normal-2`) from public buyer UI until its period opens
+ * (or Admin switches it manually to OPEN), keeping admin management always intact.
+ */
+export function isAdditionalTierVisible(
+  tier: PricingTier,
+  nowMs: number,
+  globalSalesMode: SalesMode = 'auto',
+): boolean {
+  if (tier.id !== 'normal-2') return true
+  const mode = getTierControlMode(tier)
+  if (mode === 'manual_open') return true
+  if (mode === 'manual_closed' || globalSalesMode === 'closed') return false
+  if (globalSalesMode === 'coming_soon') return false
+  const startMs = parseLocalDateTime(tier.startAt)
+  return startMs > 0 && nowMs >= startMs
+}
+
+/**
+ * Resolves live countdown metadata for each wave card in the pricing schedule matrix.
+ */
+export function resolveTierCountdown(
+  tier: PricingTier,
+  tierStatus: TierScheduleStatus,
+  nowMs: number,
+  globalSalesMode: SalesMode = 'auto',
+): TierCountdownMeta {
+  if (globalSalesMode === 'closed' || tierStatus === 'DISABLED') {
+    return { label: 'Status periode', remainingMs: 0, state: 'ended' }
+  }
+  if (tierStatus === 'SOLD_OUT') {
+    return { label: 'Kuota gelombang', remainingMs: 0, state: 'sold_out' }
+  }
+  if (tierStatus === 'ENDED') {
+    return { label: 'Status periode', remainingMs: 0, state: 'ended' }
+  }
+
+  const startMs = parseLocalDateTime(tier.startAt)
+  const endMs = parseLocalDateTime(tier.endAt)
+
+  if (tierStatus === 'UPCOMING' || (tierStatus === 'STANDBY' && startMs > nowMs)) {
+    return {
+      label: 'Dibuka dalam',
+      remainingMs: startMs > nowMs ? Math.max(0, startMs - nowMs) : 0,
+      state: 'upcoming',
+    }
+  }
+
+  if (tierStatus === 'ACTIVE' || tierStatus === 'MANUAL_OPEN') {
+    if (tierStatus === 'ACTIVE' && endMs > nowMs) {
+      return {
+        label: 'Berakhir dalam',
+        remainingMs: Math.max(0, endMs - nowMs),
+        state: 'active',
+      }
+    }
+    if (tierStatus === 'MANUAL_OPEN' && endMs > nowMs && nowMs >= startMs) {
+      return {
+        label: 'Berakhir dalam',
+        remainingMs: Math.max(0, endMs - nowMs),
+        state: 'active',
+      }
+    }
+    return { label: 'Sedang berlangsung', remainingMs: 0, state: 'active' }
+  }
+
+  return { label: 'Menunggu jadwal', remainingMs: 0, state: 'upcoming' }
+}
+
 /**
  * Resolves the live countdown target for an individual category card
  * (`COMING_SOON` opening timer, `OPEN` wave/closing timer, or `CLOSED` next-wave timer).

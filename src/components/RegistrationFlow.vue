@@ -56,6 +56,7 @@ import {
   getCategoryPrice,
   getNormalPrice,
   getPublicWaveQuotaDisplay,
+  isAdditionalTierVisible,
   isWaveQuotaExhausted,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
@@ -320,6 +321,11 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 const upcomingTier = computed(() => store.pricingState.value.nextTier ?? activeTier.value)
 const displayTier = computed(() =>
   store.effectiveSalesStatus.value === 'COMING_SOON' ? upcomingTier.value : activeTier.value,
+)
+const visibleTiersForStep1 = computed(() =>
+  store.tiers.value.filter((t) =>
+    isAdditionalTierVisible(t, store.effectiveNowMs.value, store.salesMode.value),
+  ),
 )
 const saleCountdownText = computed(() => formatCountdown(store.pricingState.value.msUntilChange))
 const hasSaleCountdown = computed(() => store.pricingState.value.msUntilChange > 0)
@@ -2243,7 +2249,7 @@ async function submitWaitlist(): Promise<void> {
                 </div>
                 <div class="csw-list">
                   <div
-                    v-for="tier in store.tiers.value"
+                    v-for="tier in visibleTiersForStep1"
                     :key="`step1-${cat.id}-${tier.id}`"
                     class="csw-row"
                     :class="{ 'is-active': tier.id === displayTier.id }"

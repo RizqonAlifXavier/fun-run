@@ -83,7 +83,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Kapan penjualan tiket resmi dibuka?',
-    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), Normal (27 Des–5 Jan, 150 slot), dan Skenario Normal Gelombang 2 (7–10 Jan, 50 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
+    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), dan Normal (27 Des–5 Jan, 150 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
   },
   {
     q: 'Bagaimana pengambilan Nomor Dada (BIB), Jersey, dan perlengkapan lainnya?',
@@ -167,7 +167,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
 /**
  * 5 official waves for Umum 5K + flat Kids Dash 1K (Rp 175.000/pack, quota 150):
  * Early Bird I (135k), Early Bird II (155k, 100), Presales (185k, 100),
- * Normal (225k, 150), and Normal Gelombang 2 (225k, 50).
+ * Normal (225k, 150), and Gelombang Tambahan (225k, 50).
  */
 export function createDefaultTiers(): PricingTier[] {
   return [
@@ -237,9 +237,9 @@ export function createDefaultTiers(): PricingTier[] {
     },
     {
       id: 'normal-2',
-      name: 'Normal Gelombang 2',
-      tag: 'NORMAL GEL. 2',
-      description: 'Skenario Gelombang 2 tarif Normal (7–10 Jan 2027) tambahan kuota 50 tiket Umum 5K.',
+      name: 'Gelombang Tambahan',
+      tag: 'TAMBAHAN',
+      description: 'Gelombang Tambahan tarif Normal (7–10 Jan 2027) dengan kuota ekstra 50 tiket Umum 5K.',
       startAt: '2027-01-07T00:00',
       endAt: '2027-01-10T23:59',
       enabled: true,

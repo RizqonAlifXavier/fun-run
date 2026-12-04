@@ -336,7 +336,7 @@ export async function handleAdminOrdersPost(request, env = process.env) {
         {
           ok: false,
           error:
-            'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Normal Gelombang 2).',
+            'Daftar gelombang harga harus tepat 5 gelombang resmi (Early Bird I, Early Bird II, Presales, Normal, Gelombang Tambahan).',
         },
         400,
       )

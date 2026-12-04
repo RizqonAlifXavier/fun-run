@@ -218,7 +218,7 @@ async function handleResetTiers(): Promise<void> {
     showNotice(res.error || 'Gagal mengembalikan jadwal default.', true)
     return
   }
-  showNotice('5 Gelombang harga & kuota dikembalikan ke default (Early Bird I 135rb · Early Bird II 155rb · Presales 185rb · Normal 225rb · Gel.2 225rb).')
+  showNotice('5 Gelombang harga & kuota dikembalikan ke default (Early Bird I 135rb · Early Bird II 155rb · Presales 185rb · Normal 225rb · Tambahan 225rb).')
 }
 
 function tierStatusPill(tier: PricingTier): { label: string; cls: string } {
@@ -1506,7 +1506,7 @@ function downloadCsv(): void {
         <!-- SIMULASI WAKTU GELOMBANG HARGA -->
         <div class="card sim-control-card">
           <div>
-            <strong>Cek Simulasi Perpindahan Periode Harga (Early Bird I · Early Bird II · Presales · Normal · Gel. 2)</strong>
+            <strong>Cek Simulasi Perpindahan Periode Harga (Early Bird I · Early Bird II · Presales · Normal · Gel. Tambahan)</strong>
             <p class="field-hint">
               Jam efektif saat ini:
               <strong class="mono">{{ formatDateTimeID(store.effectiveNowMs.value) }} WIB</strong> —
