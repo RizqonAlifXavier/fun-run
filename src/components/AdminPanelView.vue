@@ -1949,7 +1949,7 @@ function downloadCsv(): void {
                 <dd class="mono">
                   {{
                     proofModalOrder.payment.proofUploadedAt
-                      ? formatDateTimeID(proofModalOrder.payment.proofUploadedAt)
+                      ? `${formatDateTimeID(proofModalOrder.payment.proofUploadedAt)} WIB`
                       : '-'
                   }}
                 </dd>
@@ -2000,7 +2000,7 @@ function downloadCsv(): void {
               >
                 <input v-model="mutationConfirmedInModal" type="checkbox" />
                 <span>
-                  Saya sudah <strong>double-check mutasi rekening QRIS</strong> dan dana masuk pas
+                  Saya sudah <strong>double-check mutasi rekening QRIS merchant resmi JTOWN</strong> dan dana masuk pas
                   <strong class="mono">{{ formatIDR(proofModalOrder.totalAmount) }}</strong>
                   <template v-if="proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId">
                     (ID <strong class="mono">{{ proofModalOrder.paymentUniqueId ?? proofModalOrder.payment.paymentUniqueId }}</strong>)

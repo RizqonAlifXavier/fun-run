@@ -77,6 +77,7 @@ const step = ref<1 | 2>(1)
 const showSizeChart = ref(false)
 const waiverAccepted = ref(false)
 const qrisIntegrityOk = ref(false)
+const qrisCardRef = ref<InstanceType<typeof VerifiedQrisCard> | null>(null)
 
 // Multi-category ticket counters in 1 booking (Dewasa Fun Run 5K + Anak Kids Dash 1K)
 const ticketCounts = reactive<Record<RaceCategoryId, number>>({
@@ -785,9 +786,10 @@ async function onProofFileSelected(ev: Event): Promise<void> {
 async function submitProofUpload(): Promise<void> {
   const ord = createdOrder.value
   if (!ord || store.isUploadingProof.value || isProofLockedForOrder.value) return
-  if (!qrisIntegrityOk.value) {
+  const qrisVerifiedNow = qrisCardRef.value ? await qrisCardRef.value.verifyNow() : qrisIntegrityOk.value
+  if (!qrisIntegrityOk.value || !qrisVerifiedNow) {
     proofError.value =
-      'Verifikasi keamanan QRIS JTOWN belum lolos atau terdeteksi gangguan DOM. Muat ulang halaman sebelum mengirim bukti.'
+      'Verifikasi keamanan QRIS JTOWN belum lolos atau terdeteksi modifikasi DOM/canvas. Muat ulang halaman sebelum mengirim bukti.'
     return
   }
   if (!proofBase64.value) {
@@ -1256,6 +1258,7 @@ async function submitWaitlist(): Promise<void> {
 
             <div class="payment-detail-box">
               <VerifiedQrisCard
+                ref="qrisCardRef"
                 :amount="createdOrder.totalAmount"
                 :payment-unique-id="createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId"
                 :image-url="store.paymentInfo.value.qrisImageUrl"

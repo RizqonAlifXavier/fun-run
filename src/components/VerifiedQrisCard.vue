@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { AlertTriangle, Download, ShieldCheck } from '@lucide/vue'
 import {
   OFFICIAL_QRIS_IMAGE_URL,
@@ -7,6 +7,12 @@ import {
   OFFICIAL_QRIS_SHA256,
 } from '@/data/defaultConfig'
 import { formatIDR } from '@/utils/pricing'
+
+const LOCKED_QRIS = Object.freeze({
+  imageUrl: '/images/qris-jtown.jpg',
+  merchant: 'JTOWN',
+  sha256: '87176260366d43bd000afb50b83ab46a78d72d752a277411f9e0cf0c8ed4320b',
+})
 
 const props = defineProps<{
   amount: number
@@ -19,14 +25,19 @@ const emit = defineEmits<{
   (e: 'integrity-change', verified: boolean): void
 }>()
 
+const lockedAreaRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const canvasRef = ref<HTMLCanvasElement | null>(null)
-const verifiedBlobUrl = ref('')
+const hasVerifiedBytes = ref(false)
 const status = ref<'verifying' | 'verified' | 'tampered'>('verifying')
 const errorReason = ref('')
 
 let observer: MutationObserver | null = null
-let activeObjectUrl = ''
+let pixelWatchInterval: ReturnType<typeof globalThis.setInterval> | null = null
+let verifiedJpegBytes: Uint8Array | null = null
+let expectedCanvasPixelSha256 = ''
+let expectedCanvasWidth = 0
+let expectedCanvasHeight = 0
 
 function bytesToHex(buffer: ArrayBuffer): string {
   const view = new Uint8Array(buffer)
@@ -37,12 +48,15 @@ function bytesToHex(buffer: ArrayBuffer): string {
   return out
 }
 
-function revokeVerifiedBlob(): void {
-  if (activeObjectUrl) {
-    URL.revokeObjectURL(activeObjectUrl)
-    activeObjectUrl = ''
-  }
-  verifiedBlobUrl.value = ''
+async function sha256Hex(data: ArrayBuffer | ArrayBufferView): Promise<string> {
+  const bytes =
+    data instanceof ArrayBuffer
+      ? new Uint8Array(data)
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  const copy = new Uint8Array(bytes.byteLength)
+  copy.set(bytes)
+  const digest = await window.crypto.subtle.digest('SHA-256', copy.buffer)
+  return bytesToHex(digest)
 }
 
 function clearCanvas(): void {
@@ -54,12 +68,93 @@ function clearCanvas(): void {
   }
 }
 
+function stopTamperGuards(): void {
+  observer?.disconnect()
+  observer = null
+  if (pixelWatchInterval !== null) {
+    globalThis.clearInterval(pixelWatchInterval)
+    pixelWatchInterval = null
+  }
+}
+
+function resetVerifiedSecrets(): void {
+  verifiedJpegBytes = null
+  expectedCanvasPixelSha256 = ''
+  expectedCanvasWidth = 0
+  expectedCanvasHeight = 0
+  hasVerifiedBytes.value = false
+}
+
 function markTampered(reason: string): void {
+  stopTamperGuards()
   status.value = 'tampered'
   errorReason.value = reason
   clearCanvas()
-  revokeVerifiedBlob()
+  resetVerifiedSecrets()
   emit('integrity-change', false)
+}
+
+async function checkLiveIntegrity(triggerLockOnFail = true): Promise<boolean> {
+  if (status.value !== 'verified' || !verifiedJpegBytes || !expectedCanvasPixelSha256) {
+    return false
+  }
+  const area = lockedAreaRef.value
+  const stage = stageRef.value
+  const canvas = canvasRef.value
+  if (!area || !stage || !canvas) {
+    if (triggerLockOnFail) markTampered('Elemen tampilan QRIS resmi tidak ditemukan atau dihapus.')
+    return false
+  }
+
+  // Reject injected sibling/overlay elements (e.g. swapped <img>, <svg>, <iframe>) inside QRIS card
+  if (
+    stage.children.length !== 1 ||
+    stage.children[0] !== canvas ||
+    area.querySelector('img, svg:not(.lucide), iframe, object, embed') !== null
+  ) {
+    if (triggerLockOnFail) {
+      markTampered('Terdeteksi sisipan elemen gambar/overlay tidak sah pada area QRIS resmi JTOWN!')
+    }
+    return false
+  }
+
+  if (canvas.width !== expectedCanvasWidth || canvas.height !== expectedCanvasHeight) {
+    if (triggerLockOnFail) markTampered('Dimensi canvas QRIS resmi telah dimodifikasi.')
+    return false
+  }
+
+  if (typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(canvas)
+    if (cs.display === 'none' || cs.visibility === 'hidden' || Number(cs.opacity) < 0.9) {
+      if (triggerLockOnFail) markTampered('Terdeteksi upaya menyembunyikan tampilan QRIS resmi.')
+      return false
+    }
+  }
+
+  try {
+    const bytesHash = await sha256Hex(verifiedJpegBytes)
+    if (bytesHash !== LOCKED_QRIS.sha256) {
+      if (triggerLockOnFail) markTampered('Checksum file QRIS resmi di memori tidak cocok.')
+      return false
+    }
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return false
+    const pixelHash = await sha256Hex(ctx.getImageData(0, 0, canvas.width, canvas.height).data)
+    if (pixelHash !== expectedCanvasPixelSha256) {
+      if (triggerLockOnFail) {
+        markTampered(
+          'Piksel QRIS pada layar telah dimodifikasi! Transaksi dikunci demi keamanan pembayaran Anda.',
+        )
+      }
+      return false
+    }
+    return true
+  } catch {
+    if (triggerLockOnFail) {
+      markTampered('Gagal memverifikasi integritas piksel canvas QRIS resmi.')
+    }
+    return false
+  }
 }
 
 async function verifyAndRenderQris(): Promise<void> {
@@ -68,23 +163,31 @@ async function verifyAndRenderQris(): Promise<void> {
     return
   }
 
-  const configuredPath = (props.imageUrl || OFFICIAL_QRIS_IMAGE_URL).trim()
-  const expectedHash = (props.expectedSha256 || OFFICIAL_QRIS_SHA256).trim().toLowerCase()
+  const configuredPath = (props.imageUrl || LOCKED_QRIS.imageUrl).trim()
+  const expectedHash = (props.expectedSha256 || LOCKED_QRIS.sha256).trim().toLowerCase()
 
-  // Refuse any external URL or non-canonical path override (anti-QRIS-swap / SSRF protection)
-  if (configuredPath !== OFFICIAL_QRIS_IMAGE_URL || expectedHash !== OFFICIAL_QRIS_SHA256) {
+  // Refuse any external URL, modified constant, or non-canonical path override (anti-QRIS-swap protection)
+  if (
+    configuredPath !== LOCKED_QRIS.imageUrl ||
+    configuredPath !== OFFICIAL_QRIS_IMAGE_URL ||
+    expectedHash !== LOCKED_QRIS.sha256 ||
+    expectedHash !== OFFICIAL_QRIS_SHA256 ||
+    OFFICIAL_QRIS_MERCHANT !== LOCKED_QRIS.merchant
+  ) {
     markTampered(
       'Alamat gambar QRIS atau checksum server tidak sesuai dengan QRIS resmi JTOWN.',
     )
     return
   }
 
+  stopTamperGuards()
+  resetVerifiedSecrets()
   status.value = 'verifying'
   errorReason.value = ''
   emit('integrity-change', false)
 
   try {
-    const res = await fetch(OFFICIAL_QRIS_IMAGE_URL, {
+    const res = await fetch(LOCKED_QRIS.imageUrl, {
       cache: 'no-store',
       credentials: 'same-origin',
     })
@@ -97,45 +200,65 @@ async function verifyAndRenderQris(): Promise<void> {
     }
 
     const buf = await res.arrayBuffer()
-    const digestBuffer = await window.crypto.subtle.digest('SHA-256', buf)
-    const digestHex = bytesToHex(digestBuffer)
+    const digestHex = await sha256Hex(buf)
 
-    if (digestHex !== OFFICIAL_QRIS_SHA256) {
+    if (digestHex !== LOCKED_QRIS.sha256) {
       markTampered(
         'Integritas SHA-256 gambar QRIS tidak cocok dengan hash resmi JTOWN. Kemungkinan gambar QRIS diubah atau dibajak!',
       )
       return
     }
 
-    revokeVerifiedBlob()
-    const blob = new Blob([buf], { type: 'image/jpeg' })
-    activeObjectUrl = URL.createObjectURL(blob)
-    verifiedBlobUrl.value = activeObjectUrl
+    const bytesCopy = new Uint8Array(buf.byteLength)
+    bytesCopy.set(new Uint8Array(buf))
+    const blob = new Blob([bytesCopy], { type: 'image/jpeg' })
+    const tmpObjectUrl = URL.createObjectURL(blob)
 
-    // Draw verified pixels into isolated canvas element so an attacker cannot swap <img src>
-    await new Promise<void>((resolve, reject) => {
-      const img = new Image()
-      img.onload = () => {
-        const canvas = canvasRef.value
-        if (!canvas) {
-          reject(new Error('Canvas QRIS belum tersedia.'))
-          return
+    // Draw verified pixels into isolated canvas element and compute exact pixel digest
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const img = new Image()
+        img.onload = () => {
+          const canvas = canvasRef.value
+          if (!canvas) {
+            reject(new Error('Canvas QRIS belum tersedia.'))
+            return
+          }
+          canvas.width = img.naturalWidth || 720
+          canvas.height = img.naturalHeight || 980
+          const ctx = canvas.getContext('2d')
+          if (!ctx) {
+            reject(new Error('Konteks 2D canvas tidak tersedia.'))
+            return
+          }
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
+          resolve()
         }
-        canvas.width = img.naturalWidth || 720
-        canvas.height = img.naturalHeight || 980
-        const ctx = canvas.getContext('2d')
-        if (!ctx) {
-          reject(new Error('Konteks 2D canvas tidak tersedia.'))
-          return
-        }
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height)
-        resolve()
-      }
-      img.onerror = () => reject(new Error('Gambar QRIS resmi gagal didekode.'))
-      img.src = activeObjectUrl
-    })
+        img.onerror = () => reject(new Error('Gambar QRIS resmi gagal didekode.'))
+        img.src = tmpObjectUrl
+      })
+    } finally {
+      URL.revokeObjectURL(tmpObjectUrl)
+    }
 
+    const canvas = canvasRef.value
+    const ctx = canvas?.getContext('2d')
+    if (!canvas || !ctx) {
+      throw new Error('Canvas QRIS tidak dapat diakses.')
+    }
+
+    expectedCanvasWidth = canvas.width
+    expectedCanvasHeight = canvas.height
+    expectedCanvasPixelSha256 = await sha256Hex(
+      ctx.getImageData(0, 0, canvas.width, canvas.height).data,
+    )
+    verifiedJpegBytes = bytesCopy
+    hasVerifiedBytes.value = true
     status.value = 'verified'
+
+    await nextTick()
+    installDomTamperObserver()
+    startPixelWatchdog()
     emit('integrity-change', true)
   } catch (err) {
     markTampered(
@@ -147,58 +270,93 @@ async function verifyAndRenderQris(): Promise<void> {
 }
 
 function installDomTamperObserver(): void {
-  if (typeof MutationObserver === 'undefined' || !stageRef.value) return
+  if (typeof MutationObserver === 'undefined' || !lockedAreaRef.value) return
   observer?.disconnect()
   observer = new MutationObserver((mutations) => {
     if (status.value !== 'verified') return
     for (const m of mutations) {
-      if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
-        // Check that only the official canvas exists inside the locked QRIS stage
-        const children = Array.from(stageRef.value?.children ?? [])
-        const tampered = children.some((el) => el !== canvasRef.value)
-        if (tampered) {
-          for (const el of children) {
-            if (el !== canvasRef.value) el.remove()
-          }
-          markTampered(
-            'Terdeteksi modifikasi DOM/ekstensi browser pada area QRIS! Tampilan dikunci demi keamanan transaksi Anda.',
-          )
-          return
-        }
+      if (m.type === 'characterData') {
+        markTampered(
+          'Terdeteksi modifikasi teks merchant/nominal QRIS melalui developer tools atau ekstensi!',
+        )
+        return
       }
-      if (m.type === 'attributes' && m.target === canvasRef.value) {
-        const attr = m.attributeName
-        if (attr === 'style' || attr === 'hidden') {
-          markTampered('Terdeteksi upaya menyembunyikan atau melapisi canvas QRIS resmi.')
-          return
+      if (m.type === 'childList' && (m.addedNodes.length > 0 || m.removedNodes.length > 0)) {
+        for (const node of Array.from(m.addedNodes)) {
+          if (node instanceof HTMLElement && node.parentNode) {
+            node.remove()
+          }
         }
+        markTampered(
+          'Terdeteksi modifikasi DOM/ekstensi browser pada area QRIS! Tampilan dikunci demi keamanan transaksi Anda.',
+        )
+        return
+      }
+      if (m.type === 'attributes') {
+        markTampered(
+          'Terdeteksi upaya mengubah atribut tampilan atau elemen QRIS resmi.',
+        )
+        return
       }
     }
   })
-  observer.observe(stageRef.value, {
+  observer.observe(lockedAreaRef.value, {
     childList: true,
     subtree: true,
+    characterData: true,
     attributes: true,
-    attributeFilter: ['style', 'hidden', 'src'],
+    attributeFilter: ['style', 'hidden', 'class', 'src', 'href', 'download', 'width', 'height'],
   })
 }
 
+function startPixelWatchdog(): void {
+  if (pixelWatchInterval !== null) {
+    globalThis.clearInterval(pixelWatchInterval)
+  }
+  pixelWatchInterval = globalThis.setInterval(() => {
+    void checkLiveIntegrity(true)
+  }, 1000)
+}
+
+async function downloadVerifiedQris(): Promise<void> {
+  const intact = await checkLiveIntegrity(true)
+  if (!intact || !verifiedJpegBytes) return
+
+  const safeBytes = new Uint8Array(verifiedJpegBytes.byteLength)
+  safeBytes.set(verifiedJpegBytes)
+  const blob = new Blob([safeBytes], { type: 'image/jpeg' })
+  const url = URL.createObjectURL(blob)
+  try {
+    const a = document.createElement('a')
+    a.href = url
+    a.download = 'QRIS-Resmi-JTOWN.jpg'
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+  } finally {
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
+defineExpose({
+  verifyNow: () => checkLiveIntegrity(true),
+})
+
 watch(
-  () => [props.imageUrl, props.expectedSha256],
+  () => [props.imageUrl, props.expectedSha256, props.amount, props.paymentUniqueId],
   () => {
     void verifyAndRenderQris()
   },
 )
 
 onMounted(() => {
-  installDomTamperObserver()
   void verifyAndRenderQris()
 })
 
 onBeforeUnmount(() => {
-  observer?.disconnect()
-  observer = null
-  revokeVerifiedBlob()
+  stopTamperGuards()
+  resetVerifiedSecrets()
 })
 </script>
 
@@ -210,7 +368,7 @@ onBeforeUnmount(() => {
       <span>
         {{
           status === 'verified'
-            ? `QRIS Terverifikasi SHA-256 · Merchant: ${OFFICIAL_QRIS_MERCHANT}`
+            ? `QRIS Terverifikasi SHA-256 · Merchant: ${LOCKED_QRIS.merchant}`
             : status === 'tampered'
               ? 'PERINGATAN KEAMANAN QRIS'
               : 'Memverifikasi Integritas QRIS Resmi...'
@@ -224,45 +382,47 @@ onBeforeUnmount(() => {
         <strong>Transaksi QRIS Dihentikan Sementara</strong>
         <p>{{ errorReason }}</p>
         <small>
-          Mohon muat ulang halaman secara normal tanpa ekstensi pihak ketiga, atau hubungi panitia
-          melalui WhatsApp resmi sebelum melakukan pembayaran.
+          Mohon muat ulang halaman secara normal tanpa ekstensi pihak ketiga atau modifikasi browser,
+          lalu pastikan nama merchant di aplikasi pembayaran tertulis tepat <strong>JTOWN</strong>.
         </small>
       </div>
     </div>
 
-    <div v-show="status !== 'tampered'" ref="stageRef" class="verified-qris-stage">
-      <canvas
-        ref="canvasRef"
-        class="qris-static-canvas"
-        aria-label="QRIS Statis Resmi JTOWN (Terverifikasi SHA-256)"
-      />
-    </div>
+    <div v-show="status !== 'tampered'" ref="lockedAreaRef" class="verified-qris-locked-area">
+      <div ref="stageRef" class="verified-qris-stage">
+        <canvas
+          ref="canvasRef"
+          class="qris-static-canvas"
+          aria-label="QRIS Statis Resmi JTOWN (Terverifikasi SHA-256)"
+        />
+      </div>
 
-    <div v-if="status === 'verified'" class="qris-static-meta">
-      <strong>Merchant Resmi: {{ OFFICIAL_QRIS_MERCHANT }} (QRIS Nasional GPN)</strong>
-      <span class="field-hint">
-        Pastikan nama penerima di layar aplikasi bank / e-Wallet Anda tertulis persis
-        <strong>{{ OFFICIAL_QRIS_MERCHANT }}</strong> dan masukkan nominal pas
-        <strong class="mono">{{ formatIDR(amount) }}</strong>
-        <template v-if="paymentUniqueId">
-          (ID Bayar: <strong class="mono">{{ paymentUniqueId }}</strong>)
-        </template>
-        .
-      </span>
-      <code class="qris-digest-code mono">
-        SHA-256: {{ OFFICIAL_QRIS_SHA256.slice(0, 16) }}…{{ OFFICIAL_QRIS_SHA256.slice(-8) }}
-      </code>
-    </div>
+      <div v-if="status === 'verified'" class="qris-static-meta">
+        <strong>Merchant Resmi: {{ LOCKED_QRIS.merchant }} (QRIS Nasional GPN)</strong>
+        <span class="field-hint">
+          Pastikan nama penerima di layar aplikasi bank / e-Wallet Anda tertulis persis
+          <strong>{{ LOCKED_QRIS.merchant }}</strong> dan masukkan nominal pas
+          <strong class="mono">{{ formatIDR(amount) }}</strong>
+          <template v-if="paymentUniqueId">
+            (ID Bayar: <strong class="mono">{{ paymentUniqueId }}</strong>)
+          </template>
+          .
+        </span>
+        <code class="qris-digest-code mono">
+          SHA-256: {{ LOCKED_QRIS.sha256.slice(0, 16) }}…{{ LOCKED_QRIS.sha256.slice(-8) }}
+        </code>
+      </div>
 
-    <a
-      v-if="status === 'verified' && verifiedBlobUrl"
-      :href="verifiedBlobUrl"
-      download="QRIS-Resmi-JTOWN.jpg"
-      class="btn btn-outline btn-sm"
-    >
-      <Download :size="14" />
-      <span>Simpan Gambar QRIS Resmi ke HP</span>
-    </a>
+      <button
+        v-if="status === 'verified' && hasVerifiedBytes"
+        type="button"
+        class="btn btn-outline btn-sm"
+        @click="downloadVerifiedQris"
+      >
+        <Download :size="14" />
+        <span>Simpan Gambar QRIS Resmi ke HP</span>
+      </button>
+    </div>
   </div>
 </template>
 
@@ -301,6 +461,14 @@ onBeforeUnmount(() => {
   background: #fee2e2;
   border-color: #fca5a5;
   color: #991b1b;
+}
+
+.verified-qris-locked-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
 }
 
 .verified-qris-stage {

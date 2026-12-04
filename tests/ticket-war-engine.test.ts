@@ -2554,6 +2554,50 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(fullStr.includes('&apos;=Budi Injection'), true) // Formula-injection escaped cleanly in OOXML!
     assert.equal(fullStr.includes('Budi QRIS GoPay'), true)
     assert.equal(fullStr.includes(ord1.order.bookingCode), true)
+
+    // 7. Disk QRIS asset hash matches hardcoded constant & hardened VerifiedQrisCard guards against DevTools swaps
+    const qrisDiskBytes = fs.readFileSync(path.resolve('public/images/qris-jtown.jpg'))
+    const qrisDiskSha = crypto.createHash('sha256').update(qrisDiskBytes).digest('hex')
+    assert.equal(qrisDiskSha, OFFICIAL_QRIS_SHA256)
+
+    const qrisCardSrc = fs.readFileSync(path.resolve('src/components/VerifiedQrisCard.vue'), 'utf-8')
+    assert.equal(qrisCardSrc.includes(OFFICIAL_QRIS_SHA256), true)
+    assert.equal(qrisCardSrc.includes('Object.freeze'), true)
+    assert.equal(qrisCardSrc.includes('expectedCanvasPixelSha256'), true)
+    assert.equal(qrisCardSrc.includes('characterData: true'), true)
+    assert.equal(qrisCardSrc.includes('downloadVerifiedQris'), true)
+    assert.equal(qrisCardSrc.includes(':href="verifiedBlobUrl"'), false)
+
+    // Server ignores spoofed price/QRIS fields sent from tampered browser requests
+    const spoofedPriceOrd = await store.reserveOrder(
+      {
+        idempotencyKey: 'QRIS-PRICE-SPOOF',
+        unitPrice: 1,
+        subtotal: 1,
+        totalAmount: 1,
+        qrisImageUrl: 'https://evil.invalid/qris.jpg',
+        buyer: { fullName: 'Price Spoof', email: 'spoof@jtown.id', phone: '081270009999' },
+        participants: [
+          {
+            fullName: 'Price Spoof',
+            bibName: 'SPOOF',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1993-02-02',
+            bloodType: 'O',
+            jerseySize: 'L',
+            emergencyName: 'Wali',
+            emergencyPhone: '081270001009',
+          },
+        ],
+      },
+      t0 + 6000,
+    )
+    assert.equal(spoofedPriceOrd.ok, true)
+    if (spoofedPriceOrd.ok) {
+      assert.equal(spoofedPriceOrd.order.totalAmount, 155000)
+      assert.equal(spoofedPriceOrd.order.unitPrice, 155000)
+    }
   })
 
   it('14. Blocks concurrent 4-adult-ticket over-quota races, reduces wave slots immediately on hold, & enforces closed-time behavior safely', async () => {
