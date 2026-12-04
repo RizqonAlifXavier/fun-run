@@ -433,7 +433,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   padding: 20px;
-  border-radius: 14px;
+  border-radius: 12px;
   border: 1px solid var(--border-strong);
   background: #ffffff;
   text-align: center;
@@ -489,9 +489,9 @@ onBeforeUnmount(() => {
 .qris-tamper-alert {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   text-align: left;
-  padding: 14px;
+  padding: 16px;
   border-radius: 10px;
   background: #fee2e2;
   border: 1px solid #f87171;
@@ -525,11 +525,11 @@ onBeforeUnmount(() => {
 }
 
 .qris-digest-code {
-  margin-top: 2px;
+  margin-top: 4px;
   font-size: 0.72rem;
   color: var(--text-muted);
   background: var(--bg-muted);
-  padding: 3px 8px;
+  padding: 4px 8px;
   border-radius: 6px;
 }
 </style>

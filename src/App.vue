@@ -118,7 +118,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
 .live-alert-strip {
   background: #0d6e42;
   color: #ffffff;
-  border-bottom: 1px solid #4ade80;
+  border-bottom: 1px solid rgba(134, 239, 172, 0.35);
   padding: 12px 0;
 }
 
@@ -127,7 +127,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
+  gap: 12px;
 }
 
 .live-alert-msg {
@@ -174,9 +174,9 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
 }
 
 .footer-icon {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
   background: rgba(74, 222, 128, 0.16);
   display: grid;
   place-items: center;
@@ -233,7 +233,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
   }
 
   .app-footer {
-    padding: 32px 0 88px;
+    padding: 32px 0 96px;
   }
 }
 </style>

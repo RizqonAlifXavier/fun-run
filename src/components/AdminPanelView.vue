@@ -1059,7 +1059,7 @@ function downloadCsv(): void {
             <div class="status-legend-list">
               <div v-for="b in paymentStatusChart" :key="b.key" class="status-legend-row">
                 <span class="legend-dot-wrap">
-                  <i class="legend-dot" :style="{ background: b.color }" />
+                  <span class="legend-dot" :style="{ background: b.color }" aria-hidden="true" />
                   <span>{{ b.label }}</span>
                 </span>
                 <span class="mono legend-val">
@@ -2343,12 +2343,12 @@ function downloadCsv(): void {
 .legend-dot-wrap {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
 }
 
 .legend-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   display: inline-block;
   flex-shrink: 0;
@@ -2535,7 +2535,7 @@ function downloadCsv(): void {
 .orc-p-chip {
   background: var(--bg-muted);
   border-radius: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2556,7 +2556,7 @@ function downloadCsv(): void {
 .inline-clock {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   margin-right: auto;
 }
 
@@ -2688,8 +2688,8 @@ function downloadCsv(): void {
 }
 
 .mutation-confirm-check input {
-  width: 17px;
-  height: 17px;
+  width: 18px;
+  height: 18px;
   margin-top: 2px;
   accent-color: var(--primary);
   flex-shrink: 0;
@@ -2742,7 +2742,7 @@ function downloadCsv(): void {
 
 /* Quota & Tier Styles */
 .quota-config-card {
-  padding: 20px 22px;
+  padding: 20px 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -2952,7 +2952,7 @@ function downloadCsv(): void {
 }
 
 .waitlist-admin-card {
-  padding: 22px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -2987,7 +2987,7 @@ function downloadCsv(): void {
   }
 
   .admin-page {
-    padding: 16px 16px 88px;
+    padding: 16px 16px 96px;
     gap: 16px;
   }
 
@@ -3004,15 +3004,45 @@ function downloadCsv(): void {
   }
 
   .admin-head-actions,
-  .excel-actions-row {
+  .excel-actions-row,
+  .sales-control-btns,
+  .orc-actions,
+  .proof-modal-actions,
+  .tier-editor-btns {
     width: 100%;
     flex-direction: column;
     align-items: stretch;
   }
 
+  .inline-clock {
+    width: 100%;
+    margin-right: 0;
+  }
+
+  .tier-controls {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .wave-bar-top,
+  .status-legend-row,
+  .proof-amount-pill,
+  .proof-dl > div {
+    flex-wrap: wrap;
+    gap: 4px 8px;
+  }
+
+  .proof-dl dd {
+    text-align: left;
+  }
+
   .admin-head-actions .btn,
   .excel-actions-row .btn,
-  .participants-toolbar .btn {
+  .participants-toolbar .btn,
+  .sales-control-btns .btn,
+  .orc-actions .btn,
+  .proof-modal-actions .btn,
+  .tier-editor-btns .btn {
     width: 100%;
   }
 

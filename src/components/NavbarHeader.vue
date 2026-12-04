@@ -271,7 +271,7 @@ onBeforeUnmount(() => {
   background: rgba(13, 66, 44, 0.06);
   border: 1px solid rgba(13, 66, 44, 0.08);
   padding: 4px;
-  border-radius: 10px;
+  border-radius: 12px;
 }
 
 .nav-indicator {
@@ -279,7 +279,7 @@ onBeforeUnmount(() => {
   top: 4px;
   bottom: 4px;
   left: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: #ffffff;
   box-shadow: var(--shadow-sm);
   pointer-events: none;
@@ -297,7 +297,7 @@ onBeforeUnmount(() => {
   background: transparent;
   min-height: 36px;
   padding: 8px 16px;
-  border-radius: 7px;
+  border-radius: 8px;
   font-size: 0.875rem;
   font-weight: 500;
   letter-spacing: 0;
@@ -328,7 +328,7 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 11px;
+  padding: 6px 12px;
   border-radius: 8px;
   background: var(--bg-dark);
   color: #ffffff;
@@ -347,9 +347,9 @@ onBeforeUnmount(() => {
 @media (max-width: 980px) {
   .navbar-inner {
     flex-wrap: wrap;
-    gap: 10px 12px;
-    padding-top: 10px;
-    padding-bottom: 10px;
+    gap: 12px;
+    padding-top: 12px;
+    padding-bottom: 12px;
     min-height: auto;
   }
 
@@ -419,14 +419,14 @@ onBeforeUnmount(() => {
   }
 
   .nav-cta {
-    padding: 6px 10px;
-    font-size: 0.73rem;
-    gap: 5px;
+    padding: 8px 10px;
+    font-size: 0.75rem;
+    gap: 4px;
   }
 
   .nav-btn {
     font-size: 0.75rem;
-    padding: 7px 4px;
+    padding: 8px 4px;
   }
 }
 </style>

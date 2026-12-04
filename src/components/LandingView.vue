@@ -1043,7 +1043,7 @@ function toggleFaq(idx: number): void {
 .showcase-location {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   font-size: 0.75rem;
   font-weight: 500;
   color: #86efac;
@@ -1220,7 +1220,6 @@ function toggleFaq(idx: number): void {
   color: var(--hero-red);
   letter-spacing: 0;
   margin-bottom: 6px;
-  text-transform: capitalize;
 }
 
 .section-head-split h2 {
@@ -1266,7 +1265,7 @@ function toggleFaq(idx: number): void {
 .cat-img-overlay {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 14px 20px;
+  padding: 16px 20px;
   background: linear-gradient(to top, rgba(4, 41, 29, 0.85), transparent);
   display: flex;
   align-items: center;
@@ -1357,8 +1356,8 @@ function toggleFaq(idx: number): void {
 .cat-normal-strike-row {
   display: inline-flex;
   align-items: baseline;
-  gap: 5px;
-  margin-top: 3px;
+  gap: 4px;
+  margin-top: 4px;
   min-height: 18px;
   font-size: 0.75rem;
   line-height: 1.35;
@@ -1412,7 +1411,7 @@ function toggleFaq(idx: number): void {
 .cat-wave-rows {
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 4px;
 }
 
 .cat-wave-row {
@@ -1420,7 +1419,7 @@ function toggleFaq(idx: number): void {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 5px 8px;
+  padding: 6px 8px;
   min-height: 32px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -1429,8 +1428,7 @@ function toggleFaq(idx: number): void {
 
 .cat-wave-row.is-current-wave {
   background: #ffffff;
-  border-color: rgba(13, 110, 66, 0.25);
-  box-shadow: 0 2px 6px rgba(4, 41, 29, 0.04);
+  border-color: rgba(13, 110, 66, 0.28);
 }
 
 .cat-wave-row.is-sold-wave {
@@ -1805,7 +1803,7 @@ function toggleFaq(idx: number): void {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 7px 10px;
+  padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-muted);
@@ -1947,8 +1945,8 @@ function toggleFaq(idx: number): void {
 }
 
 .c-step-num {
-  width: 31px;
-  height: 31px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
   background: rgba(74, 222, 128, 0.16);
   border: 1px solid rgba(134, 239, 172, 0.35);
@@ -2199,9 +2197,14 @@ function toggleFaq(idx: number): void {
   }
 
   .cat-header-row {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     min-height: 0;
     gap: 8px 12px;
+  }
+
+  .tier-countdown-bar {
+    flex-wrap: wrap;
+    gap: 4px 8px;
   }
 
   .cat-audience {
@@ -2279,8 +2282,15 @@ function toggleFaq(idx: number): void {
   }
 
   .faq-q {
-    padding: 14px 2px;
+    padding: 16px 2px;
     font-size: 0.94rem;
+  }
+}
+
+@media (max-width: 400px) {
+  .cat-price-block {
+    align-items: flex-start;
+    text-align: left;
   }
 }
 </style>

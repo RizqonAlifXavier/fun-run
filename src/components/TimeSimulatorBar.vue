@@ -127,8 +127,8 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 }
 
 .sim-dot {
-  width: 7px;
-  height: 7px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: #86efac;
 }
@@ -140,7 +140,7 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 .sim-action {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 4px;
   color: #bbf7d0;
   margin-left: 2px;
 }

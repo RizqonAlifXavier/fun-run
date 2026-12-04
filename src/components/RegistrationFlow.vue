@@ -1279,7 +1279,7 @@ async function submitWaitlist(): Promise<void> {
                 </li>
                 <li>
                   Pilih menu <strong>Scan QRIS</strong>, arahkan ke QRIS di atas atau unggah file
-                  <em>QRIS-Resmi-JTOWN.jpg</em> yang baru disimpan dari tombol di atas.
+                  <strong>QRIS-Resmi-JTOWN.jpg</strong> yang baru disimpan dari tombol di atas.
                 </li>
                 <li>
                   Pastikan nama merchant tertulis tepat <strong>JTOWN</strong>, masukkan nominal pas
@@ -1623,7 +1623,7 @@ async function submitWaitlist(): Promise<void> {
             Ingin memesan tiket lagi (misalnya <strong>Kids Dash</strong> untuk anak atau teman)? Klik
             <strong>Pesan Tiket Baru</strong> &mdash; status pesanan
             <strong class="mono">{{ createdOrder.bookingCode }}</strong> tetap aman tersimpan dan bisa
-            dipantau di <em>Cek Pesanan</em> memakai Email, WA, atau Kode Booking yang sama.
+            dipantau di <strong>Cek Pesanan</strong> memakai Email, WA, atau Kode Booking yang sama.
           </p>
         </div>
 
@@ -2952,11 +2952,11 @@ async function submitWaitlist(): Promise<void> {
 .gate-hero {
   position: relative;
   overflow: hidden;
-  background: linear-gradient(135deg, #04291d 0%, #073d2b 65%, #094934 100%) !important;
+  background-color: var(--bg-dark);
   border: 1px solid rgba(134, 239, 172, 0.2);
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-md);
-  color: #ffffff !important;
+  color: #ffffff;
   padding: 32px;
 }
 
@@ -3017,7 +3017,7 @@ async function submitWaitlist(): Promise<void> {
 .gate-price-chip {
   background: rgba(255, 255, 255, 0.96);
   border-radius: 10px;
-  padding: 11px 16px;
+  padding: 12px 16px;
   min-width: 170px;
   display: flex;
   flex-direction: column;
@@ -3150,13 +3150,13 @@ async function submitWaitlist(): Promise<void> {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
-  padding: 14px 18px;
+  padding: 16px 20px;
 }
 
 .step-item {
   display: flex;
   align-items: center;
-  gap: 11px;
+  gap: 12px;
   padding: 4px;
   color: var(--text-muted);
   font-size: 0.9rem;
@@ -3328,7 +3328,7 @@ async function submitWaitlist(): Promise<void> {
 .csw-list {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .csw-row {
@@ -3336,7 +3336,7 @@ async function submitWaitlist(): Promise<void> {
   justify-content: space-between;
   align-items: center;
   gap: 8px;
-  padding: 3px 6px;
+  padding: 4px 8px;
   border-radius: 6px;
   font-size: 0.76rem;
 }
@@ -3403,7 +3403,7 @@ async function submitWaitlist(): Promise<void> {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: 10px;
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
@@ -3418,7 +3418,7 @@ async function submitWaitlist(): Promise<void> {
 .qty-btn {
   width: 32px;
   height: 32px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: #ffffff;
   color: var(--text-primary);
@@ -3523,9 +3523,9 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .head-icon-wrap {
-  width: 38px;
-  height: 38px;
-  border-radius: 9px;
+  width: 40px;
+  height: 40px;
+  border-radius: 8px;
   background: var(--bg-dark);
   color: #86efac;
   display: grid;
@@ -3535,7 +3535,7 @@ async function submitWaitlist(): Promise<void> {
 
 .card-section-head h2 {
   font-size: 1.18rem;
-  margin: 5px 0 4px;
+  margin: 4px 0;
 }
 
 .size-guide-bar {
@@ -3580,7 +3580,7 @@ async function submitWaitlist(): Promise<void> {
 
 .size-chart th,
 .size-chart td {
-  padding: 5px 8px;
+  padding: 6px 8px;
   text-align: left;
   border-bottom: 1px solid var(--border-color);
   vertical-align: middle;
@@ -3646,13 +3646,13 @@ async function submitWaitlist(): Promise<void> {
 .same-buyer-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--hero-red);
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
-  padding: 6px 11px;
+  padding: 8px 12px;
   border-radius: 8px;
   cursor: pointer;
 }
@@ -3660,13 +3660,13 @@ async function submitWaitlist(): Promise<void> {
 .form-fields {
   display: flex;
   flex-direction: column;
-  gap: 15px;
+  gap: 16px;
 }
 
 .chip-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 7px;
+  gap: 8px;
 }
 
 .choice-chip {
@@ -3751,9 +3751,9 @@ async function submitWaitlist(): Promise<void> {
 .same-emergency-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   min-height: 36px;
-  padding: 6px 11px;
+  padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--border-strong);
   background: #ffffff;
@@ -3924,7 +3924,7 @@ async function submitWaitlist(): Promise<void> {
 .manifest-title {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 0.95rem;
   color: var(--text-primary);
 }
@@ -4148,8 +4148,8 @@ async function submitWaitlist(): Promise<void> {
 .btn-copy-light {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 6px 11px;
+  gap: 6px;
+  padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid rgba(167, 243, 208, 0.35);
   background: rgba(255, 255, 255, 0.1);
@@ -4247,7 +4247,7 @@ async function submitWaitlist(): Promise<void> {
   position: relative;
   border: 2px dashed var(--border-strong);
   border-radius: 12px;
-  padding: 22px 16px;
+  padding: 24px 16px;
   background: #f8fbf9;
   display: flex;
   flex-direction: column;
@@ -4318,7 +4318,7 @@ async function submitWaitlist(): Promise<void> {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 12px;
-  padding: 13px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4340,7 +4340,6 @@ async function submitWaitlist(): Promise<void> {
 .giveaway-input-row .input {
   flex: 1;
   min-width: 0;
-  text-transform: uppercase;
 }
 
 .proof-method-divider {
@@ -4369,7 +4368,7 @@ async function submitWaitlist(): Promise<void> {
 .upload-footnote {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 0.78rem;
   color: var(--text-muted);
 }
@@ -4419,7 +4418,7 @@ async function submitWaitlist(): Promise<void> {
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .wv-stat small {
@@ -4466,9 +4465,9 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .smtp-hint-alert {
-  margin-top: 10px;
-  padding: 11px 14px;
-  border-radius: 9px;
+  margin-top: 12px;
+  padding: 12px 16px;
+  border-radius: 8px;
   background: #fffbeb;
   border: 1px solid #fcd34d;
   color: #92400e;
@@ -4476,7 +4475,7 @@ async function submitWaitlist(): Promise<void> {
   line-height: 1.5;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .paid-actions {
@@ -4512,7 +4511,7 @@ async function submitWaitlist(): Promise<void> {
   font-size: 0.82rem;
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .eip-attachment-link {
@@ -4812,7 +4811,9 @@ async function submitWaitlist(): Promise<void> {
   .waiver-submit-card,
   .checkout-main,
   .upload-proof-card,
-  .waiting-verification-card {
+  .waiting-verification-card,
+  .email-dispatched-banner,
+  .bt-main {
     padding: 16px;
     gap: 12px;
   }
@@ -4824,10 +4825,24 @@ async function submitWaitlist(): Promise<void> {
   .lookup-bar,
   .lookup-controls,
   .sync-status-bar,
-  .wv-actions {
+  .wv-actions,
+  .giveaway-input-row,
+  .paid-actions {
     flex-direction: column;
     align-items: stretch;
     width: 100%;
+  }
+
+  .bt-pnr-box {
+    text-align: left;
+  }
+
+  .expiry-box {
+    width: 100%;
+    text-align: left;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
 
   .lookup-controls {
@@ -4844,7 +4859,8 @@ async function submitWaitlist(): Promise<void> {
   .form-footer .btn,
   .lookup-controls .btn,
   .sync-status-bar .btn,
-  .wv-actions .btn {
+  .wv-actions .btn,
+  .paid-actions .btn {
     width: 100%;
   }
 

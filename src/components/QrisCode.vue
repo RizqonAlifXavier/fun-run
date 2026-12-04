@@ -69,11 +69,11 @@ const cells = computed(() => generateQrMatrix(props.payload))
 .qris-badge {
   background: #dc2626;
   color: #ffffff;
-  font-weight: 700;
+  font-weight: 600;
   font-size: 0.72rem;
   padding: 4px 8px;
   border-radius: 6px;
-  letter-spacing: 0.04em;
+  letter-spacing: 0;
 }
 
 .qris-merchant {
@@ -95,9 +95,9 @@ const cells = computed(() => generateQrMatrix(props.payload))
   color: var(--text-muted);
 }
 .qris-box.qris-eticket {
-  padding: 10px;
+  padding: 12px;
   border-radius: 10px;
-  gap: 6px;
+  gap: 8px;
 }
 
 .qris-box.qris-eticket .qris-svg {
