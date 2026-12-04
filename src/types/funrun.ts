@@ -1,7 +1,7 @@
 export type RaceCategoryId = 'funrun' | 'kiddash'
 
-export type AdultJerseySize = 'XS' | 'S' | 'M' | 'L' | 'XL' | 'XXL'
-export type KidsJerseySize = 'Kids S' | 'Kids M' | 'Kids L' | 'Kids XL'
+export type AdultJerseySize = 'S' | 'M' | 'L' | 'XL' | '2XL' | '3XL'
+export type KidsJerseySize = 'Kids S' | 'Kids M' | 'Kids L' | 'Kids XL' | 'Kids 2XL'
 export type JerseySize = AdultJerseySize | KidsJerseySize
 
 export type BloodType = 'A' | 'B' | 'AB' | 'O' | 'Tidak Tahu'
@@ -237,23 +237,4 @@ export interface WaitlistBroadcast {
   sentAt: string
   recipientCount: number
   message: string
-}
-
-export interface RouteCheckpoint {
-  order: string
-  label: string
-  distance: string
-  detail: string
-}
-
-export interface RouteInfo {
-  categoryId: RaceCategoryId
-  title: string
-  distanceLabel: string
-  flagOffTime: string
-  durationEstimate: string
-  hydrationCount: string
-  elevationLabel: string
-  summary: string
-  checkpoints: RouteCheckpoint[]
 }

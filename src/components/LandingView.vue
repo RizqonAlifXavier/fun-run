@@ -8,10 +8,9 @@ import {
   ChevronDown,
   Clock,
   MapPin,
-  Navigation,
 } from '@lucide/vue'
-import RouteMapSection from '@/components/RouteMapSection.vue'
 import RunnerBackdrop from '@/components/RunnerBackdrop.vue'
+import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
 import { DEFAULT_EVENT_INFO, EVENT_GALLERY, FAQ_ITEMS } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import type { PricingTier, RaceCategory } from '@/types/funrun'
@@ -27,6 +26,7 @@ import {
   getTierStatus,
   isWaveQuotaExhausted,
   resolveCategoryCountdown,
+  shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
 
@@ -75,6 +75,9 @@ function quotaPercent(cat: RaceCategory): number {
 }
 
 function waveQuotaSummary(tier: PricingTier): string {
+  if (shouldHidePublicWaveSlots('funrun', tier)) {
+    return isWaveQuotaExhausted(tier) ? 'Kuota Umum 5K: Sold Out' : ''
+  }
   const { cap, available } = getPublicWaveQuotaDisplay(tier, tier.waveAvailableCount, tier.waveReservedCount)
   if (cap <= 0) return ''
   if (isWaveQuotaExhausted(tier)) return `Kuota Umum 5K: Sold Out (${cap}/${cap})`
@@ -151,11 +154,6 @@ function categoryCountdown(cat: RaceCategory) {
 function toggleFaq(idx: number): void {
   openFaqIdx.value = openFaqIdx.value === idx ? null : idx
 }
-
-function scrollToRoute(): void {
-  const el = document.getElementById('rute-lari')
-  if (el) el.scrollIntoView({ behavior: 'smooth' })
-}
 </script>
 
 <template>
@@ -185,7 +183,7 @@ function scrollToRoute(): void {
           </div>
 
           <h1>
-            Lari Seru Bertema Superhero di <span>{{ DEFAULT_EVENT_INFO.venue }}</span>
+            Lari Seru Bertema Superhero di {{ DEFAULT_EVENT_INFO.venue }}
           </h1>
 
           <p class="hero-desc">
@@ -201,7 +199,7 @@ function scrollToRoute(): void {
               class="btn btn-lime btn-lg"
               @click="store.startRegistration('funrun')"
             >
-              <Bell :size="17" />
+              <Bell :size="16" />
               <span>Ingatkan Saya Saat Dibuka</span>
             </button>
             <template v-else-if="!isClosed">
@@ -224,7 +222,7 @@ function scrollToRoute(): void {
               </button>
               <button
                 type="button"
-                class="btn btn-primary btn-lg"
+                class="btn btn-hero-ghost btn-lg"
                 :disabled="store.getCategorySalesStatus('kiddash') !== 'OPEN'"
                 @click="store.startRegistration('kiddash')"
               >
@@ -238,11 +236,6 @@ function scrollToRoute(): void {
                 <ArrowRight v-if="store.getCategorySalesStatus('kiddash') === 'OPEN'" :size="16" />
               </button>
             </template>
-
-            <button type="button" class="btn btn-hero-ghost btn-lg" @click="scrollToRoute">
-              <Navigation :size="16" />
-              <span>Lihat Peta Rute</span>
-            </button>
           </div>
 
           <dl class="hero-facts">
@@ -256,7 +249,7 @@ function scrollToRoute(): void {
             </div>
             <div class="hero-fact">
               <dt>Ambil Race Pack</dt>
-              <dd>Sabtu, 23 Jan · 10.00–20.00 WIB</dd>
+              <dd>Sabtu, 23 Jan &middot; <span class="nowrap">10.00–20.00 WIB</span></dd>
             </div>
           </dl>
         </div>
@@ -623,7 +616,13 @@ function scrollToRoute(): void {
                 </div>
               </div>
 
-              <div v-if="store.getCategorySalesStatus(cat.id) === 'OPEN'" class="quota-wrap">
+              <div
+                v-if="
+                  store.getCategorySalesStatus(cat.id) === 'OPEN' &&
+                  !shouldHidePublicWaveSlots(cat.id, activeTier)
+                "
+                class="quota-wrap"
+              >
                 <div class="quota-text">
                   <span>
                     Tersedia {{ categoryDisplayQuota(cat).available }} dari
@@ -710,9 +709,6 @@ function scrollToRoute(): void {
       </div>
     </section>
 
-    <!-- INTERACTIVE RUNNING ROUTE SECTION -->
-    <RouteMapSection />
-
     <!-- EDITORIAL ASYMMETRIC GALLERY SECTION -->
     <section class="section section-sage">
       <div class="container">
@@ -775,6 +771,9 @@ function scrollToRoute(): void {
             Ringkasan ketentuan lomba, pengambilan perlengkapan lari, dan mekanisme pemberitahuan
             pembukaan tiket {{ DEFAULT_EVENT_INFO.eventTitle }}.
           </p>
+          <div class="faq-wa-cta">
+            <WhatsAppBadge label="Chat Admin via WA" />
+          </div>
         </div>
 
         <div class="faq-list">
@@ -801,7 +800,7 @@ function scrollToRoute(): void {
   position: relative;
   overflow: hidden;
   color: #ffffff;
-  padding: 48px 0 64px;
+  padding: 56px 0 64px;
 }
 
 .hero-grid {
@@ -817,15 +816,11 @@ function scrollToRoute(): void {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  padding: 6px 14px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(167, 243, 208, 0.22);
+  gap: 8px;
   font-size: 0.8125rem;
   font-weight: 500;
-  color: #e2f8ec;
-  margin-bottom: 20px;
+  color: rgba(226, 248, 236, 0.88);
+  margin-bottom: 16px;
 }
 
 .eyebrow-status {
@@ -855,16 +850,12 @@ function scrollToRoute(): void {
 }
 
 .hero-copy h1 {
-  font-size: clamp(2.1rem, 3.8vw, 3.05rem);
+  font-size: clamp(2.1rem, 3.8vw, 3rem);
   font-weight: 600;
-  line-height: 1.1;
+  line-height: 1.08;
   letter-spacing: -0.025em;
   margin-bottom: 16px;
   color: #ffffff;
-}
-
-.hero-copy h1 span {
-  color: #86efac;
 }
 
 .hero-desc {
@@ -921,6 +912,10 @@ function scrollToRoute(): void {
   letter-spacing: 0;
 }
 
+.nowrap {
+  white-space: nowrap;
+}
+
 /* Unified Right Showcase Card */
 .hero-showcase {
   overflow: hidden;
@@ -948,8 +943,13 @@ function scrollToRoute(): void {
 .showcase-media-caption {
   position: absolute;
   inset: auto 0 0 0;
-  padding: 20px 20px 16px;
-  background: linear-gradient(to top, rgba(4, 41, 29, 0.9) 0%, rgba(4, 41, 29, 0) 100%);
+  padding: 28px 20px 16px;
+  background: linear-gradient(
+    to top,
+    rgba(4, 41, 29, 0.94) 0%,
+    rgba(4, 41, 29, 0.56) 52%,
+    rgba(4, 41, 29, 0) 100%
+  );
   color: #ffffff;
   display: flex;
   flex-direction: column;
@@ -1068,24 +1068,26 @@ function scrollToRoute(): void {
 
 .showcase-cat-bottom {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   padding-top: 8px;
+  margin-top: auto;
   border-top: 1px solid var(--bg-muted);
 }
 
 .showcase-price-label {
-  font-size: 0.74rem;
+  font-size: 0.75rem;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .showcase-price-group {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 8px;
   flex-wrap: wrap;
-  justify-content: flex-end;
+  justify-content: flex-start;
 }
 
 .showcase-price-strike {
@@ -1108,7 +1110,7 @@ function scrollToRoute(): void {
 /* Editorial Section Layout */
 .section {
   position: relative;
-  padding: 64px 0;
+  padding: 72px 0;
 }
 
 .section-sage {
@@ -1191,8 +1193,8 @@ function scrollToRoute(): void {
   background: #4ade80;
   color: #04291d;
   font-size: 0.75rem;
-  font-weight: 700;
-  padding: 3px 10px;
+  font-weight: 600;
+  padding: 4px 8px;
   border-radius: 6px;
 }
 
@@ -1263,7 +1265,7 @@ function scrollToRoute(): void {
 
 .cat-price-main {
   font-size: 1.35rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-primary);
   line-height: 1.15;
 }
@@ -1373,7 +1375,7 @@ function scrollToRoute(): void {
 .cat-wave-right {
   display: inline-flex;
   align-items: baseline;
-  gap: 7px;
+  gap: 8px;
   flex-shrink: 0;
 }
 
@@ -1434,7 +1436,7 @@ function scrollToRoute(): void {
   margin: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px 14px;
+  gap: 8px 16px;
   font-size: 0.85rem;
   color: var(--text-secondary);
 }
@@ -1442,8 +1444,8 @@ function scrollToRoute(): void {
 .perk-grid li {
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  line-height: 1.4;
+  gap: 8px;
+  line-height: 1.45;
 }
 
 .perk-icon {
@@ -1468,14 +1470,14 @@ function scrollToRoute(): void {
   min-height: 40px;
   flex-wrap: wrap;
   padding: 8px 12px;
-  border-radius: 10px;
+  border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-muted);
 }
 
 .cat-countdown-bar.is-coming_soon {
-  background: #eff6ff;
-  border-color: #bfdbfe;
+  background: var(--bg-muted);
+  border-color: var(--border-strong);
 }
 
 .cat-countdown-bar.is-open {
@@ -1499,11 +1501,11 @@ function scrollToRoute(): void {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border-radius: 999px;
+  border-radius: 6px;
   font-size: 0.72rem;
   font-weight: 600;
-  background: #04291d;
-  color: #4ade80;
+  background: var(--bg-dark);
+  color: #86efac;
   white-space: nowrap;
 }
 
@@ -1522,9 +1524,9 @@ function scrollToRoute(): void {
 .cat-cd-static {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   font-size: 0.82rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--bg-dark);
   white-space: nowrap;
 }
@@ -1541,7 +1543,7 @@ function scrollToRoute(): void {
 .editorial-gallery {
   display: grid;
   grid-template-columns: 1.08fr 0.92fr;
-  gap: 22px;
+  gap: 24px;
   align-items: stretch;
 }
 
@@ -1568,7 +1570,7 @@ function scrollToRoute(): void {
 }
 
 .gallery-feature-body {
-  padding: 20px 24px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1597,11 +1599,11 @@ function scrollToRoute(): void {
 }
 
 .gallery-horiz-body {
-  padding: 20px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
+  gap: 8px;
 }
 
 .gallery-tag {
@@ -1632,7 +1634,7 @@ function scrollToRoute(): void {
 }
 
 .tier-col {
-  padding: 24px 20px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1716,13 +1718,13 @@ function scrollToRoute(): void {
 
 .promo-scenario-single {
   display: grid;
-  grid-template-columns: 1fr;
-  gap: 18px;
-  margin-top: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  margin-top: 16px;
 }
 
 .promo-card {
-  padding: 20px 24px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -1758,7 +1760,7 @@ function scrollToRoute(): void {
 /* Venue & Registration Flow Panel */
 .venue-panel {
   border-radius: var(--radius-xl);
-  padding: 36px;
+  padding: 32px;
   display: grid;
   grid-template-columns: 1.2fr 0.8fr;
   gap: 32px;
@@ -1841,7 +1843,7 @@ function scrollToRoute(): void {
 }
 
 .venue-info-card {
-  padding: 26px;
+  padding: 24px;
   color: var(--text-primary);
   display: flex;
   flex-direction: column;
@@ -1918,6 +1920,10 @@ function scrollToRoute(): void {
   line-height: 1.65;
 }
 
+.faq-wa-cta {
+  margin-top: 16px;
+}
+
 .faq-list {
   border-top: 1px solid var(--border-color);
 }
@@ -1970,7 +1976,7 @@ function scrollToRoute(): void {
   .editorial-gallery,
   .venue-panel,
   .faq-split-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 28px;
   }
 
@@ -1990,7 +1996,7 @@ function scrollToRoute(): void {
 
 @media (max-width: 640px) {
   .hero {
-    padding: 28px 0 40px;
+    padding: 32px 0 40px;
   }
 
   .hero-copy h1 {
@@ -2034,7 +2040,7 @@ function scrollToRoute(): void {
   }
 
   .showcase-categories {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .showcase-cat-col {
@@ -2047,7 +2053,7 @@ function scrollToRoute(): void {
   }
 
   .section {
-    padding: 44px 0;
+    padding: 48px 0;
   }
 
   .section-head-split {
@@ -2090,11 +2096,11 @@ function scrollToRoute(): void {
   }
 
   .perk-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .gallery-horizontal {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .gallery-horiz-img {
@@ -2107,7 +2113,7 @@ function scrollToRoute(): void {
   }
 
   .tier-matrix {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .tier-col {

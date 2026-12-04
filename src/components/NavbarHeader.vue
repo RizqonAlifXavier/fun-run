@@ -14,7 +14,7 @@ import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import { formatCountdown } from '@/utils/pricing'
 
-type NavTabKey = 'home' | 'route' | 'register'
+type NavTabKey = 'home' | 'register'
 
 const store = useFunrunStore()
 
@@ -26,11 +26,9 @@ const salesStatus = computed(() => store.effectiveSalesStatus.value)
 
 const headerEl = ref<HTMLElement | null>(null)
 const navEl = ref<HTMLElement | null>(null)
-const activeSection = ref<'home' | 'route'>('home')
 
 const tabRefs = ref<Record<NavTabKey, HTMLButtonElement | null>>({
   home: null,
-  route: null,
   register: null,
 })
 
@@ -40,12 +38,10 @@ const indicatorMetrics = ref({
   ready: false,
 })
 
-let scrollSpyLockUntil = 0
-let navigatingToRoute = false
 let resizeObserver: ResizeObserver | null = null
 
 const activeTab = computed<NavTabKey>(() =>
-  store.buyerView.value === 'register' ? 'register' : activeSection.value,
+  store.buyerView.value === 'register' ? 'register' : 'home',
 )
 
 const indicatorStyle = computed<CSSProperties>(() => ({
@@ -74,43 +70,10 @@ function updateIndicator(): void {
   }
 }
 
-function lockScrollSpy(durationMs: number): void {
-  scrollSpyLockUntil = performance.now() + durationMs
-}
-
 function goHome(): void {
-  activeSection.value = 'home'
-  lockScrollSpy(700)
   store.setBuyerView('home')
   window.scrollTo({ top: 0, behavior: 'smooth' })
   void nextTick().then(updateIndicator)
-}
-
-async function goToRouteSection(): Promise<void> {
-  navigatingToRoute = true
-  activeSection.value = 'route'
-  lockScrollSpy(900)
-
-  if (store.buyerView.value !== 'home') {
-    store.setBuyerView('home')
-  }
-
-  await nextTick()
-  updateIndicator()
-
-  const el = document.getElementById('rute-lari')
-  if (el) {
-    const headerHeight = headerEl.value?.getBoundingClientRect().height ?? 80
-    const targetTop = Math.max(
-      0,
-      el.getBoundingClientRect().top + window.scrollY - headerHeight - 8,
-    )
-    window.scrollTo({ top: targetTop, behavior: 'smooth' })
-  }
-
-  window.setTimeout(() => {
-    navigatingToRoute = false
-  }, 50)
 }
 
 function goRegister(): void {
@@ -118,31 +81,9 @@ function goRegister(): void {
   void nextTick().then(updateIndicator)
 }
 
-function handleScroll(): void {
-  if (store.buyerView.value !== 'home') return
-  if (performance.now() < scrollSpyLockUntil) return
-
-  const routeEl = document.getElementById('rute-lari')
-  if (!routeEl) return
-
-  const rect = routeEl.getBoundingClientRect()
-  const headerHeight = headerEl.value?.getBoundingClientRect().height ?? 80
-  const triggerLine = headerHeight + 120
-
-  const inRouteSection = rect.top <= triggerLine && rect.bottom > headerHeight + 40
-  const nextSection: 'home' | 'route' = inRouteSection ? 'route' : 'home'
-
-  if (activeSection.value !== nextSection) {
-    activeSection.value = nextSection
-  }
-}
-
 watch(
   () => store.buyerView.value,
-  async (view) => {
-    if (view === 'home' && !navigatingToRoute && window.scrollY < 160) {
-      activeSection.value = 'home'
-    }
+  async () => {
     await nextTick()
     updateIndicator()
   },
@@ -157,7 +98,6 @@ onMounted(async () => {
   await nextTick()
   updateIndicator()
 
-  window.addEventListener('scroll', handleScroll, { passive: true })
   window.addEventListener('resize', updateIndicator)
 
   if (typeof ResizeObserver !== 'undefined' && navEl.value) {
@@ -175,7 +115,6 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
-  window.removeEventListener('scroll', handleScroll)
   window.removeEventListener('resize', updateIndicator)
   resizeObserver?.disconnect()
 })
@@ -186,7 +125,7 @@ onBeforeUnmount(() => {
     <div class="container navbar-inner">
       <button type="button" class="brand" @click="goHome">
         <span class="brand-mark" aria-hidden="true">
-          <Zap :size="18" :stroke-width="2.4" />
+          <Zap :size="16" :stroke-width="2" />
         </span>
         <span class="brand-text">
           <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
@@ -207,16 +146,6 @@ onBeforeUnmount(() => {
           Beranda
         </button>
         <button
-          :ref="(el) => setTabRef('route', el)"
-          type="button"
-          class="nav-btn"
-          :class="{ active: activeTab === 'route' }"
-          :aria-current="activeTab === 'route' ? 'location' : undefined"
-          @click="goToRouteSection"
-        >
-          Rute Lari
-        </button>
-        <button
           :ref="(el) => setTabRef('register', el)"
           type="button"
           class="nav-btn"
@@ -224,7 +153,7 @@ onBeforeUnmount(() => {
           :aria-current="activeTab === 'register' ? 'page' : undefined"
           @click="goRegister"
         >
-          {{ salesStatus === 'OPEN' ? 'Daftar Tiket' : 'Waitlist' }}
+          {{ salesStatus === 'OPEN' ? 'Daftar Tiket' : 'Waitlist & Cek' }}
         </button>
       </nav>
 
@@ -432,7 +361,7 @@ onBeforeUnmount(() => {
     order: 3;
     width: 100%;
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .nav-btn {

@@ -470,7 +470,7 @@ export function generateETicketPdfBuffer(order) {
       7.5,
       PAGE_W / 2,
       PAGE_H - 18,
-      'JTOWN Superhero Run 2027  -  info@jtown.id  -  Simpan PDF E-Ticket ini di ponsel Anda',
+      'JTOWN Superhero Run 2027  -  info@jtown.id  -  WA +62 851-8327-9695',
     )
 
     pageStreams.push(ops.join('\n'))

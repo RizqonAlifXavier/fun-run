@@ -1,4 +1,4 @@
-import { DEFAULT_PAYMENT_INFO } from '@/data/defaultConfig'
+import { ADULT_JERSEY_CHART, DEFAULT_PAYMENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'
 import type { JerseySize, PricingTier, RaceCategory, RegistrationOrder } from '@/types/funrun'
 import { formatDateTimeID } from '@/utils/pricing'
 
@@ -735,16 +735,8 @@ export function buildExecutiveSummarySheet(
 
   // Rekap ukuran jersey tiket lunas
   const jerseySizes: JerseySize[] = [
-    'XS',
-    'S',
-    'M',
-    'L',
-    'XL',
-    'XXL',
-    'Kids S',
-    'Kids M',
-    'Kids L',
-    'Kids XL',
+    ...ADULT_JERSEY_CHART.map((j) => j.size),
+    ...KIDS_JERSEY_CHART.map((j) => j.size),
   ]
   rows.push([])
   rows.push([

@@ -5,7 +5,6 @@ import type {
   PricingTier,
   RaceCategory,
   RegistrationOrder,
-  RouteInfo,
 } from '@/types/funrun'
 
 export const DEFAULT_EVENT_INFO = {
@@ -18,7 +17,7 @@ export const DEFAULT_EVENT_INFO = {
   racePackLocation: 'JTOWN Food & Entertainment Center — Sabtu, 23 Januari 2027 (10.00–20.00 WIB)',
   organizer: 'JTOWN Superhero Run',
   supportEmail: 'info@jtown.id',
-  supportWhatsapp: '+62 811-2027-8800',
+  supportWhatsapp: '+62 851-8327-9695',
 }
 
 export const EVENT_GALLERY = [
@@ -45,105 +44,32 @@ export const EVENT_GALLERY = [
   },
 ]
 
-export const EVENT_ROUTES: RouteInfo[] = [
-  {
-    categoryId: 'funrun',
-    title: 'Rute Umum 5K',
-    distanceLabel: '5K',
-    flagOffTime: '06.00 WIB',
-    durationEstimate: '30 – 75 Menit',
-    hydrationCount: '2 Pos Hidrasi',
-    elevationLabel: 'Datar & Ramah Pemula',
-    summary:
-      'Start dari Gerbang Utama JTOWN Food & Entertainment Center, melintasi Jalan Boulevard Timur, Bundaran Taman Kota, dan kembali finis di Plaza Utama JTOWN.',
-    checkpoints: [
-      {
-        order: 'START',
-        label: 'Gerbang Utama JTOWN',
-        distance: '0.0 KM',
-        detail: 'Pelepasan gelombang peserta Umum 5K pukul 06.00 WIB.',
-      },
-      {
-        order: 'KM 1.8',
-        label: 'Boulevard Timur & Water Station 1',
-        distance: '1.8 KM',
-        detail: 'Titik hidrasi air mineral, isotonik, dan pos marshal lalu lintas.',
-      },
-      {
-        order: 'KM 3.2',
-        label: 'Putaran Taman Hijau & Water Station 2',
-        distance: '3.2 KM',
-        detail: 'Titik putar balik utama dilengkapi tim medis siaga & pos hidrasi kedua.',
-      },
-      {
-        order: 'FINISH',
-        label: 'Plaza Utama JTOWN',
-        distance: '5.0 KM',
-        detail: 'Garis finis, pembagian medali finisher, refreshment, dan zona hiburan.',
-      },
-    ],
-  },
-  {
-    categoryId: 'kiddash',
-    title: 'Rute Kids Dash 1K (Anak-anak)',
-    distanceLabel: '1K',
-    flagOffTime: '07.00 WIB',
-    durationEstimate: '10 – 25 Menit',
-    hydrationCount: '1 Pos Hidrasi + Marshal',
-    elevationLabel: 'Loop Aman Bebas Kendaraan',
-    summary:
-      'Rute melingkar 1K di dalam kawasan JTOWN Food & Entertainment Center yang bebas kendaraan, lengkap dengan petugas pendamping di setiap tikungan.',
-    checkpoints: [
-      {
-        order: 'START',
-        label: 'Gerbang Utama JTOWN',
-        distance: '0.0 KM',
-        detail: 'Start ramah anak pukul 07.00 WIB (orang tua dapat mendampingi di area tepi).',
-      },
-      {
-        order: '300 M',
-        label: 'Promenade Selatan JTOWN',
-        distance: '0.3 KM',
-        detail: 'Lintasan lebar dan teduh dijaga marshal anak dan tim P3K.',
-      },
-      {
-        order: '700 M',
-        label: 'Pos Hidrasi & Cheer Zone',
-        distance: '0.7 KM',
-        detail: 'Pos minuman sehat anak serta zona sorak penyemangat keluarga.',
-      },
-      {
-        order: 'FINISH',
-        label: 'Plaza Utama JTOWN',
-        distance: '1.0 KM',
-        detail: 'Penyerahan medali finisher Kids Dash 1K dan snack sehat di area finis.',
-      },
-    ],
-  },
-]
-
 export const ADULT_JERSEY_CHART: Array<{
   size: AdultJerseySize
+  shortLabel: string
   chestCm: string
   lengthCm: string
 }> = [
-  { size: 'XS', chestCm: '46 cm', lengthCm: '64 cm' },
-  { size: 'S', chestCm: '48 cm', lengthCm: '66 cm' },
-  { size: 'M', chestCm: '50 cm', lengthCm: '68 cm' },
-  { size: 'L', chestCm: '53 cm', lengthCm: '71 cm' },
-  { size: 'XL', chestCm: '56 cm', lengthCm: '74 cm' },
-  { size: 'XXL', chestCm: '59 cm', lengthCm: '76 cm' },
+  { size: 'S', shortLabel: 'S', chestCm: '48 cm', lengthCm: '68 cm' },
+  { size: 'M', shortLabel: 'M', chestCm: '50 cm', lengthCm: '70 cm' },
+  { size: 'L', shortLabel: 'L', chestCm: '52 cm', lengthCm: '72 cm' },
+  { size: 'XL', shortLabel: 'XL', chestCm: '55 cm', lengthCm: '74 cm' },
+  { size: '2XL', shortLabel: '2XL', chestCm: '58 cm', lengthCm: '76 cm' },
+  { size: '3XL', shortLabel: '3XL', chestCm: '60 cm', lengthCm: '78 cm' },
 ]
 
 export const KIDS_JERSEY_CHART: Array<{
   size: KidsJerseySize
+  shortLabel: string
+  ageRange: string
   chestCm: string
   lengthCm: string
 }> = [
-  { size: 'Kids S', chestCm: '34 cm (4–6 thn)', lengthCm: '46 cm' },
-  { size: 'Kids M', chestCm: '37 cm (6–8 thn)', lengthCm: '50 cm' },
-  { size: 'Kids L', chestCm: '40 cm (8–10 thn)', lengthCm: '54 cm' },
-  { size: 'Kids XL', chestCm: '43 cm (10–12 thn)', lengthCm: '58 cm' },
+  { size: 'Kids S', shortLabel: 'S', ageRange: '2–3 tahun', chestCm: '30 cm', lengthCm: '45 cm' },
+  { size: 'Kids M', shortLabel: 'M', ageRange: '4–5 tahun', chestCm: '33 cm', lengthCm: '47.5 cm' },
+  { size: 'Kids L', shortLabel: 'L', ageRange: '6–7 tahun', chestCm: '36 cm', lengthCm: '50 cm' },
+  { size: 'Kids XL', shortLabel: 'XL', ageRange: '8–10 tahun', chestCm: '39 cm', lengthCm: '52 cm' },
+  { size: 'Kids 2XL', shortLabel: '2XL', ageRange: '10–11 tahun', chestCm: '42 cm', lengthCm: '55 cm' },
 ]
 
 export const FAQ_ITEMS = [
@@ -157,7 +83,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Kapan penjualan tiket resmi dibuka?',
-    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas 10 slot), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), Normal (27 Des–5 Jan, 150 slot), dan Skenario Normal Gelombang 2 (7–10 Jan, 50 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
+    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), Normal (27 Des–5 Jan, 150 slot), dan Skenario Normal Gelombang 2 (7–10 Jan, 50 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
   },
   {
     q: 'Bagaimana pengambilan Nomor Dada (BIB), Jersey, dan perlengkapan lainnya?',
@@ -165,7 +91,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Bagaimana metode pembayaran dan ketentuan pendaftaran peserta?',
-    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya tambahan). Setiap pesanan dibuatkan No. ID Pembayaran Unik di backend saat masuk tahap bayar (batas waktu 10 menit, upload bukti maksimal 1 kali), serta setiap email dan nomor HP hanya berlaku satu kali untuk menghindari duplikasi data.',
+    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya tambahan). Setiap pesanan dibuatkan No. ID Pembayaran Unik di backend saat masuk tahap bayar (batas waktu 10 menit, upload bukti maksimal 1 kali). Pembeli dapat melakukan pemesanan lagi dengan nama, email, dan nomor WA yang sama (misalnya orang tua membeli tiket Umum 5K lalu membeli Kids Dash anak secara terpisah), selama tidak sedang menahan pesanan lain yang belum dibayar.',
   },
   {
     q: 'Apa syarat kesehatan peserta saat mengikuti lomba?',
@@ -204,7 +130,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
     secondaryColor: '#04291D',
     imageUrl: '/images/superhero-finish.jpg',
     perks: [
-      'Jersey Dry-Fit (XS–XXL)',
+      'Jersey Dry-Fit (S–3XL)',
       'Nomor Dada (BIB) Fisik',
       'Medali Finisher Superhero',
       'Pos Hidrasi & Asuransi',
@@ -230,7 +156,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
     secondaryColor: '#DCFCE7',
     imageUrl: '/images/superhero-kiddash.jpg',
     perks: [
-      'Jersey Anak (Kids S–XL)',
+      'Jersey Anak (Kids S–2XL)',
       'Nomor Dada (BIB) & Gelang',
       'Medali Finisher Kids Dash',
       'Snack Sehat & Marshal',

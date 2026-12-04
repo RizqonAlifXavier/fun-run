@@ -9,6 +9,9 @@ import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 
 const store = useFunrunStore()
+const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(
+  `Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya ingin bertanya mengenai informasi lomba dan pendaftaran.`,
+)}`
 </script>
 
 <template>
@@ -83,10 +86,15 @@ const store = useFunrunStore()
               <Mail :size="14" />
               <span>{{ DEFAULT_EVENT_INFO.supportEmail }}</span>
             </a>
-            <p class="footer-item">
+            <a
+              :href="supportWhatsappHref"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="footer-item footer-link"
+            >
               <Phone :size="14" />
-              <span>{{ DEFAULT_EVENT_INFO.supportWhatsapp }}</span>
-            </p>
+              <span>{{ DEFAULT_EVENT_INFO.supportWhatsapp }} (Chat WA)</span>
+            </a>
           </div>
         </div>
 
@@ -136,14 +144,14 @@ const store = useFunrunStore()
 .app-footer {
   background: var(--bg-dark);
   color: #d1fae5;
-  padding: 36px 0 24px;
+  padding: 40px 0 24px;
   border-top: 1px solid rgba(167, 243, 208, 0.14);
 }
 
 .footer-grid {
   display: grid;
   grid-template-columns: 1.2fr 1fr 0.9fr;
-  gap: 28px;
+  gap: 24px;
   align-items: start;
   padding-bottom: 24px;
 }
@@ -220,12 +228,12 @@ const store = useFunrunStore()
 
 @media (max-width: 820px) {
   .footer-grid {
-    grid-template-columns: 1fr;
-    gap: 20px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
   }
 
   .app-footer {
-    padding-bottom: 84px;
+    padding: 32px 0 88px;
   }
 }
 </style>

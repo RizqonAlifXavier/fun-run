@@ -29,7 +29,7 @@ const EVENT_BRAND = {
   racePackLocation: 'JTOWN Food & Entertainment Center — Sabtu, 23 Januari 2027 (10.00–20.00 WIB)',
   organizer: 'JTOWN Superhero Run',
   supportEmail: 'info@jtown.id',
-  supportWhatsapp: '+62 811-2027-8800',
+  supportWhatsapp: '+62 851-8327-9695',
 }
 
 /**
@@ -429,7 +429,7 @@ export function renderServerETicketHtml(order, downloadUrl = '') {
     </tr>
     <tr>
       <td style="background:#f7faf8;border-top:1px solid #d5e5dc;padding:16px 28px;text-align:center;font-size:12px;color:#526b61;">
-        &copy; 2027 ${escapeHtml(EVENT_BRAND.organizer)} &middot; Bantuan: ${escapeHtml(EVENT_BRAND.supportEmail)} &middot; ${escapeHtml(EVENT_BRAND.supportWhatsapp)}
+        &copy; 2027 ${escapeHtml(EVENT_BRAND.organizer)} &middot; Bantuan: ${escapeHtml(EVENT_BRAND.supportEmail)} &middot; <a href="https://wa.me/${escapeHtml(EVENT_BRAND.supportWhatsapp.replace(/\D/g, ''))}" style="color:#0d6e42;font-weight:700;text-decoration:none;">WA ${escapeHtml(EVENT_BRAND.supportWhatsapp)}</a>
       </td>
     </tr>
   </table>

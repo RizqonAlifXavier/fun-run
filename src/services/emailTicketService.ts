@@ -316,7 +316,7 @@ export function buildETicketEmailHtml(
     <!-- FOOTER -->
     <tr>
       <td style="background:#f7faf8;border-top:1px solid #d5e5dc;padding:16px 28px;text-align:center;font-size:12px;color:#526b61;">
-        &copy; 2027 ${escapeHtml(DEFAULT_EVENT_INFO.organizer)} &middot; Bantuan: ${escapeHtml(DEFAULT_EVENT_INFO.supportEmail)} &middot; ${escapeHtml(DEFAULT_EVENT_INFO.supportWhatsapp)}
+        &copy; 2027 ${escapeHtml(DEFAULT_EVENT_INFO.organizer)} &middot; Bantuan: ${escapeHtml(DEFAULT_EVENT_INFO.supportEmail)} &middot; <a href="https://wa.me/${escapeHtml(DEFAULT_EVENT_INFO.supportWhatsapp.replace(/\D/g, ''))}" target="_blank" rel="noopener noreferrer" style="color:#0d6e42;font-weight:700;text-decoration:none;">WA ${escapeHtml(DEFAULT_EVENT_INFO.supportWhatsapp)}</a>
       </td>
     </tr>
   </table>

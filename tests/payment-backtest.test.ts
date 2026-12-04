@@ -28,7 +28,12 @@ import {
   handleTicketsPost,
 } from '../server/ticketApiHandlers.mjs'
 import { getSharedTicketStore } from '../server/ticketStoreCore.mjs'
-import { DEFAULT_PAYMENT_INFO } from '@/data/defaultConfig'
+import {
+  ADULT_JERSEY_CHART,
+  DEFAULT_EVENT_INFO,
+  DEFAULT_PAYMENT_INFO,
+  KIDS_JERSEY_CHART,
+} from '@/data/defaultConfig'
 import { buildETicketEmailHtml } from '@/services/emailTicketService'
 import {
   generateIdempotencyKey,
@@ -46,6 +51,7 @@ import {
   resolveActiveTier,
   resolveCategoryCountdown,
   resolveCategorySalesStatus,
+  shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
 import {
@@ -280,6 +286,7 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
       assert.equal(fourTicketPdf.includes('/Count 2'), true)
       assert.equal(fourTicketPdf.includes('Sabtu, 23 Januari 2027 \\(10.00-20.00 WIB\\)'), true)
       assert.equal(fourTicketPdf.includes('5K 06.00 / 1K 07.00'), true)
+      assert.equal(fourTicketPdf.includes('+62 851-8327-9695'), true)
       assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(fourTicketPdf), false)
 
       const dlFullUrl = `https://funrun.vercel.app/api/download-eticket?token=${encodeURIComponent(dlToken)}`
@@ -291,6 +298,30 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
       assert.equal(serverHtml.includes('Umum 5K pukul 06.00 WIB'), true)
       assert.equal(serverHtml.includes('Kids Dash 1K pukul 07.00 WIB'), true)
       assert.equal(serverHtml.includes('kambuh penyakit bawaan'), true)
+      assert.equal(serverHtml.includes('https://wa.me/6285183279695'), true)
+      assert.equal(serverHtml.includes('+62 851-8327-9695'), true)
+      assert.equal(DEFAULT_EVENT_INFO.supportWhatsapp, '+62 851-8327-9695')
+      assert.deepEqual(
+        ADULT_JERSEY_CHART.map((j) => [j.size, j.chestCm, j.lengthCm]),
+        [
+          ['S', '48 cm', '68 cm'],
+          ['M', '50 cm', '70 cm'],
+          ['L', '52 cm', '72 cm'],
+          ['XL', '55 cm', '74 cm'],
+          ['2XL', '58 cm', '76 cm'],
+          ['3XL', '60 cm', '78 cm'],
+        ],
+      )
+      assert.deepEqual(
+        KIDS_JERSEY_CHART.map((j) => [j.size, j.ageRange, j.chestCm, j.lengthCm]),
+        [
+          ['Kids S', '2–3 tahun', '30 cm', '45 cm'],
+          ['Kids M', '4–5 tahun', '33 cm', '47.5 cm'],
+          ['Kids L', '6–7 tahun', '36 cm', '50 cm'],
+          ['Kids XL', '8–10 tahun', '39 cm', '52 cm'],
+          ['Kids 2XL', '10–11 tahun', '42 cm', '55 cm'],
+        ],
+      )
       assert.equal(/22\s*[–-]\s*23|22\s+Januari/i.test(serverHtml), false)
 
       const serverText = renderServerETicketText(normalized.order, dlFullUrl)
@@ -392,8 +423,11 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.equal(resolveActiveTier(tiers, duringNormal2).activeTier.prices.funrun, 225000)
     assert.equal(resolveActiveTier(tiers, afterLast).phase, 'ENDED')
 
-    // Public Early Bird I (id war-ticket) display masks 25 real slots to 10 slots
+    // Public Early Bird I (id war-ticket) hides slot numbers exclusively for Umum 5K (`funrun`), never for Kids Dash 1K or later waves
     const warTier = tiers[0]!
+    assert.equal(shouldHidePublicWaveSlots('funrun', warTier), true)
+    assert.equal(shouldHidePublicWaveSlots('kiddash', warTier), false)
+    assert.equal(shouldHidePublicWaveSlots('funrun', tiers[1]!), false)
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 25, 0), { cap: 10, available: 10, reserved: 0, isMasked: true })
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 14, 2), { cap: 10, available: 10, reserved: 0, isMasked: true })
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 7, 1), { cap: 10, available: 7, reserved: 1, isMasked: true })

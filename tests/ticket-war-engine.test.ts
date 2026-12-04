@@ -233,7 +233,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     )
     assert.equal(uploaded.ok, true)
 
-    // Buyer B cannot lock a second order while first order is WAITING_VERIFICATION
+    // Buyer B CAN purchase another order after first order already uploaded proof (WAITING_VERIFICATION),
+    // e.g. a parent who bought Kids Dash / Umum 5K separately — only concurrent UNPAID PENDING_PROOF holds are blocked!
     const secondWhileWaiting = await store.reserveOrder(
       {
         idempotencyKey: 'KD-B-SECOND',
@@ -254,10 +255,45 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       },
       t11 + 8000,
     )
-    assert.equal(secondWhileWaiting.ok, false)
-    if (!secondWhileWaiting.ok) {
-      assert.equal(secondWhileWaiting.code, 'BUYER_HAS_UNVERIFIED_ORDER')
+    assert.equal(secondWhileWaiting.ok, true)
+    if (!secondWhileWaiting.ok) throw new Error('expected secondWhileWaiting ok')
+
+    // Trying to open a concurrent UNPAID PENDING_PROOF hold with the same buyer contact is blocked
+    const thirdWhilePendingProof = await store.reserveOrder(
+      {
+        idempotencyKey: 'KD-B-THIRD',
+        buyer: { fullName: 'Buyer B', email: 'b@test.id', phone: '+6281211110002' },
+        participants: [
+          {
+            fullName: 'Buyer B Adult 2',
+            bibName: 'BUYERB2',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1992-02-02',
+            bloodType: 'B',
+            jerseySize: 'M',
+            emergencyName: 'B',
+            emergencyPhone: '081211110002',
+          },
+        ],
+      },
+      t11 + 8200,
+    )
+    assert.equal(thirdWhilePendingProof.ok, false)
+    if (!thirdWhilePendingProof.ok) {
+      assert.equal(thirdWhilePendingProof.code, 'BUYER_HAS_UNVERIFIED_ORDER')
     }
+
+    // Cancel the extra adult hold cleanly so downstream quota checks are unaffected
+    const cancelledSecond = await store.cancelOrderHold(
+      {
+        orderId: secondWhileWaiting.order.orderId,
+        bookingCode: secondWhileWaiting.order.bookingCode,
+        holdSecret: secondWhileWaiting.holdSecret,
+      },
+      t11 + 8500,
+    )
+    assert.equal(cancelledSecond.ok, true)
 
     // 45 minutes later, WAITING_VERIFICATION must NOT expire!
     const t60 = t11 + 45 * 60 * 1000
@@ -1134,16 +1170,16 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(afterCatWindow.ok, false)
   })
 
-  it('10. Enforces email & phone uniqueness inside multi-ticket orders and across active/PAID orders (even when name & birthDate collide)', async () => {
+  it('10. Enforces concert-style ticket war rules: blocks concurrent unpaid holds while allowing repeat/parent-child orders with identical name, email & WA', async () => {
     const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
     const t0 = Date.parse('2026-12-12T10:00:00+07:00')
     await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
 
-    // 1a. Reject multi-ticket order reusing the SAME participant email
-    const intraOrderDupEmail = await store.reserveOrder(
+    // 1a. Multi-ticket order (2x Umum 5K + 1x Kids Dash 1K) sharing parent/buyer email & canonical phone OR leaving participant email/WA empty SUCCEEDS!
+    const sharedContactFamilyOrder = await store.reserveOrder(
       {
-        idempotencyKey: 'BIO-INTRA-DUP-EMAIL',
-        buyer: { fullName: 'Ahmad Yani', email: 'ahmad.pemesan@bio.id', phone: '081200010100' },
+        idempotencyKey: 'BIO-SHARED-FAMILY-OK',
+        buyer: { fullName: 'Dewi Sartika', email: 'dewi@bio.id', phone: '081200010501' },
         participants: [
           {
             fullName: 'Dewi Sartika',
@@ -1162,7 +1198,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             fullName: 'Siti Aminah',
             bibName: 'SITI 2',
             email: 'DEWI@BIO.ID',
-            phone: '081200010502',
+            phone: '+6281200010501',
             categoryId: 'funrun',
             gender: 'Perempuan',
             birthDate: '1997-04-20',
@@ -1171,24 +1207,36 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             emergencyName: 'Ahmad',
             emergencyPhone: '081200010100',
           },
+          {
+            fullName: 'Kiko Pratama',
+            bibName: 'KIKO',
+            email: '',
+            phone: '',
+            categoryId: 'kiddash',
+            gender: 'Laki-laki',
+            birthDate: '2018-05-05',
+            bloodType: 'B',
+            jerseySize: 'Kids M',
+            emergencyName: 'Dewi Sartika',
+            emergencyPhone: '081200010501',
+          },
         ],
       },
       t0,
     )
-    assert.equal(intraOrderDupEmail.ok, false)
-    if (!intraOrderDupEmail.ok) assert.equal(intraOrderDupEmail.status, 400)
+    assert.equal(sharedContactFamilyOrder.ok, true)
 
-    // 1b. Reject multi-ticket order reusing the SAME canonical phone number (+62 vs 08)
-    const intraOrderDupPhone = await store.reserveOrder(
+    // 1b. Invalid participant email format is still rejected cleanly with 400
+    const badEmailOrder = await store.reserveOrder(
       {
-        idempotencyKey: 'BIO-INTRA-DUP-PHONE',
+        idempotencyKey: 'BIO-BAD-PAX-EMAIL',
         buyer: { fullName: 'Budi Pemesan', email: 'budi.multi@bio.id', phone: '081200010188' },
         participants: [
           {
             fullName: 'Budi Satu',
             bibName: 'BUDI 1',
-            email: 'budi1@bio.id',
-            phone: '081200010555',
+            email: 'not-an-email',
+            phone: '',
             categoryId: 'funrun',
             gender: 'Laki-laki',
             birthDate: '1993-01-10',
@@ -1197,27 +1245,14 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             emergencyName: 'Wali Satu',
             emergencyPhone: '081200010188',
           },
-          {
-            fullName: 'Budi Dua',
-            bibName: 'BUDI 2',
-            email: 'budi2@bio.id',
-            phone: '+6281200010555',
-            categoryId: 'funrun',
-            gender: 'Laki-laki',
-            birthDate: '1997-08-20',
-            bloodType: 'A',
-            jerseySize: 'M',
-            emergencyName: 'Wali Satu',
-            emergencyPhone: '081200010188',
-          },
         ],
       },
       t0,
     )
-    assert.equal(intraOrderDupPhone.ok, false)
-    if (!intraOrderDupPhone.ok) assert.equal(intraOrderDupPhone.status, 400)
+    assert.equal(badEmailOrder.ok, false)
+    if (!badEmailOrder.ok) assert.equal(badEmailOrder.status, 400)
 
-    // 2. Register Order #1 (Buyer: Ahmad Yani, Participants: Ahmad Yani + Arka Pratama) & approve to PAID
+    // 2. Parent Ahmad Yani buys Adult Umum 5K (Order #1) and uploads proof -> WAITING_VERIFICATION
     const firstOrder = await store.reserveOrder(
       {
         idempotencyKey: 'BIO-ORDER-1',
@@ -1236,19 +1271,6 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             emergencyName: 'Siti',
             emergencyPhone: '081200010109',
           },
-          {
-            fullName: 'Arka Pratama',
-            bibName: 'ARKA',
-            email: 'arka@bio.id',
-            phone: '081200010202',
-            categoryId: 'kiddash',
-            gender: 'Laki-laki',
-            birthDate: '2018-04-20',
-            bloodType: 'B',
-            jerseySize: 'Kids M',
-            emergencyName: 'Ahmad Yani',
-            emergencyPhone: '081200010101',
-          },
         ],
       },
       t0,
@@ -1266,147 +1288,133 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       t0 + 1000,
     )
     assert.equal(uploaded1.ok, true)
+
+    // 3. Even BEFORE Admin approves Order #1 (still WAITING_VERIFICATION), Ahmad can return to buy Kids Dash 1K
+    // using the EXACT SAME Name, Email, and WA (+62 variant), with blank child email/WA!
+    const childOrderWhileWaiting = await store.reserveOrder(
+      {
+        idempotencyKey: 'BIO-ORDER-2-KIDSDASH',
+        buyer: { fullName: 'Ahmad Yani', email: 'ahmad@bio.id', phone: '+6281200010101' },
+        participants: [
+          {
+            fullName: 'Arka Pratama',
+            bibName: 'ARKA',
+            email: '',
+            phone: '',
+            categoryId: 'kiddash',
+            gender: 'Laki-laki',
+            birthDate: '2018-04-20',
+            bloodType: 'B',
+            jerseySize: 'Kids M',
+            emergencyName: 'Ahmad Yani',
+            emergencyPhone: '081200010101',
+          },
+        ],
+      },
+      t0 + 1500,
+    )
+    assert.equal(childOrderWhileWaiting.ok, true)
+    if (!childOrderWhileWaiting.ok) throw new Error('expected childOrderWhileWaiting ok')
+
+    // 4. While childOrderWhileWaiting is UNPAID (PENDING_PROOF), another simultaneous unpaid hold with same buyer Email OR canonical Phone is BLOCKED (409)
+    const concurrentEmailBlocked = await store.reserveOrder(
+      {
+        idempotencyKey: 'BIO-CONCURRENT-EMAIL',
+        buyer: { fullName: 'Ahmad Yani', email: 'AHMAD@BIO.ID', phone: '081399990002' },
+        participants: [
+          {
+            fullName: 'Raka Wijaya',
+            bibName: 'RAKA',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1998-01-01',
+            bloodType: 'O',
+            jerseySize: 'M',
+            emergencyName: 'Wali',
+            emergencyPhone: '081399990002',
+          },
+        ],
+      },
+      t0 + 2000,
+    )
+    assert.equal(concurrentEmailBlocked.ok, false)
+    if (!concurrentEmailBlocked.ok) {
+      assert.equal(concurrentEmailBlocked.status, 409)
+      assert.equal(concurrentEmailBlocked.code, 'BUYER_HAS_UNVERIFIED_ORDER')
+    }
+
+    const concurrentPhoneBlocked = await store.reserveOrder(
+      {
+        idempotencyKey: 'BIO-CONCURRENT-PHONE',
+        buyer: { fullName: 'Ahmad Yani', email: 'lain.phone@bio.id', phone: '081200010101' },
+        participants: [
+          {
+            fullName: 'Raka Wijaya 2',
+            bibName: 'RAKA2',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1998-01-01',
+            bloodType: 'O',
+            jerseySize: 'M',
+            emergencyName: 'Wali',
+            emergencyPhone: '081399990002',
+          },
+        ],
+      },
+      t0 + 2200,
+    )
+    assert.equal(concurrentPhoneBlocked.ok, false)
+    if (!concurrentPhoneBlocked.ok) {
+      assert.equal(concurrentPhoneBlocked.status, 409)
+      assert.equal(concurrentPhoneBlocked.code, 'BUYER_HAS_UNVERIFIED_ORDER')
+    }
+
+    // 5. After parent uploads proof on Order #2 & Admin approves Order #1 (PAID), Ahmad can even buy Order #3 with exact same Name, Email, and WA!
+    const uploaded2 = await store.submitPaymentProof(
+      {
+        orderId: childOrderWhileWaiting.order.orderId,
+        bookingCode: childOrderWhileWaiting.order.bookingCode,
+        paymentMethod: 'qris_statis',
+        imageBuffer: VALID_PNG,
+      },
+      t0 + 2500,
+    )
+    assert.equal(uploaded2.ok, true)
     const approved1 = await store.adminReviewOrder(
       { orderId: firstOrder.order.orderId, decision: 'APPROVE' },
-      t0 + 2000,
+      t0 + 2700,
     )
     assert.equal(approved1.ok, true)
 
-    // 3. Another person sharing the EXACT SAME name ("ahmad  yani") AND EVEN SAME birthDate ("1992-07-10")
-    // with DIFFERENT email & DIFFERENT phone number IS ALLOWED!
-    const sameNameAndDobDiffContact = await store.reserveOrder(
+    const repeatOrderAfterPaid = await store.reserveOrder(
       {
-        idempotencyKey: 'BIO-SAME-NAME-DOB-DIFF-CONTACT',
-        buyer: { fullName: 'ahmad  yani', email: 'ahmad.kembar@bio.id', phone: '081399990001' },
+        idempotencyKey: 'BIO-ORDER-3-REPEAT',
+        buyer: { fullName: 'Ahmad Yani', email: 'ahmad@bio.id', phone: '081200010101' },
         participants: [
           {
-            fullName: 'ahmad  yani',
-            bibName: 'AHMAD K',
-            email: 'ahmad.kembar@bio.id',
-            phone: '081399990001',
+            fullName: 'Ahmad Yani',
+            bibName: 'AHMAD 3',
             categoryId: 'funrun',
             gender: 'Laki-laki',
             birthDate: '1992-07-10',
             bloodType: 'O',
-            jerseySize: 'M',
-            emergencyName: 'Wali Ahmad',
-            emergencyPhone: '081399990099',
+            jerseySize: 'L',
+            emergencyName: 'Siti',
+            emergencyPhone: '081200010109',
           },
         ],
       },
       t0 + 3000,
     )
-    assert.equal(sameNameAndDobDiffContact.ok, true)
+    assert.equal(repeatOrderAfterPaid.ok, true)
 
-    // 4. Different Name & DOB trying to reuse Buyer/Participant Email or Phone IS BLOCKED (anti-manipulation / anti-double checkout)
-    const repeatBuyerEmail = await store.reserveOrder(
-      {
-        idempotencyKey: 'BIO-REPEAT-EMAIL',
-        buyer: { fullName: 'Nama Lain', email: 'ahmad@bio.id', phone: '081399990002' },
-        participants: [
-          {
-            fullName: 'Raka Wijaya',
-            bibName: 'RAKA',
-            email: 'raka.unique@bio.id',
-            phone: '081399990012',
-            categoryId: 'funrun',
-            gender: 'Laki-laki',
-            birthDate: '1998-01-01',
-            bloodType: 'O',
-            jerseySize: 'M',
-            emergencyName: 'Wali',
-            emergencyPhone: '081399990002',
-          },
-        ],
-      },
-      t0 + 4000,
-    )
-    assert.equal(repeatBuyerEmail.ok, false)
-    if (!repeatBuyerEmail.ok) {
-      assert.equal(repeatBuyerEmail.status, 409)
-      assert.equal(repeatBuyerEmail.code, 'DUPLICATE_BIODATA')
-    }
+    // Lookup by Email or Phone returns all 3 orders cleanly so parent can view Adult + Kids tickets together
+    const byAhmadEmail = await store.lookupPublicOrders('ahmad@bio.id', t0 + 3100)
+    const byAhmadPhone = await store.lookupPublicOrders('+6281200010101', t0 + 3100)
+    assert.equal(byAhmadEmail.length, 3)
+    assert.equal(byAhmadPhone.length, 3)
 
-    const repeatBuyerPhone = await store.reserveOrder(
-      {
-        idempotencyKey: 'BIO-REPEAT-PHONE',
-        buyer: { fullName: 'Nama Lain Lagi', email: 'lain.phone@bio.id', phone: '+6281200010101' },
-        participants: [
-          {
-            fullName: 'Raka Wijaya',
-            bibName: 'RAKA',
-            email: 'raka2.unique@bio.id',
-            phone: '081399990013',
-            categoryId: 'funrun',
-            gender: 'Laki-laki',
-            birthDate: '1998-01-01',
-            bloodType: 'O',
-            jerseySize: 'M',
-            emergencyName: 'Wali',
-            emergencyPhone: '081399990002',
-          },
-        ],
-      },
-      t0 + 4200,
-    )
-    assert.equal(repeatBuyerPhone.ok, false)
-    if (!repeatBuyerPhone.ok) {
-      assert.equal(repeatBuyerPhone.status, 409)
-      assert.equal(repeatBuyerPhone.code, 'DUPLICATE_BIODATA')
-    }
-
-    // 5. Reusing attached participant's Email (arka@bio.id) or Phone (081200010202) even under a totally different name/buyer IS BLOCKED!
-    const repeatParticipantEmail = await store.reserveOrder(
-      {
-        idempotencyKey: 'BIO-REPEAT-PAX-EMAIL',
-        buyer: { fullName: 'Ibu Lain', email: 'ibu.lain@bio.id', phone: '081399990003' },
-        participants: [
-          {
-            fullName: 'Nama Berbeda Total',
-            bibName: 'BEDA',
-            email: 'arka@bio.id',
-            phone: '081399990014',
-            categoryId: 'kiddash',
-            gender: 'Laki-laki',
-            birthDate: '2017-01-01',
-            bloodType: 'B',
-            jerseySize: 'Kids M',
-            emergencyName: 'Ibu Lain',
-            emergencyPhone: '081399990003',
-          },
-        ],
-      },
-      t0 + 5000,
-    )
-    assert.equal(repeatParticipantEmail.ok, false)
-    if (!repeatParticipantEmail.ok) assert.equal(repeatParticipantEmail.code, 'DUPLICATE_BIODATA')
-
-    const repeatParticipantPhone = await store.reserveOrder(
-      {
-        idempotencyKey: 'BIO-REPEAT-PAX-PHONE',
-        buyer: { fullName: 'Ibu Lain 2', email: 'ibu.lain2@bio.id', phone: '081399990004' },
-        participants: [
-          {
-            fullName: 'Nama Berbeda Total 2',
-            bibName: 'BEDA2',
-            email: 'unik2@bio.id',
-            phone: '+6281200010202',
-            categoryId: 'kiddash',
-            gender: 'Laki-laki',
-            birthDate: '2016-05-05',
-            bloodType: 'B',
-            jerseySize: 'Kids L',
-            emergencyName: 'Ibu Lain 2',
-            emergencyPhone: '081399990004',
-          },
-        ],
-      },
-      t0 + 5500,
-    )
-    assert.equal(repeatParticipantPhone.ok, false)
-    if (!repeatParticipantPhone.ok) assert.equal(repeatParticipantPhone.code, 'DUPLICATE_BIODATA')
-
-    // 6. Test unlock after Admin REJECTS: create clean order, reject it, then retry with exact same Email & Phone succeeds!
+    // 6. When Admin REJECTS an unpaid/waiting order or a buyer cancels an unpaid hold, retrying with same Email & Phone succeeds immediately
     const rejectableOrder = await store.reserveOrder(
       {
         idempotencyKey: 'BIO-REJECT-PREP',
@@ -1415,8 +1423,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
           {
             fullName: 'Arka Pratama',
             bibName: 'ARKA3',
-            email: 'dian.arka@bio.id',
-            phone: '081399990015',
+            email: '',
+            phone: '',
             categoryId: 'kiddash',
             gender: 'Laki-laki',
             birthDate: '2017-11-11',
@@ -1432,7 +1440,6 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(rejectableOrder.ok, true)
     if (!rejectableOrder.ok) throw new Error('expected rejectableOrder ok')
 
-    // 8. When Admin REJECTS an order, its email & phone become eligible again immediately!
     await store.adminReviewOrder(
       { orderId: rejectableOrder.order.orderId, decision: 'REJECT', reason: 'Bukti invalid' },
       t0 + 8000,
@@ -1445,8 +1452,6 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
           {
             fullName: 'Arka Pratama',
             bibName: 'ARKA3',
-            email: 'dian.arka@bio.id',
-            phone: '081399990015',
             categoryId: 'kiddash',
             gender: 'Laki-laki',
             birthDate: '2017-11-11',
@@ -1915,7 +1920,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             gender: 'Laki-laki',
             birthDate: '1993-04-12',
             bloodType: 'O',
-            jerseySize: 'XXL',
+            jerseySize: '2XL',
             emergencyName: 'Siti',
             emergencyPhone: '081255511102',
           },
@@ -1948,7 +1953,35 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       assert.equal(buyerStore.registrationResetTick.value, tickBefore + 1)
       assert.notEqual(buyerStore.getOrCreateCheckoutIdempotencyKey(), idempBefore)
 
-      // 3. Submitting with an already-waiting buyer email throws instead of silently hijacking the screen
+      // 3. Same buyer (xavier@jtown.id / 081255511101) CAN immediately buy Kids Dash after Adult order uploaded proof,
+      // while a concurrent unpaid PENDING_PROOF hold still blocks another unpaid tab instead of hijacking the screen
+      const repeatKidsCheckout = await buyerStore.checkoutAndLockSeats({
+        buyer: { fullName: 'Budi Santoso', email: 'xavier@jtown.id', phone: '081255511101' },
+        participants: [
+          {
+            id: 'p-2-kid',
+            categoryId: 'kiddash',
+            categoryName: 'Kids Dash 1K',
+            fullName: 'Arka Budi',
+            bibName: 'ARKA',
+            email: '',
+            phone: '',
+            gender: 'Laki-laki',
+            birthDate: '2018-06-15',
+            bloodType: 'A',
+            jerseySize: 'Kids 2XL',
+            emergencyName: 'Budi Santoso',
+            emergencyPhone: '081255511101',
+          },
+        ],
+        waiverAccepted: true,
+        preferredMethod: 'qris_statis',
+        idempotencyKey: buyerStore.rotateCheckoutIdempotencyKey(),
+      })
+      assert.equal(repeatKidsCheckout.order.payment.status, 'PENDING_PROOF')
+
+      // Opening another unpaid tab with the same buyer email while repeatKidsCheckout is PENDING_PROOF throws without hijacking
+      buyerStore.saveActiveOrder(null)
       await assert.rejects(
         () =>
           buyerStore.checkoutAndLockSeats({
@@ -1960,12 +1993,12 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
                 categoryName: 'Umum 5K',
                 fullName: 'Runner Beda',
                 bibName: 'BEDA',
-                email: 'runner.beda@jtown.id',
-                phone: '081988887777',
+                email: '',
+                phone: '',
                 gender: 'Laki-laki',
                 birthDate: '1991-01-01',
                 bloodType: 'A',
-                jerseySize: 'L',
+                jerseySize: '3XL',
                 emergencyName: 'Wali',
                 emergencyPhone: '081988887778',
               },
@@ -1974,9 +2007,14 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             preferredMethod: 'qris_statis',
             idempotencyKey: buyerStore.rotateCheckoutIdempotencyKey(),
           }),
-        /menunggu verifikasi|verifikasi panitia|terdaftar/i,
+        /menunggu pembayaran/i,
       )
       assert.equal(buyerStore.getActiveSessionOrder(), null)
+      const cancelRepeatKid = await buyerStore.cancelActiveHold(
+        repeatKidsCheckout.order.orderId,
+        repeatKidsCheckout.order.bookingCode,
+      )
+      assert.equal(cancelRepeatKid.ok, true)
 
       // 4. Stranger sharing exact same name "budi" with fresh email/WA/DOB checks out cleanly!
       const strangerCheckout = await buyerStore.checkoutAndLockSeats({
@@ -2013,8 +2051,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       assert.equal(buyerStore.orders.value[0]?.bookingCode, strangerCheckout.order.bookingCode)
 
       // 6. Multi-ticket checkout (3 tickets: 2x Umum 5K + 1x Kids Dash 1K):
-      // Rejects duplicate email OR duplicate phone number inside the order or against active orders,
-      // while ALLOWING even identical participant names + birthDates when email & phone are unique!
+      // Validates email format if typed, while ALLOWING shared parent/buyer phone/email or blank optional participant contacts!
       buyerStore.saveActiveOrder(null)
       await assert.rejects(
         () =>
@@ -2027,7 +2064,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
                 categoryName: 'Umum 5K',
                 fullName: 'Rama Wijaya',
                 bibName: 'RAMA W',
-                email: 'rama.multi@jtown.id',
+                email: 'email-tidak-valid',
                 phone: '081266667777',
                 gender: 'Laki-laki',
                 birthDate: '1993-01-10',
@@ -2036,42 +2073,12 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
                 emergencyName: 'Hendra Wijaya',
                 emergencyPhone: '081299998888',
               },
-              {
-                id: 'm-2',
-                categoryId: 'funrun',
-                categoryName: 'Umum 5K',
-                fullName: 'Sari Dewi',
-                bibName: 'SARI DEWI',
-                email: 'sari.multi@jtown.id',
-                phone: '+6281266667777',
-                gender: 'Perempuan',
-                birthDate: '1995-05-05',
-                bloodType: 'A',
-                jerseySize: 'M',
-                emergencyName: 'Hendra Wijaya',
-                emergencyPhone: '081299998888',
-              },
-              {
-                id: 'm-3',
-                categoryId: 'kiddash',
-                categoryName: 'Kids Dash 1K',
-                fullName: 'Bima Wijaya',
-                bibName: 'BIMA',
-                email: '',
-                phone: '',
-                gender: 'Laki-laki',
-                birthDate: '2018-06-15',
-                bloodType: 'B',
-                jerseySize: 'Kids M',
-                emergencyName: 'Hendra Wijaya',
-                emergencyPhone: '081299998888',
-              },
             ],
             waiverAccepted: true,
             preferredMethod: 'qris_statis',
             idempotencyKey: buyerStore.rotateCheckoutIdempotencyKey(),
           }),
-        /duplikat|nomor telepon|double checkout/i,
+        /format email/i,
       )
 
       const multiSuccess = await buyerStore.checkoutAndLockSeats({
@@ -2098,8 +2105,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
             categoryName: 'Umum 5K',
             fullName: 'Sari Dewi',
             bibName: 'SARI DEWI',
-            email: 'sari.multi@jtown.id',
-            phone: '081366667778',
+            email: '',
+            phone: '+6281266667777',
             gender: 'Perempuan',
             birthDate: '1995-05-05',
             bloodType: 'A',
@@ -2497,5 +2504,163 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(fullStr.includes('&apos;=Budi Injection'), true) // Formula-injection escaped cleanly in OOXML!
     assert.equal(fullStr.includes('Budi QRIS GoPay'), true)
     assert.equal(fullStr.includes(ord1.order.bookingCode), true)
+  })
+
+  it('14. Blocks concurrent 4-adult-ticket over-quota races, reduces wave slots immediately on hold, & enforces closed-time behavior safely', async () => {
+    const store = createTicketStore()
+    const t0 = Date.parse('2026-12-05T21:15:00+07:00') // Early Bird I active (waveQuota = 25)
+    const make4Adults = (groupIdx: number) => ({
+      idempotencyKey: `GROUP4-${groupIdx}`,
+      buyer: {
+        fullName: `Buyer ${groupIdx}`,
+        email: `buyer${groupIdx}@test.id`,
+        phone: `081255500${String(groupIdx).padStart(3, '0')}`,
+      },
+      participants: Array.from({ length: 4 }, (_, pIdx) => ({
+        fullName: `Runner ${groupIdx}-${pIdx}`,
+        bibName: `RUN${groupIdx}${pIdx}`,
+        categoryId: 'funrun' as const,
+        email: `r-${groupIdx}-${pIdx}@test.id`,
+        phone: `0813555${String(groupIdx * 10 + pIdx).padStart(5, '0')}`,
+        gender: 'Laki-laki' as const,
+        birthDate: '1994-06-15',
+        bloodType: 'O',
+        jerseySize: 'L',
+        emergencyName: `Wali ${groupIdx}`,
+        emergencyPhone: '081200009999',
+      })),
+    })
+
+    // 1. Create 1 hold that will later expire after 10m (2 tickets) + 5 confirmed groups (20 tickets -> 5 left in Early Bird I)
+    const willExpire = await store.reserveOrder(
+      {
+        idempotencyKey: 'EXPIRE-FIRST',
+        buyer: { fullName: 'Late Buyer', email: 'late@test.id', phone: '081244440000' },
+        participants: Array.from({ length: 2 }, (_, idx) => ({
+          fullName: `Late ${idx}`,
+          bibName: `LATE${idx}`,
+          categoryId: 'funrun' as const,
+          email: `late-${idx}@test.id`,
+          phone: `0813444400${idx}0`,
+          gender: 'Laki-laki' as const,
+          birthDate: '1995-01-01',
+          bloodType: 'O',
+          jerseySize: 'M',
+          emergencyName: 'Wali Late',
+          emergencyPhone: '081244440000',
+        })),
+      },
+      t0,
+    )
+    assert.equal(willExpire.ok, true)
+
+    // Verify immediate slot reduction during active hold (25 - 2 = 23 available, 2 reserved)
+    const midState = await store.getPublicState(t0 + 1000)
+    const midEb1 = midState.tiers.find((t) => t.id === 'war-ticket')
+    assert.equal(midEb1?.waveAvailableCount, 23)
+    assert.equal(midEb1?.waveReservedCount, 2)
+
+    // After 11 minutes, willExpire expires, then 5 groups x 4 adult tickets lock & upload proof (= 20 confirmed, leaving 5 of 25)
+    const t11 = t0 + 11 * 60_000
+    for (let g = 1; g <= 5; g++) {
+      const r = await store.reserveOrder(make4Adults(g), t11)
+      assert.equal(r.ok, true)
+      if (!r.ok) throw new Error('expected group hold ok')
+      const up = await store.submitPaymentProof(
+        {
+          orderId: r.order.orderId,
+          bookingCode: r.order.bookingCode,
+          paymentUniqueId: r.order.paymentUniqueId,
+          senderName: `Sender ${g}`,
+          imageBuffer: VALID_PNG,
+        },
+        t11 + 1000,
+      )
+      assert.equal(up.ok, true)
+    }
+
+    const beforeRace = await store.getPublicState(t11 + 2000)
+    const eb1BeforeRace = beforeRace.tiers.find((t) => t.id === 'war-ticket')
+    assert.equal(eb1BeforeRace?.waveConfirmedCount, 20)
+    assert.equal(eb1BeforeRace?.waveAvailableCount, 5)
+
+    // 2. Race 10 buyers simultaneously EACH asking for 4 adult tickets when only 5 remain!
+    const raceResults = await Promise.all(
+      Array.from({ length: 10 }, (_, idx) => store.reserveOrder(make4Adults(100 + idx), t11 + 3000)),
+    )
+    const raceWinners = raceResults.filter((r) => r.ok)
+    const raceLosers = raceResults.filter((r) => !r.ok)
+    assert.equal(raceWinners.length, 1) // Strictly 1 winner (4 seats), leaving 1 slot, NEVER 8!
+    assert.equal(raceLosers.length, 9)
+    for (const loser of raceLosers) {
+      assert.equal(loser.ok, false)
+      if (!loser.ok) assert.equal(loser.code, 'HELD_BY_OTHERS')
+    }
+
+    const winner = raceWinners[0]!
+    if (!winner.ok) throw new Error('expected winner')
+    const afterRaceState = await store.getPublicState(t11 + 4000)
+    const eb1AfterRace = afterRaceState.tiers.find((t) => t.id === 'war-ticket')
+    assert.equal(eb1AfterRace?.waveReservedCount, 4)
+    assert.equal(eb1AfterRace?.waveAvailableCount, 1)
+
+    // 2b. While sales are STILL OPEN (and funrun category total is 24/427), expired hold (2 tickets) MUST NOT bypass waveQuota=25!
+    if (!willExpire.ok) throw new Error('expected willExpire')
+    const expiredWaveCapBlocked = await store.submitPaymentProof(
+      {
+        orderId: willExpire.order.orderId,
+        bookingCode: willExpire.order.bookingCode,
+        paymentUniqueId: willExpire.order.paymentUniqueId,
+        senderName: 'Late Wave Exceeder',
+        imageBuffer: VALID_PNG,
+      },
+      t11 + 4500,
+    )
+    assert.equal(expiredWaveCapBlocked.ok, false)
+    if (!expiredWaveCapBlocked.ok) {
+      assert.equal(expiredWaveCapBlocked.status, 409)
+    }
+
+    // 3. Admin suddenly triggers Closed Time!
+    await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'closed' })
+
+    // 3a. Buyer still on Step 1 filling biodata is REJECTED with 403 SALES_CLOSED on submit
+    const lateCheckoutWhileClosed = await store.reserveOrder(make4Adults(999), t11 + 5000)
+    assert.equal(lateCheckoutWhileClosed.ok, false)
+    if (!lateCheckoutWhileClosed.ok) {
+      assert.equal(lateCheckoutWhileClosed.status, 403)
+      assert.equal(lateCheckoutWhileClosed.code, 'SALES_CLOSED')
+    }
+
+    // 3b. Active winner who ALREADY locked 4 tickets BEFORE Closed Time CAN still upload proof within their 10m hold!
+    const winnerProofDuringClose = await store.submitPaymentProof(
+      {
+        orderId: winner.order.orderId,
+        bookingCode: winner.order.bookingCode,
+        paymentUniqueId: winner.order.paymentUniqueId,
+        senderName: 'Winner Before Close',
+        imageBuffer: VALID_PNG,
+      },
+      t11 + 6000,
+    )
+    assert.equal(winnerProofDuringClose.ok, true)
+
+    // 3c. Expired hold (willExpire, whose 10m timer already elapsed) is REJECTED after Closed Time (and cannot exceed waveQuota)
+    if (!willExpire.ok) throw new Error('expected willExpire')
+    const expiredGraceAfterClose = await store.submitPaymentProof(
+      {
+        orderId: willExpire.order.orderId,
+        bookingCode: willExpire.order.bookingCode,
+        paymentUniqueId: willExpire.order.paymentUniqueId,
+        senderName: 'Late Resurrector',
+        imageBuffer: VALID_PNG,
+      },
+      t11 + 7000,
+    )
+    assert.equal(expiredGraceAfterClose.ok, false)
+    if (!expiredGraceAfterClose.ok) {
+      assert.equal(expiredGraceAfterClose.status, 409)
+      assert.equal(expiredGraceAfterClose.code, 'SALES_CLOSED')
+    }
   })
 })

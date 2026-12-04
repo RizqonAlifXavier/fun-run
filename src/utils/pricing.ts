@@ -58,6 +58,17 @@ export function isWaveQuotaExhausted(tier: PricingTier | undefined): boolean {
 }
 
 /**
+ * Hides public slot numbers & realtime progress exclusively for Umum 5K during Early Bird I (`war-ticket`)
+ * so the 25 backend seats remain pure flash-war luck without affecting Kids Dash 1K.
+ */
+export function shouldHidePublicWaveSlots(
+  categoryId: RaceCategoryId,
+  tier: PricingTier | undefined,
+): boolean {
+  return categoryId === 'funrun' && tier?.id === 'war-ticket'
+}
+
+/**
  * Masks the public WAR Ticket display quota to 10 slots (while preserving full real capacity on server & Admin).
  */
 export function getPublicWaveQuotaDisplay(

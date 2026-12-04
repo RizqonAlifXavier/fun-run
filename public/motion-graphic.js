@@ -782,7 +782,7 @@
       {
         tag: 'INCLUSI 01',
         title: 'Jersey Resmi Dry-Fit',
-        desc: 'Bahan sejuk anti-gerah · Dewasa XS–XXL & Kids S–XL.',
+        desc: 'Bahan sejuk anti-gerah · Dewasa S–3XL & Kids S–2XL.',
         accent: '#4ade80',
         delay: 0.7,
       },

@@ -57,6 +57,7 @@ import {
   getNormalPrice,
   getPublicWaveQuotaDisplay,
   isWaveQuotaExhausted,
+  shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
 import {
@@ -312,6 +313,7 @@ const isResendingEmail = ref(false)
 const orderLookupQuery = ref('')
 const orderLookupError = ref('')
 const isLookingUpOrder = ref(false)
+const lookupMatches = ref<RegistrationOrder[]>([])
 
 const activeTier = computed(() => store.pricingState.value.activeTier)
 const upcomingTier = computed(() => store.pricingState.value.nextTier ?? activeTier.value)
@@ -524,10 +526,17 @@ onBeforeUnmount(() => {
   }
 })
 
-function jerseySizesFor(catId: RaceCategoryId | undefined): JerseySize[] {
-  return catId === 'kiddash'
-    ? KIDS_JERSEY_CHART.map((j) => j.size)
-    : ADULT_JERSEY_CHART.map((j) => j.size)
+function jerseyOptionsFor(catId: RaceCategoryId | undefined): Array<{ size: JerseySize; label: string }> {
+  if (catId === 'kiddash') {
+    return KIDS_JERSEY_CHART.map((j) => ({
+      size: j.size,
+      label: `${j.shortLabel} (${j.ageRange.replace(' tahun', ' thn')})`,
+    }))
+  }
+  return ADULT_JERSEY_CHART.map((j) => ({
+    size: j.size,
+    label: j.shortLabel,
+  }))
 }
 
 function adjustCategoryCount(catId: RaceCategoryId, delta: number): void {
@@ -589,11 +598,8 @@ function validateBookingAndParticipants(): boolean {
     applyBuyerToFirstParticipant()
   }
 
-  const seenEmails = new Set<string>()
-  const seenPhones = new Set<string>()
   participants.value.forEach((p, idx) => {
     const prefix = `p${idx}_`
-    const isAdult = p.categoryId !== 'kiddash'
     p.fullName = sanitizeText(p.fullName, 80)
     p.bibName = p.bibName ? sanitizeBibName(p.bibName) : sanitizeBibName(p.fullName)
     p.email = sanitizeText(p.email, 120).toLowerCase()
@@ -606,34 +612,12 @@ function validateBookingAndParticipants(): boolean {
     if (!p.bibName) {
       fieldErrors[`${prefix}bibName`] = 'Nama di BIB wajib diisi (maks 14 karakter).'
     }
-    if (isAdult && !p.email.trim()) {
-      fieldErrors[`${prefix}email`] =
-        `Email peserta Tiket #${idx + 1} wajib diisi agar tidak terjadi double checkout.`
-    } else if (p.email.trim() && !isValidEmail(p.email)) {
+    if (p.email.trim() && !isValidEmail(p.email)) {
       fieldErrors[`${prefix}email`] = 'Format email peserta tidak valid.'
-    } else if (p.email.trim()) {
-      if (seenEmails.has(p.email)) {
-        fieldErrors[`${prefix}email`] =
-          `Email "${p.email}" sudah dipakai di tiket lain. Wajib isi email unik per pemegang tiket untuk menghindari double checkout.`
-      } else {
-        seenEmails.add(p.email)
-      }
     }
-
-    if (isAdult && !p.phone.trim()) {
-      fieldErrors[`${prefix}phone`] =
-        `No. HP / WhatsApp peserta Tiket #${idx + 1} wajib diisi agar tidak terjadi double checkout.`
-    } else if (p.phone.trim() && !isValidIndonesianPhone(p.phone)) {
+    if (p.phone.trim() && !isValidIndonesianPhone(p.phone)) {
       fieldErrors[`${prefix}phone`] =
         'Nomor HP / WhatsApp peserta tidak valid (contoh: 0812xxxxxxxx).'
-    } else if (p.phone.trim()) {
-      const normalizedPhone = toE164IndonesianPhone(p.phone)
-      if (seenPhones.has(normalizedPhone)) {
-        fieldErrors[`${prefix}phone`] =
-          `Nomor HP "${p.phone}" sudah dipakai di tiket lain. Wajib isi nomor telepon berbeda untuk menghindari double checkout.`
-      } else {
-        seenPhones.add(normalizedPhone)
-      }
     }
 
     if (!p.birthDate) {
@@ -842,6 +826,7 @@ async function handleCancelHold(): Promise<void> {
     }
     activeOrderId.value = null
     lookedUpFallbackOrder.value = null
+    lookupMatches.value = []
     guardAlert.value = ''
     syncFeedback.value = ''
     clearProofSelection()
@@ -879,6 +864,32 @@ function handleDownloadSingleETicket(participant: ParticipantBio, idx: number): 
   downloadIndividualETicketPng(createdOrder.value, participant, idx)
 }
 
+function lookupStatusLabel(status: RegistrationOrder['payment']['status']): string {
+  switch (status) {
+    case 'PENDING_PROOF':
+      return 'Belum Bayar'
+    case 'WAITING_VERIFICATION':
+      return 'Cek Admin'
+    case 'PAID':
+      return 'Lunas'
+    case 'REJECTED':
+      return 'Ditolak'
+    case 'EXPIRED':
+      return 'Kedaluwarsa'
+    case 'CANCELLED':
+      return 'Dibatalkan'
+  }
+}
+
+async function selectLookedUpOrder(found: RegistrationOrder): Promise<void> {
+  activeOrderId.value = found.orderId || null
+  lookedUpFallbackOrder.value = found
+  if (found.orderId) store.saveActiveOrder(found)
+  guardAlert.value = ''
+  syncFeedback.value = ''
+  step.value = 2
+}
+
 async function lookupExistingOrder(): Promise<void> {
   if (isLookingUpOrder.value) return
   orderLookupError.value = ''
@@ -897,16 +908,13 @@ async function lookupExistingOrder(): Promise<void> {
     }
     const found = matches[0]
     if (!found) {
+      lookupMatches.value = []
       orderLookupError.value =
         'Pemesanan tidak ditemukan. Pastikan Kode Booking, email pemesan, atau nomor WA sesuai.'
       return
     }
-    activeOrderId.value = found.orderId || null
-    lookedUpFallbackOrder.value = found
-    if (found.orderId) store.saveActiveOrder(found)
-    guardAlert.value = ''
-    syncFeedback.value = ''
-    step.value = 2
+    lookupMatches.value = matches
+    await selectLookedUpOrder(found)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } finally {
     isLookingUpOrder.value = false
@@ -928,6 +936,7 @@ async function copyText(value: string): Promise<void> {
 function returnToStep1ForRetry(): void {
   activeOrderId.value = null
   lookedUpFallbackOrder.value = null
+  lookupMatches.value = []
   store.saveActiveOrder(null)
   guardAlert.value = ''
   syncFeedback.value = ''
@@ -975,6 +984,7 @@ function startNewOrder(preferredCategory?: RaceCategoryId): void {
   syncEmergencyFromFirst.value = false
   activeOrderId.value = null
   lookedUpFallbackOrder.value = null
+  lookupMatches.value = []
   store.saveActiveOrder(null)
   showEmailPreview.value = false
   resendNotice.value = ''
@@ -1095,6 +1105,30 @@ async function submitWaitlist(): Promise<void> {
       </div>
 
       <section class="checkout-section">
+        <div v-if="lookupMatches.length > 1" class="lookup-switcher card no-print">
+          <div class="lookup-switcher-head">
+            <Ticket :size="16" />
+            <strong>Ditemukan {{ lookupMatches.length }} Pesanan dengan Kontak Ini</strong>
+          </div>
+          <p class="field-hint">
+            Pilih pesanan yang ingin dilihat status pembayaran, upload bukti, atau E-Ticket-nya:
+          </p>
+          <div class="chip-row">
+            <button
+              v-for="ord in lookupMatches"
+              :key="ord.orderId"
+              type="button"
+              class="choice-chip lookup-switcher-chip"
+              :class="{ active: ord.orderId === createdOrder.orderId }"
+              @click="selectLookedUpOrder(ord)"
+            >
+              <span class="mono">{{ ord.bookingCode }}</span>
+              <span>&middot; {{ ord.categoryName }} ({{ ord.participants.length }} tiket)</span>
+              <span class="lookup-status-pill">{{ lookupStatusLabel(ord.payment.status) }}</span>
+            </button>
+          </div>
+        </div>
+
         <div v-if="guardAlert" class="guard-alert card no-print">
           <div class="guard-alert-head">
             <ShieldCheck :size="18" />
@@ -1110,7 +1144,7 @@ async function submitWaitlist(): Promise<void> {
               <div>
                 <span class="badge badge-lime">
                   <Lock :size="12" />
-                  SLOT TIKET TERKUNCI UNTUK ANDA
+                  Slot Tiket Terkunci
                 </span>
                 <h2>Selesaikan Pembayaran via QRIS</h2>
                 <p class="field-hint">
@@ -1388,6 +1422,14 @@ async function submitWaitlist(): Promise<void> {
                   (1x kirim)
                 </span>
               </div>
+
+              <div class="pending-wa-help">
+                <span class="field-hint">Mengalami kendala saat pembayaran QRIS?</span>
+                <WhatsAppBadge
+                  label="Butuh Bantuan Bayar via WA"
+                  :message="`Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya butuh bantuan pembayaran QRIS untuk pesanan ${createdOrder.bookingCode} (Total ${formatIDR(createdOrder.totalAmount)}) a.n. ${createdOrder.buyer.fullName}.`"
+                />
+              </div>
             </template>
           </aside>
         </div>
@@ -1402,8 +1444,8 @@ async function submitWaitlist(): Promise<void> {
               <ShieldCheck :size="14" />
               {{
                 createdOrder.isGiveaway || createdOrder.payment.channelId === 'giveaway_code'
-                  ? 'KODE REFERAL DITERIMA · KUOTA AMAN TERKUNCI'
-                  : 'BUKTI DITERIMA · KUOTA AMAN TERKUNCI'
+                  ? 'Kode Referal Diterima · Kuota Terkunci'
+                  : 'Bukti Diterima · Kuota Terkunci'
               }}
             </span>
             <h2>
@@ -1493,16 +1535,19 @@ async function submitWaitlist(): Promise<void> {
               <Plus :size="15" />
               <span>Pesan Tiket Baru</span>
             </button>
-            <WhatsAppBadge label="Konfirmasi Cepat via WA Panitia" />
+            <WhatsAppBadge
+              label="Konfirmasi Cepat via WA Panitia"
+              :message="`Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya sudah upload bukti pembayaran QRIS untuk pesanan ${createdOrder.bookingCode} (Total ${formatIDR(createdOrder.totalAmount)}) a.n. ${createdOrder.buyer.fullName}. Mohon dibantu verifikasinya.`"
+            />
             <button type="button" class="btn btn-outline" @click="exitToHome">
               <span>Kembali ke Beranda</span>
             </button>
           </div>
           <p class="field-hint">
-            Ingin memesan untuk peserta lain? Klik <strong>Pesan Tiket Baru</strong> (status pesanan
-            <strong class="mono">{{ createdOrder.bookingCode }}</strong> tetap aman tersimpan dan dapat
-            dicek kapan saja lewat Kode Booking). Biodata pemesan/peserta yang sedang aktif menunggu
-            verifikasi tidak dapat dipakai untuk pembelian ulang sampai diverifikasi panitia.
+            Ingin memesan tiket lagi (misalnya <strong>Kids Dash</strong> untuk anak atau teman)? Klik
+            <strong>Pesan Tiket Baru</strong> &mdash; status pesanan
+            <strong class="mono">{{ createdOrder.bookingCode }}</strong> tetap aman tersimpan dan bisa
+            dipantau di <em>Cek Pesanan</em> memakai Email, WA, atau Kode Booking yang sama.
           </p>
         </div>
 
@@ -1609,6 +1654,10 @@ async function submitWaitlist(): Promise<void> {
               >
                 <span>Pesan Tiket Baru</span>
               </button>
+              <WhatsAppBadge
+                label="Bantuan Panitia via WA"
+                :message="`Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya ingin bertanya mengenai pesanan LUNAS ${createdOrder.bookingCode} a.n. ${createdOrder.buyer.fullName}.`"
+              />
             </div>
 
             <p v-if="resendNotice" class="field-hint">{{ resendNotice }}</p>
@@ -1731,10 +1780,10 @@ async function submitWaitlist(): Promise<void> {
               <X :size="14" />
               {{
                 createdOrder.payment.status === 'REJECTED'
-                  ? 'PEMBAYARAN DITOLAK PANITIA'
+                  ? 'Pembayaran Ditolak Panitia'
                   : createdOrder.payment.status === 'CANCELLED'
-                    ? 'KUNCI SLOT DIBATALKAN'
-                    : 'BATAS WAKTU BAYAR HABIS'
+                    ? 'Kunci Slot Dibatalkan'
+                    : 'Batas Waktu Bayar Habis'
               }}
             </span>
             <h2>
@@ -1783,7 +1832,10 @@ async function submitWaitlist(): Promise<void> {
               <ArrowLeft :size="15" />
               <span>Kembali</span>
             </button>
-            <WhatsAppBadge label="Hubungi Admin via WA" />
+            <WhatsAppBadge
+              label="Hubungi Admin via WA"
+              :message="`Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya butuh bantuan terkait pesanan ${createdOrder.bookingCode} (Status: ${createdOrder.payment.status}) a.n. ${createdOrder.buyer.fullName}.`"
+            />
           </div>
         </div>
       </section>
@@ -2191,7 +2243,10 @@ async function submitWaitlist(): Promise<void> {
 
               <div class="cat-meta-foot">
                 <span>{{ cat.ageRequirement }}</span>
-                <span class="quota-live-pill">
+                <span
+                  v-if="!shouldHidePublicWaveSlots(cat.id, activeTier)"
+                  class="quota-live-pill"
+                >
                   <strong class="mono">Tersedia {{ categoryDisplayQuota(cat.id).available }}</strong> /
                   {{ categoryDisplayQuota(cat.id).cap }} slot
                   <template v-if="categoryDisplayQuota(cat.id).reserved > 0">
@@ -2283,7 +2338,7 @@ async function submitWaitlist(): Promise<void> {
               <div>
                 <strong>Panduan Ukuran Jersey Resmi (Dewasa &amp; Anak)</strong>
                 <span class="field-hint">
-                  Cek ukuran lebar dada sebelum memilih ukuran jersey peserta.
+                  Ukuran lebar dada &amp; panjang badan (cm) &middot; Toleransi jahitan 1&ndash;2 cm.
                 </span>
               </div>
               <button
@@ -2296,18 +2351,18 @@ async function submitWaitlist(): Promise<void> {
 
               <div v-if="showSizeChart" class="size-chart-dual">
                 <div class="size-chart">
-                  <strong>Umum 5K</strong>
+                  <strong>Jersey Dewasa &mdash; Umum 5K (S &ndash; 3XL)</strong>
                   <table>
                     <thead>
                       <tr>
-                        <th>Ukuran</th>
+                        <th>Size</th>
                         <th>Lebar Dada</th>
-                        <th>Panjang</th>
+                        <th>Panjang Badan</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr v-for="row in ADULT_JERSEY_CHART" :key="row.size">
-                        <td><strong>{{ row.size }}</strong></td>
+                        <td><strong>{{ row.shortLabel }}</strong></td>
                         <td>{{ row.chestCm }}</td>
                         <td>{{ row.lengthCm }}</td>
                       </tr>
@@ -2316,18 +2371,21 @@ async function submitWaitlist(): Promise<void> {
                 </div>
 
                 <div class="size-chart">
-                  <strong>Kids Dash 1K</strong>
+                  <strong>Jersey Anak &mdash; Kids Dash 1K (S &ndash; 2XL)</strong>
                   <table>
                     <thead>
                       <tr>
-                        <th>Ukuran</th>
+                        <th>Size</th>
                         <th>Lebar Dada</th>
-                        <th>Panjang</th>
+                        <th>Panjang Badan</th>
                       </tr>
                     </thead>
                     <tbody>
                       <tr v-for="row in KIDS_JERSEY_CHART" :key="row.size">
-                        <td><strong>{{ row.size }}</strong></td>
+                        <td>
+                          <strong>{{ row.shortLabel }}</strong>
+                          <small class="size-age-sub">{{ row.ageRange }}</small>
+                        </td>
                         <td>{{ row.chestCm }}</td>
                         <td>{{ row.lengthCm }}</td>
                       </tr>
@@ -2335,19 +2393,22 @@ async function submitWaitlist(): Promise<void> {
                   </table>
                 </div>
               </div>
+              <p v-if="showSizeChart" class="size-guide-note">
+                Note: Toleransi jahitan 1&ndash;2 cm. Untuk Kids Dash, rekomendasi usia bersifat perkiraan &mdash; sesuaikan dengan lebar dada anak.
+              </p>
             </div>
 
-            <!-- NOTICE: MULTI-TICKET UNIQUE EMAIL & PHONE GUARD -->
+            <!-- NOTICE: MULTI-TICKET SHARED / OPTIONAL PARTICIPANT CONTACT -->
             <div v-if="participants.length > 1" class="multi-pax-notice">
               <Users :size="17" />
               <div>
                 <strong>
-                  Pembelian {{ participants.length }} Tiket: Cek Keunikan Email &amp; Nomor Telepon
+                  Pembelian {{ participants.length }} Tiket Sekaligus (Keluarga / Rombongan)
                 </strong>
                 <span>
-                  Meski terdapat kesamaan nama atau tanggal lahir, sistem memverifikasi Email dan
-                  No. HP/WhatsApp unik pada setiap pemegang tiket saat Lanjut ke Pembayaran untuk
-                  mencegah double checkout maupun manipulasi tiket.
+                  Email dan No. HP/WhatsApp masing-masing peserta bersifat opsional dan boleh sama
+                  dengan kontak pemesan/orang tua. Pastikan Nama Lengkap dan Nama BIB tiap peserta
+                  sudah sesuai.
                 </span>
               </div>
             </div>
@@ -2360,7 +2421,7 @@ async function submitWaitlist(): Promise<void> {
             >
               <div class="passenger-card-head">
                 <div class="passenger-title-row">
-                  <span class="passenger-num mono">TIKET #{{ idx + 1 }}</span>
+                  <span class="passenger-num mono">Tiket #{{ idx + 1 }}</span>
                   <div>
                     <h3>
                       {{
@@ -2376,8 +2437,8 @@ async function submitWaitlist(): Promise<void> {
                             ? 'Pemegang Tiket #1 (centang "Sama dengan Pemesan" jika tiket untuk Anda sendiri)'
                             : 'Identitas pemegang tiket ke-1 (boleh berbeda dari pemesan)'
                           : p.categoryId === 'kiddash'
-                            ? `Identitas anak pemegang Tiket #${idx + 1} (Email/No. HP anak opsional, E-Ticket dikirim ke Pemesan)`
-                            : `Wajib isi biodata, email, dan No. HP unik pemegang Tiket #${idx + 1} (tidak boleh sama dengan tiket lain)`
+                            ? `Identitas anak pemegang Tiket #${idx + 1} (Email/No. HP anak opsional)`
+                            : `Lengkapi biodata pemegang Tiket #${idx + 1} (Email/No. HP peserta opsional)`
                       }}
                     </span>
                   </div>
@@ -2438,17 +2499,8 @@ async function submitWaitlist(): Promise<void> {
                 <div class="grid-2">
                   <div class="field-group">
                     <label class="field-label">
-                      <span>
-                        Email Peserta
-                        <span v-if="p.categoryId !== 'kiddash'" class="field-required">*</span>
-                      </span>
-                      <small class="field-hint">
-                        {{
-                          p.categoryId === 'kiddash'
-                            ? 'Opsional (CC E-Ticket)'
-                            : 'Unik per peserta'
-                        }}
-                      </small>
+                      <span>Email Peserta</span>
+                      <small class="field-hint">Opsional (CC E-Ticket)</small>
                     </label>
                     <input
                       v-model="p.email"
@@ -2457,8 +2509,8 @@ async function submitWaitlist(): Promise<void> {
                       :class="{ 'has-error': fieldErrors[`p${idx}_email`] }"
                       :placeholder="
                         p.categoryId === 'kiddash'
-                          ? 'Opsional (ikut email pemesan)'
-                          : 'peserta@email.com'
+                          ? 'Opsional (ikut email pemesan/wali)'
+                          : 'Opsional (ikut email pemesan)'
                       "
                       @input="idx === 0 && (firstTicketSameAsBuyer = false)"
                     />
@@ -2469,13 +2521,8 @@ async function submitWaitlist(): Promise<void> {
 
                   <div class="field-group">
                     <label class="field-label">
-                      <span>
-                        No. HP / WhatsApp Peserta
-                        <span v-if="p.categoryId !== 'kiddash'" class="field-required">*</span>
-                      </span>
-                      <small class="field-hint">
-                        {{ p.categoryId === 'kiddash' ? 'Opsional' : 'Unik per peserta' }}
-                      </small>
+                      <span>No. HP / WhatsApp Peserta</span>
+                      <small class="field-hint">Opsional</small>
                     </label>
                     <input
                       v-model="p.phone"
@@ -2485,7 +2532,7 @@ async function submitWaitlist(): Promise<void> {
                       :placeholder="
                         p.categoryId === 'kiddash'
                           ? 'Opsional (ikut WA wali/pemesan)'
-                          : '0812xxxxxxxx'
+                          : 'Opsional (ikut WA pemesan)'
                       "
                       @input="idx === 0 && (firstTicketSameAsBuyer = false)"
                     />
@@ -2538,21 +2585,29 @@ async function submitWaitlist(): Promise<void> {
                 <div class="field-group">
                   <label class="field-label">
                     <span>
-                      Ukuran Jersey ({{ p.categoryId === 'kiddash' ? 'Anak' : 'Dewasa' }})
+                      Ukuran Jersey ({{ p.categoryId === 'kiddash' ? 'Anak: S–2XL' : 'Dewasa: S–3XL' }})
                     </span>
+                    <button
+                      type="button"
+                      class="inline-size-btn"
+                      @click="showSizeChart = !showSizeChart"
+                    >
+                      {{ showSizeChart ? 'Tutup Panduan' : 'Cek Panduan Ukuran (cm)' }}
+                    </button>
                   </label>
                   <div class="chip-row">
                     <button
-                      v-for="sz in jerseySizesFor(p.categoryId)"
-                      :key="sz"
+                      v-for="opt in jerseyOptionsFor(p.categoryId)"
+                      :key="opt.size"
                       type="button"
                       class="choice-chip"
-                      :class="{ active: p.jerseySize === sz }"
-                      @click="p.jerseySize = sz"
+                      :class="{ active: p.jerseySize === opt.size }"
+                      @click="p.jerseySize = opt.size"
                     >
-                      {{ sz }}
+                      {{ opt.label }}
                     </button>
                   </div>
+                  <small class="field-hint">Toleransi jahitan 1&ndash;2 cm.</small>
                 </div>
 
                 <div class="emergency-section">
@@ -2870,9 +2925,9 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .gate-countdown {
-  font-size: 1.65rem;
-  font-weight: 700;
-  letter-spacing: -0.025em;
+  font-size: 1.625rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: #ffffff;
   margin: 4px 0;
 }
@@ -2916,7 +2971,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .waitlist-card {
-  padding: 28px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -3039,12 +3094,12 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .step-circle {
-  width: 30px;
-  height: 30px;
+  width: 32px;
+  height: 32px;
   border-radius: 8px;
   display: grid;
   place-items: center;
-  font-weight: 700;
+  font-weight: 600;
   background: var(--bg-muted);
   color: var(--text-secondary);
   flex-shrink: 0;
@@ -3259,7 +3314,7 @@ async function submitWaitlist(): Promise<void> {
 
 .cat-price-num {
   font-size: 1.32rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -3338,6 +3393,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .passenger-stack {
+  min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -3451,6 +3507,33 @@ async function submitWaitlist(): Promise<void> {
   padding: 5px 8px;
   text-align: left;
   border-bottom: 1px solid var(--border-color);
+  vertical-align: middle;
+}
+
+.size-age-sub {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.size-guide-note {
+  width: 100%;
+  margin: 2px 0 0;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.inline-size-btn {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: var(--brand-green, #0d6e42);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .passenger-card-head {
@@ -3472,10 +3555,10 @@ async function submitWaitlist(): Promise<void> {
 .passenger-num {
   background: var(--bg-dark);
   color: #86efac;
-  font-size: 0.74rem;
-  font-weight: 700;
-  padding: 5px 10px;
-  border-radius: 7px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  padding: 4px 8px;
+  border-radius: 6px;
   white-space: nowrap;
 }
 
@@ -3861,6 +3944,43 @@ async function submitWaitlist(): Promise<void> {
   gap: 8px;
 }
 
+.lookup-switcher {
+  background: #f8fafc;
+  border: 1px solid var(--border-color);
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+
+.lookup-switcher-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.92rem;
+}
+
+.lookup-switcher-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.lookup-status-pill {
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.08);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.choice-chip.active .lookup-status-pill {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
 .pending-grid {
   display: grid;
   grid-template-columns: 1.32fr 0.88fr;
@@ -3930,11 +4050,11 @@ async function submitWaitlist(): Promise<void> {
   display: inline-block;
   margin-left: 6px;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(134, 239, 172, 0.22);
+  border-radius: 6px;
+  background: rgba(134, 239, 172, 0.18);
   color: #bbf7d0;
   font-size: 0.75rem;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .amount-right-group {
@@ -4178,6 +4298,16 @@ async function submitWaitlist(): Promise<void> {
   color: var(--text-muted);
 }
 
+.pending-wa-help {
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border-color);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 /* Waiting Verification & Rejected/Expired Card */
 .waiting-verification-card {
   padding: 28px;
@@ -4310,9 +4440,9 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .eip-attachment-link {
-  margin-left: 6px;
+  margin-left: 8px;
   color: var(--hero-red);
-  font-weight: 700;
+  font-weight: 600;
   text-decoration: underline;
 }
 
@@ -4339,7 +4469,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .bt-main {
-  padding: 22px 24px;
+  padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -4349,7 +4479,7 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 12px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border-color);
 }
@@ -4357,9 +4487,9 @@ async function submitWaitlist(): Promise<void> {
 .bt-brand {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   font-size: 0.78rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--hero-red);
 }
 
@@ -4497,7 +4627,7 @@ async function submitWaitlist(): Promise<void> {
 @media (max-width: 920px) {
   .bio-layout,
   .pending-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .buyer-fields-grid,
@@ -4517,7 +4647,7 @@ async function submitWaitlist(): Promise<void> {
 
 @media (max-width: 720px) {
   .boarding-ticket {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .bt-stub {
@@ -4552,7 +4682,7 @@ async function submitWaitlist(): Promise<void> {
   .wv-summary-grid {
     width: 100%;
     display: grid;
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
   }
 
@@ -4643,7 +4773,7 @@ async function submitWaitlist(): Promise<void> {
   }
 
   .stepper {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     padding: 12px;
   }
@@ -4657,7 +4787,7 @@ async function submitWaitlist(): Promise<void> {
   }
 
   .bt-info-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

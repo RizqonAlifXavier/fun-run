@@ -506,21 +506,25 @@ const allJerseySizes: JerseySize[] = [
 
 const jerseyRecap = computed(() => {
   const counts: Record<JerseySize, number> = {
-    XS: 0,
     S: 0,
     M: 0,
     L: 0,
     XL: 0,
-    XXL: 0,
+    '2XL': 0,
+    '3XL': 0,
     'Kids S': 0,
     'Kids M': 0,
     'Kids L': 0,
     'Kids XL': 0,
+    'Kids 2XL': 0,
   }
   for (const order of store.orders.value) {
     if (order.payment.status !== 'PAID') continue
     for (const p of order.participants) {
-      counts[p.jerseySize] = (counts[p.jerseySize] ?? 0) + 1
+      const normalized = (p.jerseySize as string) === 'XXL' ? '2XL' : p.jerseySize
+      if (normalized in counts) {
+        counts[normalized] = (counts[normalized] ?? 0) + 1
+      }
     }
   }
   return counts
@@ -2031,8 +2035,8 @@ function downloadCsv(): void {
   color: var(--hero-gold-ink);
   font-size: 0.75rem;
   font-weight: 600;
-  padding: 4px 10px;
-  border-radius: 999px;
+  padding: 4px 8px;
+  border-radius: 6px;
 }
 
 .admin-topbar-actions {
@@ -2072,11 +2076,22 @@ function downloadCsv(): void {
   gap: 14px;
 }
 
+.admin-head > div {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .admin-head-badges {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+}
+
+.admin-head-badges .badge {
+  max-width: 100%;
+  white-space: normal;
+  line-height: 1.3;
 }
 
 .admin-head h1 {
@@ -2113,19 +2128,19 @@ function downloadCsv(): void {
 }
 
 .sales-control-card {
-  padding: 18px 22px;
+  padding: 20px 24px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 16px;
   border-left: 4px solid var(--hero-red);
 }
 
 .sales-title-row {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   margin-bottom: 4px;
 }
 
@@ -2138,11 +2153,11 @@ function downloadCsv(): void {
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 .kpi-card {
-  padding: 16px 18px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -2172,7 +2187,7 @@ function downloadCsv(): void {
 .analytics-wrap {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .analytics-header-bar {
@@ -2193,14 +2208,14 @@ function downloadCsv(): void {
 .admin-charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 14px;
+  gap: 16px;
 }
 
 .chart-card {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .chart-card-head {
@@ -2233,8 +2248,8 @@ function downloadCsv(): void {
 
 .wave-bar-track {
   position: relative;
-  height: 10px;
-  border-radius: 999px;
+  height: 8px;
+  border-radius: 4px;
   background: var(--bg-muted);
   overflow: hidden;
 }
@@ -2245,7 +2260,7 @@ function downloadCsv(): void {
   top: 0;
   left: 0;
   bottom: 0;
-  border-radius: 999px;
+  border-radius: 4px;
 }
 
 .wave-bar-pending {
@@ -2258,8 +2273,8 @@ function downloadCsv(): void {
 
 .status-stacked-track {
   display: flex;
-  height: 14px;
-  border-radius: 999px;
+  height: 12px;
+  border-radius: 6px;
   overflow: hidden;
   background: var(--bg-muted);
 }
@@ -2343,22 +2358,22 @@ function downloadCsv(): void {
 
 .jersey-bar-row {
   display: grid;
-  grid-template-columns: 62px 1fr 34px;
+  grid-template-columns: 72px minmax(0, 1fr) 32px;
   align-items: center;
-  gap: 10px;
+  gap: 12px;
   font-size: 0.8rem;
 }
 
 .jersey-bar-track {
-  height: 9px;
-  border-radius: 999px;
+  height: 8px;
+  border-radius: 4px;
   background: var(--bg-muted);
   overflow: hidden;
 }
 
 .jersey-bar-fill {
   height: 100%;
-  border-radius: 999px;
+  border-radius: 4px;
   background: #0f766e;
 }
 
@@ -2912,7 +2927,7 @@ function downloadCsv(): void {
   .orc-body-grid,
   .proof-modal-grid,
   .admin-charts-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -2920,7 +2935,7 @@ function downloadCsv(): void {
   .kpi-grid,
   .tier-edit-grid,
   .cat-schedule-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .admin-page {

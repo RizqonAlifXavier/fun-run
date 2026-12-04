@@ -344,29 +344,19 @@ declare
   v_email text := lower(trim(coalesce(p_buyer_email, '')));
   v_phone text := public.normalize_id_phone(p_buyer_phone);
   v_row public.orders%rowtype;
-  v_in_pax jsonb;
-  v_in_email text;
-  v_in_phone text;
 begin
+  -- Aturan ticket war umum: hanya cegah 1 pemesan (email / WA kanonis sama) menahan lebih dari 1 slot PENDING_PROOF belum dibayar sekaligus.
+  -- Jika pesanan sebelumnya sudah upload bukti (WAITING_VERIFICATION) atau LUNAS (PAID), orang tua/pembeli boleh pesan lagi memakai nama, email, dan WA yang sama.
   for v_row in
     select *
     from public.orders o
     where (p_exclude_order_id is null or o.order_id <> p_exclude_order_id)
-      and (
-        o.payment_status in ('WAITING_VERIFICATION', 'PAID')
-        or (o.payment_status = 'PENDING_PROOF' and o.expires_at > p_now)
-      )
+      and o.payment_status = 'PENDING_PROOF'
+      and o.expires_at > p_now
     order by o.created_at desc
   loop
-    -- 1. Cek Pemesan (Email / No. Telepon kanonis) terhadap pemesan atau peserta pesanan lain
     if (v_email <> '' and lower(trim(coalesce(v_row.buyer_email, ''))) = v_email)
        or (length(v_phone) >= 9 and public.normalize_id_phone(v_row.buyer_phone) = v_phone)
-       or exists (
-         select 1
-         from jsonb_array_elements(coalesce(v_row.participants, '[]'::jsonb)) ep
-         where (v_email <> '' and trim(coalesce(ep->>'email', '')) <> '' and lower(trim(ep->>'email')) = v_email)
-            or (length(v_phone) >= 9 and length(public.normalize_id_phone(ep->>'phone')) >= 9 and public.normalize_id_phone(ep->>'phone') = v_phone)
-       )
     then
       conflict_order_id := v_row.order_id;
       conflict_status := v_row.payment_status;
@@ -375,29 +365,6 @@ begin
       return next;
       return;
     end if;
-
-    -- 2. Cek Email & No. Telepon setiap Peserta terhadap pesanan aktif/lunas lainnya (tidak memblokir berdasarkan nama/tgl lahir)
-    for v_in_pax in select * from jsonb_array_elements(coalesce(p_participants, '[]'::jsonb)) loop
-      v_in_email := lower(trim(coalesce(v_in_pax->>'email', '')));
-      v_in_phone := public.normalize_id_phone(v_in_pax->>'phone');
-
-      if (v_in_email <> '' and lower(trim(coalesce(v_row.buyer_email, ''))) = v_in_email)
-         or (length(v_in_phone) >= 9 and public.normalize_id_phone(v_row.buyer_phone) = v_in_phone)
-         or exists (
-           select 1
-           from jsonb_array_elements(coalesce(v_row.participants, '[]'::jsonb)) ep
-           where (v_in_email <> '' and trim(coalesce(ep->>'email', '')) <> '' and lower(trim(ep->>'email')) = v_in_email)
-              or (length(v_in_phone) >= 9 and length(public.normalize_id_phone(ep->>'phone')) >= 9 and public.normalize_id_phone(ep->>'phone') = v_in_phone)
-         )
-      then
-        conflict_order_id := v_row.order_id;
-        conflict_status := v_row.payment_status;
-        match_target := 'participant';
-        matched_name := coalesce(nullif(v_in_email, ''), v_in_phone);
-        return next;
-        return;
-      end if;
-    end loop;
   end loop;
 end;
 $$;
@@ -458,29 +425,12 @@ begin
     return jsonb_build_object('status', 'EXISTING_IDEMPOTENT', 'order', to_jsonb(v_existing));
   end if;
 
-  -- 2. Validate 1..4 tickets & unique contact email/phone within the same booking
+  -- 2. Validate 1..4 tickets per booking
   if v_total_qty < 1 or v_total_qty > 4 then
     return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Maksimal pembelian adalah 4 tiket per pemesanan.');
   end if;
 
-  for v_in_pax in select * from jsonb_array_elements(coalesce(p_payload->'participants', '[]'::jsonb)) loop
-    v_p_email := lower(trim(coalesce(v_in_pax->>'email', '')));
-    v_p_phone := public.normalize_id_phone(v_in_pax->>'phone');
-    if v_p_email <> '' then
-      if v_p_email = any(v_pax_emails) then
-        return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Terdapat email peserta ganda dalam satu pemesanan. Setiap tiket wajib memakai email berbeda.');
-      end if;
-      v_pax_emails := array_append(v_pax_emails, v_p_email);
-    end if;
-    if length(v_p_phone) >= 9 then
-      if v_p_phone = any(v_pax_phones) then
-        return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Terdapat nomor telepon peserta ganda dalam satu pemesanan. Setiap tiket wajib memakai nomor telepon berbeda.');
-      end if;
-      v_pax_phones := array_append(v_pax_phones, v_p_phone);
-    end if;
-  end loop;
-
-  -- 4. Duplicate biodata guard (Pemesan & Peserta terhubung, status PENDING_PROOF/WAITING_VERIFICATION/PAID)
+  -- 4. Guard against simultaneous UNPAID PENDING_PROOF hold hoarding by the same buyer contact
   select * into v_conflict
   from public.find_biodata_conflict_order(
     v_buyer_name,
@@ -686,10 +636,15 @@ set search_path = public
 as $$
 declare
   v_ord public.orders%rowtype;
+  v_sales_mode text := 'auto';
+  v_fr_mode text := 'auto';
+  v_kd_mode text := 'auto';
   v_fr_quota int;
   v_kd_quota int;
   v_fr_used int;
   v_kd_used int;
+  v_wave_quota int := 0;
+  v_wave_used int := 0;
   v_has_other_unverified boolean := false;
 begin
   perform 1 from public.race_categories order by id for update;
@@ -732,8 +687,19 @@ begin
   -- tanpa memblokir pembeli ketika file sah kebetulan identik atau berasal dari bank sama.
   -- (Param p_enforce_unique_proof dipertahankan demi kompatibilitas tanda tangan RPC.)
 
-  -- Late-upload grace check: if timer already elapsed, only rescue if no biodata conflict AND seats are free
+  -- Late-upload grace check: if timer already elapsed, only rescue if sales still open, no biodata conflict, AND category + wave seats are free
   if v_ord.payment_status = 'EXPIRED' or (v_ord.payment_status = 'PENDING_PROOF' and v_ord.expires_at <= p_now) then
+    select coalesce(sales_mode, 'auto') into v_sales_mode from public.event_settings where id = 1;
+    select coalesce(sales_mode, 'auto'), quota into v_fr_mode, v_fr_quota from public.race_categories where id = 'funrun';
+    select coalesce(sales_mode, 'auto'), quota into v_kd_mode, v_kd_quota from public.race_categories where id = 'kiddash';
+
+    if v_sales_mode in ('closed', 'coming_soon')
+       or (v_ord.funrun_qty > 0 and v_fr_mode = 'manual_closed')
+       or (v_ord.kiddash_qty > 0 and v_kd_mode = 'manual_closed') then
+      update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+      return jsonb_build_object('status', 'SALES_CLOSED_EXPIRED', 'order', to_jsonb(v_ord));
+    end if;
+
     select exists(
       select 1
       from public.find_biodata_conflict_order(
@@ -750,9 +716,6 @@ begin
       return jsonb_build_object('status', 'BUYER_HAS_UNVERIFIED_ORDER');
     end if;
 
-    select quota into v_fr_quota from public.race_categories where id = 'funrun';
-    select quota into v_kd_quota from public.race_categories where id = 'kiddash';
-
     select
       coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then funrun_qty else 0 end), 0)::int,
       coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then kiddash_qty else 0 end), 0)::int
@@ -764,6 +727,45 @@ begin
        or (v_ord.kiddash_qty > 0 and v_kd_used + v_ord.kiddash_qty > v_kd_quota) then
       update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
       return jsonb_build_object('status', 'EXPIRED_NO_QUOTA', 'order', to_jsonb(v_ord));
+    end if;
+
+    if v_ord.funrun_qty > 0
+       and coalesce(v_ord.is_giveaway, false) = false
+       and upper(coalesce(v_ord.promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2') then
+      select coalesce((t->>'waveQuota')::int, 0)
+      into v_wave_quota
+      from public.event_settings s,
+           jsonb_array_elements(coalesce(s.tiers, '[]'::jsonb)) t
+      where s.id = 1 and t->>'id' = v_ord.tier_id
+      limit 1;
+
+      if coalesce(v_wave_quota, 0) = 0 then
+        v_wave_quota := case v_ord.tier_id
+          when 'war-ticket' then 25
+          when 'early-bird' then 100
+          when 'presales' then 100
+          when 'normal' then 150
+          when 'normal-2' then 50
+          else 0
+        end;
+      end if;
+
+      if v_wave_quota > 0 then
+        select coalesce(sum(funrun_qty), 0)::int
+        into v_wave_used
+        from public.orders
+        where order_id <> v_ord.order_id
+          and tier_id = v_ord.tier_id
+          and coalesce(is_giveaway, false) = false
+          and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+          and funrun_qty > 0
+          and (payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now));
+
+        if v_wave_used + v_ord.funrun_qty > v_wave_quota then
+          update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+          return jsonb_build_object('status', 'EXPIRED_NO_QUOTA', 'order', to_jsonb(v_ord));
+        end if;
+      end if;
     end if;
   end if;
 

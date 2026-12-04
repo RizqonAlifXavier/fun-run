@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 
 const props = defineProps<{
@@ -8,11 +9,12 @@ const props = defineProps<{
 }>()
 
 const waDigits = DEFAULT_EVENT_INFO.supportWhatsapp.replace(/\D/g, '')
-const defaultText =
-  props.message ??
-  `Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya ingin bertanya mengenai jadwal dan pendaftaran acara di ${DEFAULT_EVENT_INFO.venue}.`
-
-const waHref = `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)}`
+const waHref = computed(() => {
+  const defaultText =
+    props.message ??
+    `Halo Admin ${DEFAULT_EVENT_INFO.brandName}, saya ingin bertanya mengenai jadwal dan pendaftaran acara di ${DEFAULT_EVENT_INFO.venue}.`
+  return `https://wa.me/${waDigits}?text=${encodeURIComponent(defaultText)}`
+})
 </script>
 
 <template>

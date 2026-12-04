@@ -154,6 +154,27 @@ function cleanBibName(val, fallback = '') {
   return src.slice(0, 14) || 'RUNNER'
 }
 
+const VALID_ADULT_JERSEY_SIZES = ['S', 'M', 'L', 'XL', '2XL', '3XL']
+const VALID_KIDS_JERSEY_SIZES = ['Kids S', 'Kids M', 'Kids L', 'Kids XL', 'Kids 2XL']
+
+function normalizeJerseySize(val, catId) {
+  const raw = cleanText(val, 24)
+  if (catId === 'kiddash') {
+    const upper = raw.toUpperCase().replace(/\s+/g, ' ').trim()
+    if (upper === 'KIDS S' || upper === 'S') return 'Kids S'
+    if (upper === 'KIDS M' || upper === 'M') return 'Kids M'
+    if (upper === 'KIDS L' || upper === 'L') return 'Kids L'
+    if (upper === 'KIDS XL' || upper === 'XL') return 'Kids XL'
+    if (upper === 'KIDS 2XL' || upper === 'KIDS XXL' || upper === '2XL' || upper === 'XXL') return 'Kids 2XL'
+    const matched = VALID_KIDS_JERSEY_SIZES.find((s) => s.toUpperCase() === upper)
+    return matched || 'Kids M'
+  }
+  const upper = raw.toUpperCase().replace(/^KIDS\s+/i, '').trim()
+  if (upper === 'XXL') return '2XL'
+  if (VALID_ADULT_JERSEY_SIZES.includes(upper)) return upper
+  return 'M'
+}
+
 function cleanEmail(val) {
   if (typeof val !== 'string') return ''
   return val.replace(CONTROL_CHARS_REGEX, '').trim().toLowerCase().slice(0, 120)
@@ -192,24 +213,7 @@ function buildDuplicateBiodataError(paymentStatus, matchTarget = 'buyer_contact'
       code: 'BUYER_HAS_UNVERIFIED_ORDER',
       status: 409,
       error:
-        matchTarget === 'buyer_contact'
-          ? 'Email atau No. WhatsApp ini masih memiliki pesanan yang sedang dikunci pembayaran. Silakan selesaikan pembayaran atau gunakan email & nomor HP lain.'
-          : matchedName
-            ? `Email atau nomor telepon "${matchedName}" sedang dikunci dalam pesanan yang menunggu pembayaran. Silakan selesaikan pembayaran atau gunakan kontak lain.`
-            : 'Email atau nomor telepon pemesan/peserta sedang dikunci dalam pesanan yang menunggu pembayaran.',
-    }
-  }
-  if (paymentStatus === 'WAITING_VERIFICATION') {
-    return {
-      ok: false,
-      code: 'BUYER_HAS_UNVERIFIED_ORDER',
-      status: 409,
-      error:
-        matchTarget === 'buyer_contact'
-          ? 'Email atau No. WhatsApp ini masih memiliki pesanan yang sedang menunggu verifikasi panitia. Pesanan baru dapat dibuat setelah verifikasi selesai.'
-          : matchedName
-            ? `Email atau nomor telepon "${matchedName}" masih berada pada pesanan yang sedang menunggu verifikasi panitia. Gunakan email & nomor telepon berbeda untuk menghindari double checkout.`
-            : 'Email atau nomor telepon pemesan/peserta masih berada pada pesanan yang sedang menunggu verifikasi panitia.',
+        'Email atau No. WhatsApp ini masih memiliki pesanan menunggu pembayaran QRIS (batas waktu 10 menit). Selesaikan pembayaran atau batalkan kunci slot sebelumnya sebelum membuat pesanan baru.',
     }
   }
   return {
@@ -217,81 +221,42 @@ function buildDuplicateBiodataError(paymentStatus, matchTarget = 'buyer_contact'
     code: 'DUPLICATE_BIODATA',
     status: 409,
     error: matchedName
-      ? `Email atau nomor telepon "${matchedName}" sudah terdaftar pada pesanan aktif atau telah lunas. Gunakan email dan nomor telepon berbeda untuk menghindari double checkout atau manipulasi tiket.`
-      : 'Email atau nomor telepon pemesan/peserta sudah terdaftar pada pesanan yang aktif atau telah lunas.',
+      ? `Email atau nomor telepon "${matchedName}" masih memiliki transaksi aktif yang belum diselesaikan.`
+      : 'Email atau nomor telepon pemesan masih memiliki transaksi aktif yang belum diselesaikan.',
   }
 }
 
-function matchOrderBiodata(orderRow, candidate) {
+/**
+ * Simple concert-style Ticket War rule:
+ * Only prevents the same buyer (email or canonical WA phone) from holding multiple UNPAID
+ * `PENDING_PROOF` locks simultaneously across different tabs/sessions.
+ * Once proof is uploaded (`WAITING_VERIFICATION`) or `PAID` (e.g., parent buying adult ticket first
+ * then buying Kids Dash for their child using the exact same name, email, and WA), repeat purchases
+ * are cleanly allowed.
+ */
+function findBiodataConflict(orders, candidate, nowMs, excludeOrderId = null) {
   const candBuyerEmail = cleanEmail(candidate.buyerEmail)
   const candBuyerPhone = cleanPhone(candidate.buyerPhone)
-  const candParticipants = Array.isArray(candidate.participants) ? candidate.participants : []
 
-  const exBuyerEmail = cleanEmail(orderRow.buyer_email)
-  const exBuyerPhone = cleanPhone(orderRow.buyer_phone)
-  const exParticipants = Array.isArray(orderRow.participants) ? orderRow.participants : []
-
-  const exEmails = new Set()
-  if (exBuyerEmail) exEmails.add(exBuyerEmail)
-  for (const ep of exParticipants) {
-    const e = cleanEmail(ep.email)
-    if (e) exEmails.add(e)
-  }
-
-  const exPhones = new Set()
-  if (exBuyerPhone.length >= 9) exPhones.add(exBuyerPhone)
-  for (const ep of exParticipants) {
-    const ph = cleanPhone(ep.phone)
-    if (ph.length >= 9) exPhones.add(ph)
-  }
-
-  // 1. Cek Pemesan (Email / No. Telepon) — unik meski nama atau tanggal lahir peserta sama
-  if ((candBuyerEmail && exEmails.has(candBuyerEmail)) || (candBuyerPhone.length >= 9 && exPhones.has(candBuyerPhone))) {
-    return {
-      paymentStatus: orderRow.payment_status,
-      matchTarget: 'buyer_contact',
-      matchedName: candBuyerEmail || candBuyerPhone,
-    }
-  }
-
-  // 2. Cek Email & No. Telepon setiap Peserta terhadap Email / No. Telepon pesanan aktif/lunas lainnya
-  for (const cp of candParticipants) {
-    const cpEmail = cleanEmail(cp.email)
-    const cpPhone = cleanPhone(cp.phone)
-    if (cpEmail && exEmails.has(cpEmail)) {
-      return {
-        paymentStatus: orderRow.payment_status,
-        matchTarget: 'participant',
-        matchedName: cpEmail,
-      }
-    }
-    if (cpPhone.length >= 9 && exPhones.has(cpPhone)) {
-      return {
-        paymentStatus: orderRow.payment_status,
-        matchTarget: 'participant',
-        matchedName: cpPhone,
-      }
-    }
-  }
-
-  return null
-}
-
-function findBiodataConflict(orders, candidate, nowMs, excludeOrderId = null) {
-  let paidConflict = null
   for (const row of orders) {
     if (excludeOrderId && row.order_id === excludeOrderId) continue
     const isUnexpiredPending = row.payment_status === 'PENDING_PROOF' && Date.parse(row.expires_at) > nowMs
-    const isWaiting = row.payment_status === 'WAITING_VERIFICATION'
-    const isPaid = row.payment_status === 'PAID'
-    if (!isUnexpiredPending && !isWaiting && !isPaid) continue
+    if (!isUnexpiredPending) continue
 
-    const match = matchOrderBiodata(row, candidate)
-    if (!match) continue
-    if (isUnexpiredPending || isWaiting) return match
-    if (!paidConflict) paidConflict = match
+    const exBuyerEmail = cleanEmail(row.buyer_email)
+    const exBuyerPhone = cleanPhone(row.buyer_phone)
+    if (
+      (candBuyerEmail && exBuyerEmail && candBuyerEmail === exBuyerEmail) ||
+      (candBuyerPhone.length >= 9 && exBuyerPhone.length >= 9 && candBuyerPhone === exBuyerPhone)
+    ) {
+      return {
+        paymentStatus: row.payment_status,
+        matchTarget: 'buyer_contact',
+        matchedName: candBuyerEmail || candBuyerPhone,
+      }
+    }
   }
-  return paidConflict
+  return null
 }
 
 function maskPhone(phone) {
@@ -821,11 +786,6 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
   let subtotal = 0
 
   const participants = []
-  const seenParticipantEmails = new Set()
-  const seenParticipantPhones = new Set()
-  const adultParticipantCount = rawPax.filter(
-    (x) => (x?.categoryId === 'kiddash' ? 'kiddash' : 'funrun') === 'funrun',
-  ).length
 
   for (let i = 0; i < rawPax.length; i++) {
     const p = rawPax[i] || {}
@@ -851,63 +811,21 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
 
     const pEmail = cleanEmail(p.email)
     const pPhone = cleanPhone(p.phone)
-    if (adultParticipantCount >= 2 && catId !== 'kiddash') {
-      if (!EMAIL_REGEX.test(pEmail)) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Email peserta #${i + 1} wajib diisi valid saat membeli lebih dari 1 tiket Umum 5K.`,
-        }
-      }
-      if (pPhone.length < 9 || pPhone.length > 15) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Nomor telepon / WhatsApp peserta #${i + 1} wajib diisi valid saat membeli lebih dari 1 tiket Umum 5K.`,
-        }
-      }
-    } else {
-      if (typeof p.email === 'string' && p.email.trim() && !EMAIL_REGEX.test(pEmail)) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Format email peserta #${i + 1} tidak valid.`,
-        }
-      }
-      if (typeof p.phone === 'string' && p.phone.trim() && (pPhone.length < 9 || pPhone.length > 15)) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Nomor telepon peserta #${i + 1} tidak valid.`,
-        }
+    if (typeof p.email === 'string' && p.email.trim() && !EMAIL_REGEX.test(pEmail)) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        status: 400,
+        error: `Format email peserta #${i + 1} tidak valid.`,
       }
     }
-
-    if (pEmail) {
-      if (seenParticipantEmails.has(pEmail)) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Email "${pEmail}" duplikat di dalam pesanan yang sama. Setiap pemegang tiket wajib memakai email berbeda untuk mencegah double checkout.`,
-        }
+    if (typeof p.phone === 'string' && p.phone.trim() && (pPhone.length < 9 || pPhone.length > 15)) {
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        status: 400,
+        error: `Nomor telepon peserta #${i + 1} tidak valid.`,
       }
-      seenParticipantEmails.add(pEmail)
-    }
-    if (pPhone.length >= 9) {
-      if (seenParticipantPhones.has(pPhone)) {
-        return {
-          ok: false,
-          code: 'VALIDATION_ERROR',
-          status: 400,
-          error: `Nomor telepon "${pPhone}" duplikat di dalam pesanan yang sama. Setiap pemegang tiket wajib memakai nomor telepon berbeda untuk mencegah double checkout.`,
-        }
-      }
-      seenParticipantPhones.add(pPhone)
     }
 
     const unitPrice = Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
@@ -926,7 +844,7 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       gender: p.gender === 'Perempuan' ? 'Perempuan' : 'Laki-laki',
       birthDate,
       bloodType: cleanText(p.bloodType, 16) || 'Tidak Tahu',
-      jerseySize: cleanText(p.jerseySize, 16) || (catId === 'kiddash' ? 'Kids M' : 'M'),
+      jerseySize: normalizeJerseySize(p.jerseySize, catId),
       emergencyName: cleanText(p.emergencyName || buyerName, 80),
       emergencyPhone: cleanPhone(p.emergencyPhone || buyerPhone),
       unitPrice,
@@ -1591,7 +1509,10 @@ export function createTicketStore(env = {}) {
           return { ok: false, status: 409, code: err.code, error: err.error }
         }
         if (rpcRes.status === 'EXPIRED_NO_QUOTA') {
-          return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan slot terakhir sudah diambil pembeli lain.' }
+          return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota gelombang/kategori sudah terisi pembeli lain.' }
+        }
+        if (rpcRes.status === 'SALES_CLOSED_EXPIRED') {
+          return { ok: false, status: 409, code: 'SALES_CLOSED', error: 'Batas waktu 10 menit telah habis dan periode penjualan tiket sudah ditutup.' }
         }
         return { ok: false, status: 404, error: 'Pesanan tidak ditemukan atau sudah tidak berlaku.' }
       }
@@ -1627,8 +1548,21 @@ export function createTicketStore(env = {}) {
           ? `${safeOrderSegment}-${String(row.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
           : storagePath
 
-        // Late-upload grace check
+        // Late-upload grace check (active holds <10m can still complete upload after close, expired holds must pass closed/biodata/category/wave checks)
         if (row.payment_status === 'EXPIRED' || (row.payment_status === 'PENDING_PROOF' && Date.parse(row.expires_at) <= nowMs)) {
+          const pricingNow = resolveServerPricing(mem.tiers, mem.salesMode, nowMs)
+          const frCat = mem.categories.find((c) => c.id === 'funrun')
+          const kdCat = mem.categories.find((c) => c.id === 'kiddash')
+          if (
+            mem.salesMode === 'closed' ||
+            mem.salesMode === 'coming_soon' ||
+            (row.funrun_qty > 0 && resolveServerCategoryStatus(frCat, mem.salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !== 'OPEN') ||
+            (row.kiddash_qty > 0 && resolveServerCategoryStatus(kdCat, mem.salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !== 'OPEN')
+          ) {
+            row.payment_status = 'EXPIRED'
+            row.updated_at = new Date(nowMs).toISOString()
+            return { ok: false, status: 409, code: 'SALES_CLOSED', error: 'Batas waktu 10 menit telah habis dan periode penjualan tiket sudah ditutup.' }
+          }
           const biodataConflict = findBiodataConflict(
             mem.orders,
             {
@@ -1655,6 +1589,28 @@ export function createTicketStore(env = {}) {
           if ((row.funrun_qty > 0 && row.funrun_qty > frAvail) || (row.kiddash_qty > 0 && row.kiddash_qty > kdAvail)) {
             row.payment_status = 'EXPIRED'
             return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota terakhir sudah diambil pembeli lain.' }
+          }
+          if (row.funrun_qty > 0 && !isReferralOrderRow(row)) {
+            const targetWave = mem.tiers.find((t) => t.id === row.tier_id)
+            const waveCap = Number(targetWave?.waveQuota) || 0
+            if (waveCap > 0) {
+              let waveUsedByOthers = 0
+              for (const other of mem.orders) {
+                if (other.order_id === row.order_id || isReferralOrderRow(other)) continue
+                if (other.tier_id !== row.tier_id || !(other.funrun_qty > 0)) continue
+                if (
+                  other.payment_status === 'WAITING_VERIFICATION' ||
+                  other.payment_status === 'PAID' ||
+                  (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)
+                ) {
+                  waveUsedByOthers += Number(other.funrun_qty) || 0
+                }
+              }
+              if (waveUsedByOthers + row.funrun_qty > waveCap) {
+                row.payment_status = 'EXPIRED'
+                return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota gelombang ini sudah diambil pembeli lain.' }
+              }
+            }
           }
         }
 
