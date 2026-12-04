@@ -91,7 +91,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Bagaimana metode pembayaran dan ketentuan pendaftaran peserta?',
-    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya tambahan). Setiap pesanan dibuatkan No. ID Pembayaran Unik di backend saat masuk tahap bayar (batas waktu 10 menit, upload bukti maksimal 1 kali). Pembeli dapat melakukan pemesanan lagi dengan nama, email, dan nomor WA yang sama (misalnya orang tua membeli tiket Umum 5K lalu membeli Kids Dash anak secara terpisah), selama tidak sedang menahan pesanan lain yang belum dibayar.',
+    a: 'Pembayaran hanya melalui QRIS Statis Resmi JTOWN dengan nominal pas (tanpa biaya tambahan). Setiap pesanan dibuatkan No. ID Pembayaran Unik di backend saat masuk tahap bayar (batas waktu 10 menit, upload bukti maksimal 1 kali). Setelah bukti diunggah, kuota aman terkunci dan diverifikasi panitia dengan estimasi 1x24 jam (tetap aman menunggu meski lebih dari 1x24 jam bila antrean padat). Pembeli dapat melakukan pemesanan lagi dengan nama, email, dan nomor WA yang sama (misalnya orang tua membeli tiket Umum 5K lalu membeli Kids Dash anak secara terpisah), selama tidak sedang menahan pesanan lain yang belum dibayar.',
   },
   {
     q: 'Apa syarat kesehatan peserta saat mengikuti lomba?',

@@ -352,6 +352,19 @@ const paymentRemainingMs = computed(() => {
   return Math.max(0, expiresMs - store.nowMs.value)
 })
 
+const waitingVerificationTiming = computed(() => {
+  const uploadedIso = createdOrder.value?.payment.proofUploadedAt
+  if (!uploadedIso) return null
+  const uploadedMs = Date.parse(uploadedIso)
+  if (!Number.isFinite(uploadedMs)) return null
+  const targetMs = uploadedMs + 86_400_000
+  return {
+    uploadedWib: `${formatDateTimeID(uploadedMs)} WIB`,
+    deadlineWib: `${formatDateTimeID(targetMs)} WIB`,
+    isOver24h: store.nowMs.value >= targetMs,
+  }
+})
+
 const canCancelCurrentHold = computed(() => {
   const ord = createdOrder.value
   if (!ord || ord.payment.status !== 'PENDING_PROOF') return false
@@ -439,7 +452,7 @@ onMounted(async () => {
       const status = serverOrder.payment.status
       const isUnexpiredPending =
         status === 'PENDING_PROOF' &&
-        new Date(serverOrder.payment.expiresAt).getTime() > Date.now()
+        new Date(serverOrder.payment.expiresAt).getTime() > store.nowMs.value
 
       if (
         status === 'PAID' ||
@@ -469,7 +482,7 @@ onMounted(async () => {
       // Offline fallback only for a genuinely active unexpired 10-minute hold
       const isUnexpiredPending =
         savedOrder.payment.status === 'PENDING_PROOF' &&
-        new Date(savedOrder.payment.expiresAt).getTime() > Date.now()
+        new Date(savedOrder.payment.expiresAt).getTime() > store.nowMs.value
       if (isUnexpiredPending) {
         activeOrderId.value = savedOrder.orderId || null
         lookedUpFallbackOrder.value = savedOrder
@@ -550,14 +563,50 @@ function adjustCategoryCount(catId: RaceCategoryId, delta: number): void {
   submitError.value = ''
 }
 
+function hasTypedBiodataForCategory(catId: RaceCategoryId): boolean {
+  return participants.value.some(
+    (p) =>
+      (p.categoryId ?? 'funrun') === catId &&
+      (p.fullName.trim().length > 0 ||
+        p.emergencyName.trim().length > 0 ||
+        p.emergencyPhone.trim().length > 0),
+  )
+}
+
 watch(
   () => [
     store.getCategorySalesStatus('funrun'),
     store.getCategorySalesStatus('kiddash'),
   ],
-  ([frStatus, kdStatus]) => {
-    if (frStatus !== 'OPEN' && ticketCounts.funrun > 0) ticketCounts.funrun = 0
-    if (kdStatus !== 'OPEN' && ticketCounts.kiddash > 0) ticketCounts.kiddash = 0
+  ([frStatus, kdStatus], prev) => {
+    if (frStatus !== 'OPEN' && ticketCounts.funrun > 0 && !hasTypedBiodataForCategory('funrun')) {
+      ticketCounts.funrun = 0
+    }
+    if (kdStatus !== 'OPEN' && ticketCounts.kiddash > 0 && !hasTypedBiodataForCategory('kiddash')) {
+      ticketCounts.kiddash = 0
+    }
+
+    // When a category transitions into OPEN (e.g. 21:00 launch or 00:00 Early Bird II rollover),
+    // immediately sync live quotas and auto-select 1 ticket if the buyer hasn't chosen any yet.
+    const frOpened = Boolean(prev && prev[0] !== 'OPEN' && frStatus === 'OPEN')
+    const kdOpened = Boolean(prev && prev[1] !== 'OPEN' && kdStatus === 'OPEN')
+    if (
+      (frOpened || kdOpened) &&
+      step.value === 1 &&
+      !createdOrder.value
+    ) {
+      void store.refreshPublicState()
+      if (ticketCounts.funrun === 0 && ticketCounts.kiddash === 0) {
+        const preferKd = store.preselectedCategoryId.value === 'kiddash'
+        if ((preferKd || kdOpened) && kdStatus === 'OPEN' && store.getAvailableQuota('kiddash') > 0 && !(frOpened && !preferKd)) {
+          ticketCounts.kiddash = 1
+        } else if (frStatus === 'OPEN' && store.getAvailableQuota('funrun') > 0) {
+          ticketCounts.funrun = 1
+        } else if (kdStatus === 'OPEN' && store.getAvailableQuota('kiddash') > 0) {
+          ticketCounts.kiddash = 1
+        }
+      }
+    }
   },
   { immediate: true },
 )
@@ -581,6 +630,13 @@ function validateBookingAndParticipants(): boolean {
     fieldErrors.tickets = 'Pilih minimal 1 tiket (Umum 5K atau Kids Dash 1K).'
   } else if (totalTickets.value > MAX_TICKETS_PER_ORDER) {
     fieldErrors.tickets = `Maksimal pembelian adalah ${MAX_TICKETS_PER_ORDER} tiket per pemesanan.`
+  } else if (ticketCounts.funrun > 0 && store.getCategorySalesStatus('funrun') !== 'OPEN') {
+    fieldErrors.tickets =
+      store.getCategorySalesStatus('funrun') === 'COMING_SOON'
+        ? 'Umum 5K sedang jeda pergantian gelombang menuju 00.00 WIB — biodata Anda tetap aman, silakan lanjutkan sesaat lagi.'
+        : 'Penjualan Umum 5K gelombang ini sudah ditutup / Sold Out. Kurangi tiket Umum 5K untuk melanjutkan.'
+  } else if (ticketCounts.kiddash > 0 && store.getCategorySalesStatus('kiddash') !== 'OPEN') {
+    fieldErrors.tickets = 'Penjualan Kids Dash 1K saat ini belum dibuka atau sudah ditutup.'
   }
 
   buyerContact.fullName = sanitizeText(buyerContact.fullName, 80)
@@ -666,6 +722,8 @@ async function submitAndLockSeats(): Promise<void> {
       waiverAccepted: waiverAccepted.value,
       preferredMethod: 'qris_statis',
       idempotencyKey: checkoutIdempotencyKey.value,
+      expectedTierId: activeTier.value.id,
+      expectedTotalAmount: subtotal.value,
     })
 
     activeOrderId.value = result.order.orderId
@@ -1313,7 +1371,8 @@ async function submitWaitlist(): Promise<void> {
               <p class="field-hint">
                 Pengiriman bukti bayar <strong>hanya dapat dilakukan 1 kali</strong> untuk pesanan
                 ini agar tidak terjadi duplikasi. Pastikan nominal transfer dan nama merchant
-                <strong>JTOWN</strong> terlihat jelas pada screenshot.
+                <strong>JTOWN</strong> terlihat jelas pada screenshot. Setelah terkirim, kuota
+                terkunci aman &amp; verifikasi panitia berestimasi <strong>1x24 jam</strong>.
               </p>
 
               <div class="proof-dropzone" :class="{ 'has-preview': Boolean(proofPreviewUrl) }">
@@ -1457,9 +1516,10 @@ async function submitWaitlist(): Promise<void> {
             </h2>
             <p class="field-hint">
               Timer 10 menit telah dihentikan. Kuota <strong>{{ createdOrder.participants.length }} tiket</strong>
-              Anda tidak akan terbeli orang lain. Proses verifikasi panitia berlangsung
-              <strong>maksimal 1x24 jam</strong>; begitu disetujui, nomor BIB &amp; E-Ticket resmi
-              akan langsung dikirim otomatis ke
+              Anda aman terkunci dan tidak akan terbeli orang lain. Proses verifikasi panitia berestimasi
+              <strong>1x24 jam</strong> (jika antrean padat dan membutuhkan waktu lebih dari 1x24 jam,
+              pesanan Anda tetap aman menunggu dan tidak hangus). Begitu disetujui, nomor BIB &amp;
+              E-Ticket resmi langsung dikirim otomatis ke
               <strong>{{ createdOrder.buyer.email }}</strong> dan halaman ini otomatis diperbarui.
             </p>
           </div>
@@ -1486,12 +1546,19 @@ async function submitWaitlist(): Promise<void> {
             <div class="wv-stat">
               <small>Waktu Upload Bukti</small>
               <strong class="mono">
-                {{
-                  createdOrder.payment.proofUploadedAt
-                    ? formatDateTimeID(createdOrder.payment.proofUploadedAt)
-                    : '-'
-                }}
+                {{ waitingVerificationTiming ? waitingVerificationTiming.uploadedWib : '-' }}
               </strong>
+              <span
+                v-if="waitingVerificationTiming"
+                class="field-hint"
+                :class="{ mono: !waitingVerificationTiming.isOver24h }"
+              >
+                {{
+                  waitingVerificationTiming.isOver24h
+                    ? 'Lebih dari 1x24 jam (antrean padat) · kuota Anda tetap aman terkunci menunggu persetujuan.'
+                    : `Estimasi 1x24j: s/d ${waitingVerificationTiming.deadlineWib}`
+                }}
+              </span>
             </div>
           </div>
 
@@ -1671,7 +1738,7 @@ async function submitWaitlist(): Promise<void> {
                   <strong>Kepada:</strong>
                   {{ createdOrder.eticket?.recipientEmail ?? createdOrder.buyer.email }}
                   <span v-if="createdOrder.eticket?.sentAt" class="mono">
-                    &middot; {{ formatDateTimeID(createdOrder.eticket.sentAt) }}
+                    &middot; {{ formatDateTimeID(createdOrder.eticket.sentAt) }} WIB
                   </span>
                 </div>
                 <div>

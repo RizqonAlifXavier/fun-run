@@ -11,25 +11,42 @@ export function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
 
+const WIB_OFFSET_MS = 7 * 60 * 60 * 1000
+
+/** Returns a Date shifted by +07:00 so `getUTC*` fields yield Jakarta WIB wall-clock values. */
+function toWibShiftedDate(epochMs: number): Date {
+  return new Date(epochMs + WIB_OFFSET_MS)
+}
+
 /**
- * Formats a Date into `YYYY-MM-DDTHH:mm` in local browser timezone
- * so `<input type="datetime-local">` binds cleanly.
+ * Formats a Date into `YYYY-MM-DDTHH:mm` in WIB (+07:00)
+ * so `<input type="datetime-local">` binds cleanly across timezones.
  */
 export function toLocalDateTimeInput(date: Date): string {
-  const year = date.getFullYear()
-  const month = pad2(date.getMonth() + 1)
-  const day = pad2(date.getDate())
-  const hours = pad2(date.getHours())
-  const minutes = pad2(date.getMinutes())
+  const wib = toWibShiftedDate(date.getTime())
+  const year = wib.getUTCFullYear()
+  const month = pad2(wib.getUTCMonth() + 1)
+  const day = pad2(wib.getUTCDate())
+  const hours = pad2(wib.getUTCHours())
+  const minutes = pad2(wib.getUTCMinutes())
   return `${year}-${month}-${day}T${hours}:${minutes}`
 }
 
 /**
- * Parses `YYYY-MM-DDTHH:mm` (or ISO string) into epoch milliseconds.
+ * Parses `YYYY-MM-DDTHH:mm` (or ISO string) into epoch milliseconds,
+ * always anchoring bare event schedule strings to WIB (+07:00) so buyers across
+ * WITA/WIT/overseas timezones see identical countdowns and rollover times as the server.
  */
 export function parseLocalDateTime(value: string): number {
   const trimmed = String(value ?? '').trim()
   if (!trimmed) return 0
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(trimmed)) {
+    const wibParsed = Date.parse(`${trimmed}:00+07:00`)
+    if (!Number.isNaN(wibParsed)) return wibParsed
+  } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(trimmed)) {
+    const wibParsed = Date.parse(`${trimmed}+07:00`)
+    if (!Number.isNaN(wibParsed)) return wibParsed
+  }
   const parsed = new Date(trimmed).getTime()
   return Number.isNaN(parsed) ? 0 : parsed
 }
@@ -276,35 +293,40 @@ export function formatWaveShortPeriod(tier: PricingTier): string {
 
   const isMidnightEnd = String(tier.endAt ?? '').trim().endsWith('T00:00')
   const adjEndMs = isMidnightEnd ? rawEndMs - 60_000 : rawEndMs
-  const startDate = new Date(startMs)
-  const endDate = new Date(adjEndMs)
+  const startWib = toWibShiftedDate(startMs)
+  const endWib = toWibShiftedDate(adjEndMs)
 
   const sameDay =
-    startDate.getFullYear() === endDate.getFullYear() &&
-    startDate.getMonth() === endDate.getMonth() &&
-    startDate.getDate() === endDate.getDate()
+    startWib.getUTCFullYear() === endWib.getUTCFullYear() &&
+    startWib.getUTCMonth() === endWib.getUTCMonth() &&
+    startWib.getUTCDate() === endWib.getUTCDate()
 
-  const dayMonthFmt = new Intl.DateTimeFormat('id-ID', { day: '2-digit', month: 'short' })
+  const dayMonthFmt = new Intl.DateTimeFormat('id-ID', {
+    day: '2-digit',
+    month: 'short',
+    timeZone: 'Asia/Jakarta',
+  })
   if (sameDay) {
-    const startClock = `${pad2(startDate.getHours())}.${pad2(startDate.getMinutes())}`
+    const startClock = `${pad2(startWib.getUTCHours())}.${pad2(startWib.getUTCMinutes())}`
     const endClock = isMidnightEnd
       ? '24.00'
-      : `${pad2(endDate.getHours())}.${pad2(endDate.getMinutes())}`
-    return `${dayMonthFmt.format(startDate)}, ${startClock}–${endClock} WIB`
+      : `${pad2(endWib.getUTCHours())}.${pad2(endWib.getUTCMinutes())}`
+    return `${dayMonthFmt.format(new Date(startMs))}, ${startClock}–${endClock} WIB`
   }
 
   const sameMonth =
-    startDate.getFullYear() === endDate.getFullYear() &&
-    startDate.getMonth() === endDate.getMonth()
+    startWib.getUTCFullYear() === endWib.getUTCFullYear() &&
+    startWib.getUTCMonth() === endWib.getUTCMonth()
   if (sameMonth) {
     const monthYear = new Intl.DateTimeFormat('id-ID', {
       month: 'short',
       year: 'numeric',
-    }).format(endDate)
-    return `${pad2(startDate.getDate())}–${pad2(endDate.getDate())} ${monthYear}`
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date(adjEndMs))
+    return `${pad2(startWib.getUTCDate())}–${pad2(endWib.getUTCDate())} ${monthYear}`
   }
 
-  return `${dayMonthFmt.format(startDate)}–${dayMonthFmt.format(endDate)}`
+  return `${dayMonthFmt.format(new Date(startMs))}–${dayMonthFmt.format(new Date(adjEndMs))}`
 }
 
 export interface CategoryCountdownMeta {
@@ -402,27 +424,29 @@ export function formatCountdown(ms: number): string {
 }
 
 export function formatDateTimeID(value: string | number): string {
-  const date = typeof value === 'number' ? new Date(value) : new Date(value)
-  if (Number.isNaN(date.getTime())) return '-'
+  const ms = typeof value === 'number' ? value : parseLocalDateTime(value)
+  if (!ms || Number.isNaN(ms)) return '-'
   return new Intl.DateTimeFormat('id-ID', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  }).format(date)
+    timeZone: 'Asia/Jakarta',
+  }).format(new Date(ms))
 }
 
 export function formatTierEndID(value: string): string {
   const str = String(value ?? '').trim()
   if (str.endsWith('T00:00')) {
-    const ms = new Date(str).getTime()
-    if (!Number.isNaN(ms)) {
+    const ms = parseLocalDateTime(str)
+    if (ms > 0) {
       const prevDay = new Date(ms - 60_000)
       const dateLabel = new Intl.DateTimeFormat('id-ID', {
         day: '2-digit',
         month: 'short',
         year: 'numeric',
+        timeZone: 'Asia/Jakarta',
       }).format(prevDay)
       return `${dateLabel}, 24.00`
     }
@@ -431,9 +455,10 @@ export function formatTierEndID(value: string): string {
 }
 
 export function formatTimeOnlyID(value: string | number): string {
-  const date = typeof value === 'number' ? new Date(value) : new Date(value)
-  if (Number.isNaN(date.getTime())) return '--:--'
-  return `${pad2(date.getHours())}:${pad2(date.getMinutes())} WIB`
+  const ms = typeof value === 'number' ? value : parseLocalDateTime(value)
+  if (!ms || Number.isNaN(ms)) return '--:--'
+  const wib = toWibShiftedDate(ms)
+  return `${pad2(wib.getUTCHours())}:${pad2(wib.getUTCMinutes())} WIB`
 }
 
 export function escapeCsvCell(val: unknown): string {

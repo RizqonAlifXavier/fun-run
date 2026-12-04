@@ -22,6 +22,7 @@ import {
   MAX_TICKETS_PER_ORDER,
   OFFICIAL_QRIS_IMAGE_URL,
   OFFICIAL_QRIS_SHA256,
+  resolveServerCategoryStatus,
   resolveServerPricing,
 } from '../server/ticketStoreCore.mjs'
 import { createDefaultTiers, DEFAULT_CATEGORIES } from '@/data/defaultConfig'
@@ -31,7 +32,12 @@ import {
   exportParticipantsBiodataXlsx,
   exportPaymentsRecapXlsx,
 } from '@/utils/excelExport'
-import { resolveActiveTier } from '@/utils/pricing'
+import {
+  getTierStatus,
+  parseLocalDateTime,
+  resolveActiveTier,
+  resolveCategorySalesStatus,
+} from '@/utils/pricing'
 
 const VALID_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
 
@@ -487,9 +493,11 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
   })
 
   it('5. Server pricing/sales status resolves identically to the browser at tier boundaries, gaps, before-first and after-last', () => {
-    process.env.TZ = 'Asia/Jakarta'
     const tiers = createDefaultTiers()
     const wib = (local: string) => Date.parse(`${local}:00+07:00`)
+    // Must parse bare WIB schedule timestamps consistently regardless of browser/OS local timezone
+    assert.equal(parseLocalDateTime('2026-12-05T21:00'), wib('2026-12-05T21:00'))
+    assert.equal(parseLocalDateTime('2027-01-10T23:59'), wib('2027-01-10T23:59'))
     const deriveSalesStatus = (
       mode: 'auto' | 'open' | 'coming_soon' | 'closed',
       browserPhase: 'COMING_SOON' | 'OPEN' | 'ENDED',
@@ -863,6 +871,48 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       ADMIN_PIN: 'VercelPin#2027',
       ADMIN_SESSION_SECRET: 'vercel-secret-minimum-32-characters!!',
     }
+    // Using a sb_publishable_ client key on server must also be refused cleanly as misconfigured (503)
+    const vercelPublishableMistakeEnv = {
+      ...vercelNoSupabaseEnv,
+      SUPABASE_URL: 'https://ieejmjpfcnvhzeqzmbvx.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'sb_publishable_dummy_key_must_fail_123456',
+    }
+    const pubMistakeRes = await handleTicketsPost(
+      new Request('https://funrun.vercel.app/api/tickets', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          host: 'funrun.vercel.app',
+          origin: 'https://funrun.vercel.app',
+        },
+        body: JSON.stringify({ action: 'waitlist', name: 'Test', email: 't@jtown.id', phone: '081200001111' }),
+      }),
+      vercelPublishableMistakeEnv,
+    )
+    assert.equal(pubMistakeRes.status, 503)
+
+    // Verify new Supabase `sb_secret_...` key sends `apikey` header WITHOUT `Authorization: Bearer` (to avoid 401 JWT parse failure)
+    const origFetch = globalThis.fetch
+    let capturedHeaders: Record<string, string> | undefined
+    globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      capturedHeaders = (init?.headers as Record<string, string>) || {}
+      return new Response(
+        JSON.stringify({ salesMode: 'auto', tiers: [], categories: [], waveStats: {}, giveaway: { usedSlots: 0 } }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as typeof fetch
+    try {
+      const sbSecretStore = createTicketStore({
+        SUPABASE_URL: 'https://ieejmjpfcnvhzeqzmbvx.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_secret_unit_test_dummy_key_1234567890',
+      })
+      await sbSecretStore.getPublicState()
+      assert.equal(capturedHeaders?.apikey, 'sb_secret_unit_test_dummy_key_1234567890')
+      assert.equal(capturedHeaders?.Authorization, undefined)
+    } finally {
+      globalThis.fetch = origFetch
+    }
+
     const pubCacheRes = await handleTicketsGet(
       new Request('https://funrun.vercel.app/api/tickets'),
       vercelNoSupabaseEnv,
@@ -2661,6 +2711,609 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     if (!expiredGraceAfterClose.ok) {
       assert.equal(expiredGraceAfterClose.status, 409)
       assert.equal(expiredGraceAfterClose.code, 'SALES_CLOSED')
+    }
+  })
+
+  it('15. Protects 00:00 WIB wave price transitions, active holds crossing midnight, 24h admin verification SLA, and Vercel serverNowMs sync', async () => {
+    // Verify Vercel /api/tickets returns serverNowMs and expires CDN edge cache cleanly at wave boundaries (no stale-while-revalidate)
+    const vercelGet = await handleTicketsGet(
+      new Request('https://jtown-run.vercel.app/api/tickets'),
+      {
+        VERCEL: '1',
+        SUPABASE_URL: 'https://ieejmjpfcnvhzeqzmbvx.supabase.co',
+        SUPABASE_SERVICE_ROLE_KEY: 'sb_publishable_wrong',
+      },
+    )
+    assert.equal(vercelGet.headers.get('cache-control'), 'public, max-age=0, s-maxage=2')
+    const getBody = (await vercelGet.json()) as { ok?: boolean; serverNowMs?: number }
+    assert.equal(getBody.ok, true)
+    assert.equal(typeof getBody.serverNowMs, 'number')
+
+    const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    const tBeforeMidnight = Date.parse('2026-12-05T23:55:00+07:00')
+    const tAfterMidnightUpload = Date.parse('2026-12-06T00:02:00+07:00')
+    const t23HoursLaterApprove = Date.parse('2026-12-06T23:05:00+07:00')
+
+    // 1. Buyer reserves Early Bird I (Rp 135.000) at 23:55 WIB (hold valid until 00:05 WIB)
+    const holdPreMidnight = await store.reserveOrder(
+      {
+        idempotencyKey: 'MIDNIGHT-EB1-01',
+        expectedTierId: 'war-ticket',
+        expectedTotalAmount: 135000,
+        buyer: { fullName: 'Rani Papua', email: 'rani.wit@test.id', phone: '081277770001' },
+        participants: [
+          {
+            fullName: 'Rani Papua',
+            bibName: 'RANI',
+            categoryId: 'funrun',
+            gender: 'Perempuan',
+            birthDate: '1997-04-12',
+            bloodType: 'B',
+            jerseySize: 'M',
+            emergencyName: 'Keluarga Rani',
+            emergencyPhone: '081277770099',
+          },
+        ],
+      },
+      tBeforeMidnight,
+    )
+    assert.equal(holdPreMidnight.ok, true)
+    if (!holdPreMidnight.ok) throw new Error('expected holdPreMidnight ok')
+    assert.equal(holdPreMidnight.order.tierId, 'war-ticket')
+    assert.equal(holdPreMidnight.order.totalAmount, 135000)
+
+    // 2. Clock crosses 00:00:00 WIB into Early Bird II (Rp 155.000): buyer still viewing Rp 135.000 gets explicit 409 guard instead of silent price hike
+    const tJustAfterMidnight = Date.parse('2026-12-06T00:00:00+07:00')
+    const priceJumpBlocked = await store.reserveOrder(
+      {
+        idempotencyKey: 'MIDNIGHT-JUMP-BLOCK',
+        expectedTierId: 'war-ticket',
+        expectedTotalAmount: 135000,
+        buyer: { fullName: 'Andi Makassar', email: 'andi.wita@test.id', phone: '081277770002' },
+        participants: [
+          {
+            fullName: 'Andi Makassar',
+            bibName: 'ANDI',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1994-08-18',
+            bloodType: 'O',
+            jerseySize: 'L',
+            emergencyName: 'Ibu Andi',
+            emergencyPhone: '081277770098',
+          },
+        ],
+      },
+      tJustAfterMidnight,
+    )
+    assert.equal(priceJumpBlocked.ok, false)
+    if (!priceJumpBlocked.ok) {
+      assert.equal(priceJumpBlocked.status, 409)
+      assert.equal(priceJumpBlocked.code, 'WAVE_PRICE_CHANGED')
+    }
+
+    // Confirming with refreshed Early Bird II price succeeds cleanly
+    const eb2Accepted = await store.reserveOrder(
+      {
+        idempotencyKey: 'MIDNIGHT-JUMP-RETRY',
+        expectedTierId: 'early-bird',
+        expectedTotalAmount: 155000,
+        buyer: { fullName: 'Andi Makassar', email: 'andi.wita@test.id', phone: '081277770002' },
+        participants: [
+          {
+            fullName: 'Andi Makassar',
+            bibName: 'ANDI',
+            categoryId: 'funrun',
+            gender: 'Laki-laki',
+            birthDate: '1994-08-18',
+            bloodType: 'O',
+            jerseySize: 'L',
+            emergencyName: 'Ibu Andi',
+            emergencyPhone: '081277770098',
+          },
+        ],
+      },
+      tJustAfterMidnight + 2000,
+    )
+    assert.equal(eb2Accepted.ok, true)
+    if (!eb2Accepted.ok) throw new Error('expected eb2Accepted ok')
+    assert.equal(eb2Accepted.order.tierId, 'early-bird')
+    assert.equal(eb2Accepted.order.totalAmount, 155000)
+
+    // 3. Rani uploads proof at 00:02:00 WIB (across midnight rollover, within her 10m hold) -> locks at locked Rp 135.000
+    const uploadedAfterMidnight = await store.submitPaymentProof(
+      {
+        orderId: holdPreMidnight.order.orderId,
+        bookingCode: holdPreMidnight.order.bookingCode,
+        paymentUniqueId: holdPreMidnight.order.paymentUniqueId,
+        senderName: 'Rani Papua QRIS',
+        imageBuffer: VALID_PNG,
+      },
+      tAfterMidnightUpload,
+    )
+    assert.equal(uploadedAfterMidnight.ok, true)
+    if (!uploadedAfterMidnight.ok) throw new Error('expected uploadedAfterMidnight ok')
+    assert.equal(uploadedAfterMidnight.order.payment.status, 'WAITING_VERIFICATION')
+    assert.equal(uploadedAfterMidnight.order.totalAmount, 135000)
+
+    // 4. 23 hours later AND even 72 hours (> 1x24h) later: sweep_expired_orders cleans unpaid holds,
+    //    yet WAITING_VERIFICATION stays safely locked beyond 24h without expiring and Admin can still approve!
+    const snap23h = await store.getAdminSnapshot(t23HoursLaterApprove)
+    const raniInSnap = snap23h.orders.find((o) => o.orderId === holdPreMidnight.order.orderId)
+    assert.equal(raniInSnap?.payment.status, 'WAITING_VERIFICATION')
+    const andiInSnap = snap23h.orders.find((o) => o.orderId === eb2Accepted.order.orderId)
+    assert.equal(andiInSnap?.payment.status, 'EXPIRED')
+
+    const t72HoursLater = tAfterMidnightUpload + 72 * 3_600_000
+    const snap72h = await store.getAdminSnapshot(t72HoursLater)
+    const raniAt72h = snap72h.orders.find((o) => o.orderId === holdPreMidnight.order.orderId)
+    assert.equal(raniAt72h?.payment.status, 'WAITING_VERIFICATION')
+
+    const approvedAfter72h = await store.adminReviewOrder(
+      { orderId: holdPreMidnight.order.orderId, decision: 'APPROVE' },
+      t72HoursLater + 1000,
+    )
+    assert.equal(approvedAfter72h.ok, true)
+    if (!approvedAfter72h.ok) throw new Error('expected approvedAfter72h ok')
+    assert.equal(approvedAfter72h.order.payment.status, 'PAID')
+    assert.equal(approvedAfter72h.order.totalAmount, 135000)
+    assert.equal(approvedAfter72h.order.participants[0]?.assignedBibNumber, 'FR-1001')
+  })
+
+  it('16. Strictly isolates quota across all 5 period transitions (no carry-over leakage or expired resurrection) and auto-opens each wave on schedule even when prior waves sold out 100%', async () => {
+    const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    let seq = 0
+    const buildAdults = (count: number) => {
+      seq += 1
+      const id = seq
+      return {
+        idempotencyKey: `WAVE-ISO-${id}`,
+        buyer: {
+          fullName: `Buyer Wave ${id}`,
+          email: `wave.buyer.${id}@test.id`,
+          phone: `0815${String(id).padStart(8, '0')}`,
+        },
+        participants: Array.from({ length: count }, (_, idx) => ({
+          fullName: `Runner W${id}P${idx}`,
+          bibName: `RW${id}P${idx}`.slice(0, 14),
+          categoryId: 'funrun' as const,
+          email: `r.${id}.${idx}@test.id`,
+          phone: `0816${String(id * 10 + idx).padStart(8, '0')}`,
+          gender: 'Laki-laki' as const,
+          birthDate: '1994-06-15',
+          bloodType: 'O',
+          jerseySize: 'L',
+          emergencyName: 'Wali Wave',
+          emergencyPhone: '081199990000',
+        })),
+      }
+    }
+
+    const buyAndSubmitBatch = async (
+      totalSeats: number,
+      atMs: number,
+      expectedTierId: string,
+      expectedPrice: number,
+    ) => {
+      let remaining = totalSeats
+      while (remaining > 0) {
+        const batch = Math.min(4, remaining)
+        const r = await store.reserveOrder(buildAdults(batch), atMs)
+        assert.equal(r.ok, true, `expected reserve batch=${batch} in ${expectedTierId}`)
+        if (!r.ok) throw new Error(r.error)
+        assert.equal(r.order.tierId, expectedTierId)
+        assert.equal(r.order.unitPrice, expectedPrice)
+        assert.equal(r.order.totalAmount, expectedPrice * batch)
+        const up = await store.submitPaymentProof(
+          {
+            orderId: r.order.orderId,
+            bookingCode: r.order.bookingCode,
+            paymentUniqueId: r.order.paymentUniqueId,
+            senderName: `Sender ${r.order.bookingCode}`,
+            imageBuffer: VALID_PNG,
+          },
+          atMs + 1000,
+        )
+        assert.equal(up.ok, true, `expected upload in ${expectedTierId}`)
+        remaining -= batch
+      }
+    }
+
+    // --- PERIODE 1: Early Bird I (war-ticket, 25 slots, Rp 135.000) ---
+    const eb1Start = Date.parse('2026-12-05T21:00:00+07:00')
+    await buyAndSubmitBatch(20, eb1Start + 60_000, 'war-ticket', 135000)
+
+    // Buyer holds 1 slot at 23:45 WIB -> EXPIRES at 23:55 WIB without uploading!
+    const eb1WillExpireAt2355 = await store.reserveOrder(
+      buildAdults(1),
+      Date.parse('2026-12-05T23:45:00+07:00'),
+    )
+    assert.equal(eb1WillExpireAt2355.ok, true)
+    if (!eb1WillExpireAt2355.ok) throw new Error('expected eb1WillExpireAt2355')
+
+    // Last 5 buyers hold at 23:55 WIB (across 00:00 midnight rollover!) -> reaches 25/25 of EB1
+    await store.getPublicState(Date.parse('2026-12-05T23:55:00+07:00'), { bypassCache: true })
+    const eb1CarryOver1 = await store.reserveOrder(buildAdults(4), Date.parse('2026-12-05T23:55:00+07:00'))
+    const eb1CarryOver2 = await store.reserveOrder(buildAdults(1), Date.parse('2026-12-05T23:55:30+07:00'))
+    assert.equal(eb1CarryOver1.ok, true)
+    assert.equal(eb1CarryOver2.ok, true)
+    if (!eb1CarryOver1.ok || !eb1CarryOver2.ok) throw new Error('expected EB1 carry-over holds')
+
+    // 26th slot in EB1 before midnight MUST be blocked
+    const eb1Overflow = await store.reserveOrder(buildAdults(1), Date.parse('2026-12-05T23:56:00+07:00'))
+    assert.equal(eb1Overflow.ok, false)
+    if (!eb1Overflow.ok) assert.equal(eb1Overflow.code, 'HELD_BY_OTHERS')
+
+    // --- TRANSITION 1 -> 2 AT 2026-12-06T00:00:00+07:00 (Early Bird II, 100 slots, Rp 155.000) ---
+    const eb2Start = Date.parse('2026-12-06T00:00:00+07:00')
+    // Expired 23:45 EB1 hold MUST NOT resurrect at 00:01 WIB after EB1 already ended
+    const expiredEb1Blocked = await store.submitPaymentProof(
+      {
+        orderId: eb1WillExpireAt2355.order.orderId,
+        bookingCode: eb1WillExpireAt2355.order.bookingCode,
+        paymentUniqueId: eb1WillExpireAt2355.order.paymentUniqueId,
+        senderName: 'Late EB1 Expired',
+        imageBuffer: VALID_PNG,
+      },
+      eb2Start + 60_000,
+    )
+    assert.equal(expiredEb1Blocked.ok, false)
+    if (!expiredEb1Blocked.ok) {
+      assert.equal(expiredEb1Blocked.status, 409)
+      assert.equal(expiredEb1Blocked.code, 'SALES_CLOSED')
+    }
+
+    // Active 23:55 holds (5 seats) CAN upload proof at 00:02 WIB inside EB1 WITHOUT touching EB2's 100 slots!
+    const upCarry1 = await store.submitPaymentProof(
+      {
+        orderId: eb1CarryOver1.order.orderId,
+        bookingCode: eb1CarryOver1.order.bookingCode,
+        paymentUniqueId: eb1CarryOver1.order.paymentUniqueId,
+        senderName: 'Carry 1',
+        imageBuffer: VALID_PNG,
+      },
+      eb2Start + 120_000,
+    )
+    const upCarry2 = await store.submitPaymentProof(
+      {
+        orderId: eb1CarryOver2.order.orderId,
+        bookingCode: eb1CarryOver2.order.bookingCode,
+        paymentUniqueId: eb1CarryOver2.order.paymentUniqueId,
+        senderName: 'Carry 2',
+        imageBuffer: VALID_PNG,
+      },
+      eb2Start + 125_000,
+    )
+    assert.equal(upCarry1.ok, true)
+    assert.equal(upCarry2.ok, true)
+
+    // Verify EB2 opened automatically on schedule with FULL 100/100 slots even after EB1 sold out 25/25!
+    const stateAtEb2 = await store.getPublicState(eb2Start + 130_000, { bypassCache: true })
+    const eb1TierState = stateAtEb2.tiers.find((t) => t.id === 'war-ticket')!
+    const eb2TierState = stateAtEb2.tiers.find((t) => t.id === 'early-bird')!
+    assert.equal(eb1TierState.waveConfirmedCount, 25)
+    assert.equal(eb1TierState.waveAvailableCount, 0)
+    assert.equal(eb2TierState.waveConfirmedCount, 0)
+    assert.equal(eb2TierState.waveReservedCount, 0)
+    assert.equal(eb2TierState.waveAvailableCount, 100)
+    const frAtEb2 = stateAtEb2.categories.find((c) => c.id === 'funrun')!
+    assert.equal(
+      resolveServerCategoryStatus(frAtEb2, stateAtEb2.salesMode, 'OPEN', eb2Start + 130_000, eb2TierState),
+      'OPEN',
+    )
+
+    // --- PERIODE 2: Fill Early Bird II 98 seats + 2 carry-over holds across 14 Des 00:00 -> 100/100 Sold Out ---
+    await buyAndSubmitBatch(98, eb2Start + 300_000, 'early-bird', 155000)
+    const eb2Carry = await store.reserveOrder(buildAdults(2), Date.parse('2026-12-13T23:55:00+07:00'))
+    assert.equal(eb2Carry.ok, true)
+    if (!eb2Carry.ok) throw new Error('expected eb2Carry')
+
+    // At 14 Des 00:00 WIB, upload the last 2 EB2 seats -> EB2 hits 100/100, yet Presales STILL has 100/100!
+    const presalesStart = Date.parse('2026-12-14T00:00:00+07:00')
+    const upEb2Carry = await store.submitPaymentProof(
+      {
+        orderId: eb2Carry.order.orderId,
+        bookingCode: eb2Carry.order.bookingCode,
+        paymentUniqueId: eb2Carry.order.paymentUniqueId,
+        senderName: 'Carry EB2',
+        imageBuffer: VALID_PNG,
+      },
+      presalesStart + 120_000,
+    )
+    assert.equal(upEb2Carry.ok, true)
+
+    const stateAtPresales = await store.getPublicState(presalesStart + 130_000, { bypassCache: true })
+    assert.equal(stateAtPresales.tiers.find((t) => t.id === 'early-bird')?.waveAvailableCount, 0)
+    assert.equal(stateAtPresales.tiers.find((t) => t.id === 'presales')?.waveAvailableCount, 100)
+
+    // --- PERIODE 3: Presales 100/100 Sold Out (Rp 185.000) -> Normal opens at 27 Des 00:00 with 150/150 ---
+    await buyAndSubmitBatch(100, presalesStart + 300_000, 'presales', 185000)
+    const presalesOverflow = await store.reserveOrder(buildAdults(1), presalesStart + 400_000)
+    assert.equal(presalesOverflow.ok, false)
+    if (!presalesOverflow.ok) assert.equal(presalesOverflow.code, 'SALES_CLOSED')
+
+    const normalStart = Date.parse('2026-12-27T00:00:00+07:00')
+    const stateAtNormal = await store.getPublicState(normalStart, { bypassCache: true })
+    assert.equal(stateAtNormal.tiers.find((t) => t.id === 'normal')?.waveAvailableCount, 150)
+
+    // --- PERIODE 4: Normal 150/150 Sold Out (Rp 225.000) + 2 Giveaway claims -> Gel. 2 STILL gets 50/50! ---
+    for (const promo of ['JTOWNRUN1', 'JTOWNRUN2']) {
+      const gwHold = await store.reserveOrder(buildAdults(1), normalStart + 60_000)
+      assert.equal(gwHold.ok, true)
+      if (!gwHold.ok) throw new Error('expected gwHold')
+      const gwClaim = await store.claimGiveawayCode(
+        { orderId: gwHold.order.orderId, bookingCode: gwHold.order.bookingCode, promoCode: promo },
+        normalStart + 70_000,
+      )
+      assert.equal(gwClaim.ok, true)
+    }
+    await buyAndSubmitBatch(150, normalStart + 120_000, 'normal', 225000)
+    const normalOverflow = await store.reserveOrder(buildAdults(1), normalStart + 500_000)
+    assert.equal(normalOverflow.ok, false)
+    if (!normalOverflow.ok) assert.equal(normalOverflow.code, 'SALES_CLOSED')
+
+    // --- JEDA 6 JANUARI: Umum 5K COMING_SOON while Kids Dash stays OPEN ---
+    const jan6Noon = Date.parse('2027-01-06T12:00:00+07:00')
+    const jan6Blocked = await store.reserveOrder(buildAdults(1), jan6Noon)
+    assert.equal(jan6Blocked.ok, false)
+    if (!jan6Blocked.ok) assert.equal(jan6Blocked.status, 403)
+
+    // --- PERIODE 5: Normal Gelombang 2 (2027-01-07T00:00) STILL opens with ALL 50/50 slots! ---
+    const gel2Start = Date.parse('2027-01-07T00:00:00+07:00')
+    const stateAtGel2 = await store.getPublicState(gel2Start, { bypassCache: true })
+    const gel2Tier = stateAtGel2.tiers.find((t) => t.id === 'normal-2')!
+    const frAtGel2 = stateAtGel2.categories.find((c) => c.id === 'funrun')!
+    assert.equal(gel2Tier.waveAvailableCount, 50)
+    assert.equal(frAtGel2.availableCount, 50) // 427 - (25 + 100 + 100 + 150 + 2 giveaway) = 50!
+    await buyAndSubmitBatch(50, gel2Start + 60_000, 'normal-2', 225000)
+
+    const finalState = await store.getPublicState(gel2Start + 120_000, { bypassCache: true })
+    assert.equal(finalState.categories.find((c) => c.id === 'funrun')?.availableCount, 0)
+    assert.equal(finalState.tiers.find((t) => t.id === 'normal-2')?.waveAvailableCount, 0)
+
+    // --- BROWSER STORE CHECK: EB1 Sold Out at 23:59:59 WIB -> automatically OPEN for EB2 at 00:00:00 WIB ---
+    const soldOutSnapshotTiers = createDefaultTiers().map((t) =>
+      t.id === 'war-ticket'
+        ? { ...t, waveConfirmedCount: 25, waveReservedCount: 0, waveAvailableCount: 0 }
+        : {
+            ...t,
+            waveConfirmedCount: 0,
+            waveReservedCount: 0,
+            waveAvailableCount: t.waveQuota,
+          },
+    )
+    stopStoreClock()
+    setApiTransportForTests(async () =>
+      Response.json({
+        ok: true,
+        storageMode: 'memory',
+        salesMode: 'auto',
+        tiers: soldOutSnapshotTiers,
+        categories: DEFAULT_CATEGORIES.map((c) =>
+          c.id === 'funrun'
+            ? { ...c, confirmedCount: 25, reservedCount: 0, availableCount: 402 }
+            : { ...c, confirmedCount: 0, reservedCount: 0, availableCount: 150 },
+        ),
+        giveaway: {
+          codeLabel: 'JTOWNRUN1',
+          promoPeriodLabel: '6–8 Des 2026',
+          announcementLabel: '9 Des 2026',
+          totalSlots: 2,
+          usedSlots: 0,
+          remainingSlots: 2,
+          activeFrom: '2026-12-09T00:00',
+          activeUntil: '2027-01-10T23:59',
+        },
+        paymentInfo: {
+          mandiriAccountNumber: 'QRIS STATIS JTOWN',
+          mandiriAccountHolder: 'JTOWN',
+          qrisImageUrl: OFFICIAL_QRIS_IMAGE_URL,
+          qrisSha256: OFFICIAL_QRIS_SHA256,
+          qrisMerchantName: 'JTOWN',
+          holdMinutes: 10,
+        },
+      }),
+    )
+    try {
+      const uiStore = useFunrunStore()
+      await uiStore.refreshPublicState()
+      uiStore.setSimulatedTime(Date.parse('2026-12-05T23:59:59+07:00'))
+      assert.equal(uiStore.pricingState.value.activeTier.id, 'war-ticket')
+      assert.equal(uiStore.getCategorySalesStatus('funrun'), 'CLOSED')
+      assert.equal(uiStore.getCategorySalesStatus('kiddash'), 'OPEN')
+
+      // 1 second later at 00:00:00 WIB: Early Bird II opens automatically with 100 slots!
+      uiStore.setSimulatedTime(Date.parse('2026-12-06T00:00:00+07:00'))
+      assert.equal(uiStore.pricingState.value.activeTier.id, 'early-bird')
+      assert.equal(uiStore.getCategorySalesStatus('funrun'), 'OPEN')
+      assert.equal(uiStore.getAvailableQuota('funrun'), 100)
+      assert.equal(uiStore.getReservedPendingCount('funrun'), 0)
+
+      // Cross-check direct utility: resolveCategorySalesStatus transitions CLOSED (EB1 sold out) -> OPEN (EB2)
+      const eb2Resolved = resolveActiveTier(soldOutSnapshotTiers, eb2Start)
+      assert.equal(
+        resolveCategorySalesStatus(
+          { id: 'funrun', salesMode: 'auto' },
+          'auto',
+          eb2Resolved.phase,
+          eb2Start,
+          eb2Resolved.activeTier,
+        ),
+        'OPEN',
+      )
+    } finally {
+      setApiTransportForTests(null)
+      stopStoreClock()
+    }
+  })
+
+  it('17. Auto-closes EVERY period and BOTH categories (Umum 5K & Kids Dash 1K) when period expires even when plenty of unsold quota remains', async () => {
+    const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    let seq = 0
+    const mkOrder = (catId: 'funrun' | 'kiddash', count = 1) => {
+      seq += 1
+      const id = seq
+      return {
+        idempotencyKey: `UNSOLD-END-${catId}-${id}`,
+        buyer: {
+          fullName: `Unsold Close ${id}`,
+          email: `unsold.${id}@test.id`,
+          phone: `0819${String(id).padStart(8, '0')}`,
+        },
+        participants: Array.from({ length: count }, (_, idx) => ({
+          fullName: `Runner UC${id}P${idx}`,
+          bibName: `UC${id}P${idx}`.slice(0, 14),
+          categoryId: catId,
+          email: `uc.${id}.${idx}@test.id`,
+          phone: `0813${String(id * 10 + idx).padStart(8, '0')}`,
+          gender: 'Laki-laki' as const,
+          birthDate: catId === 'kiddash' ? '2018-04-04' : '1994-04-04',
+          bloodType: 'O',
+          jerseySize: catId === 'kiddash' ? 'Kids M' : 'L',
+          emergencyName: 'Wali UC',
+          emergencyPhone: '081188880000',
+        })),
+      }
+    }
+
+    // 1. Early Bird I only sells 5/25 (20 leftover): at 2026-12-06T00:00:00+07:00 EB1 auto-closes (ENDED) & leftover 20 NEVER carry over into EB2 (still 100 max)!
+    const eb1Mid = Date.parse('2026-12-05T22:00:00+07:00')
+    const eb1Buy = await store.reserveOrder(mkOrder('funrun', 4), eb1Mid)
+    assert.equal(eb1Buy.ok, true)
+    if (!eb1Buy.ok) throw new Error('expected eb1Buy ok')
+    await store.submitPaymentProof(
+      {
+        orderId: eb1Buy.order.orderId,
+        bookingCode: eb1Buy.order.bookingCode,
+        paymentUniqueId: eb1Buy.order.paymentUniqueId,
+        senderName: 'EB1 Unsold 4',
+        imageBuffer: VALID_PNG,
+      },
+      eb1Mid + 1000,
+    )
+    // Expired hold from EB1 with 20 slots unsold still MUST NOT resurrect after 00:00:00
+    const eb1ExpHold = await store.reserveOrder(mkOrder('funrun', 1), Date.parse('2026-12-05T23:45:00+07:00'))
+    assert.equal(eb1ExpHold.ok, true)
+    if (!eb1ExpHold.ok) throw new Error('expected eb1ExpHold')
+
+    const atEb2Start = Date.parse('2026-12-06T00:00:00+07:00')
+    const stateAtEb2 = await store.getPublicState(atEb2Start, { bypassCache: true })
+    const eb1AfterEnd = stateAtEb2.tiers.find((t) => t.id === 'war-ticket')!
+    const eb2AtStart = stateAtEb2.tiers.find((t) => t.id === 'early-bird')!
+    assert.equal(getTierStatus(eb1AfterEnd, atEb2Start), 'ENDED')
+    assert.equal(eb1AfterEnd.waveAvailableCount, 21) // Unsold!
+    assert.equal(eb2AtStart.waveQuota, 100)
+    assert.equal(eb2AtStart.waveAvailableCount, 100) // Unsold EB1 slots did NOT inflate EB2!
+
+    const resExpEb1 = await store.submitPaymentProof(
+      {
+        orderId: eb1ExpHold.order.orderId,
+        bookingCode: eb1ExpHold.order.bookingCode,
+        paymentUniqueId: eb1ExpHold.order.paymentUniqueId,
+        senderName: 'Resurrect Attempt',
+        imageBuffer: VALID_PNG,
+      },
+      atEb2Start + 1000,
+    )
+    assert.equal(resExpEb1.ok, false)
+    if (!resExpEb1.ok) assert.equal(resExpEb1.code, 'SALES_CLOSED')
+
+    // 2. Intermediate wave end with unsold quota (e.g. Normal only sells 10/150 -> Jan 6 gap): Umum 5K auto-closes despite 140 remaining!
+    const normalOpen = Date.parse('2026-12-27T10:00:00+07:00')
+    const normalPart = await store.reserveOrder(mkOrder('funrun', 4), normalOpen)
+    assert.equal(normalPart.ok, true)
+    const jan6 = Date.parse('2027-01-06T12:00:00+07:00')
+    const stateJan6 = await store.getPublicState(jan6, { bypassCache: true })
+    assert.equal(
+      resolveServerCategoryStatus(
+        stateJan6.categories.find((c) => c.id === 'funrun'),
+        stateJan6.salesMode,
+        'COMING_SOON',
+        jan6,
+        stateJan6.tiers.find((t) => t.id === 'normal-2'),
+      ),
+      'COMING_SOON',
+    )
+    const jan6Checkout = await store.reserveOrder(mkOrder('funrun', 1), jan6)
+    assert.equal(jan6Checkout.ok, false)
+    if (!jan6Checkout.ok) assert.equal(jan6Checkout.status, 403)
+    // Meanwhile Kids Dash stays OPEN on Jan 6
+    const kdJan6 = await store.reserveOrder(mkOrder('kiddash', 1), jan6)
+    assert.equal(kdJan6.ok, true)
+
+    // 3. Final period close (2027-01-10T23:59:00+07:00) with LOTS of unsold quota in BOTH Umum 5K & Kids Dash 1K!
+    const lastOpenSec = Date.parse('2027-01-10T23:58:59+07:00')
+    const stillOpenFr = await store.reserveOrder(mkOrder('funrun', 1), lastOpenSec)
+    const stillOpenKd = await store.reserveOrder(mkOrder('kiddash', 1), lastOpenSec)
+    assert.equal(stillOpenFr.ok, true)
+    assert.equal(stillOpenKd.ok, true)
+
+    // 1 second later at 2027-01-10T23:59:00+07:00: BOTH categories auto-close (even though ~418 Umum 5K & ~147 Kids Dash remain!)
+    const exactCloseSec = Date.parse('2027-01-10T23:59:00+07:00')
+    const closeFr = await store.reserveOrder(mkOrder('funrun', 1), exactCloseSec)
+    const closeKd = await store.reserveOrder(mkOrder('kiddash', 1), exactCloseSec)
+    assert.equal(closeFr.ok, false)
+    assert.equal(closeKd.ok, false)
+    if (!closeFr.ok) {
+      assert.equal(closeFr.status, 403)
+      assert.equal(closeFr.code, 'SALES_CLOSED')
+    }
+    if (!closeKd.ok) {
+      assert.equal(closeKd.status, 403)
+      assert.equal(closeKd.code, 'SALES_CLOSED')
+    }
+
+    // Expired hold from Kids Dash & Umum 5K MUST NOT resurrect after 2027-01-10T23:59 despite huge leftover quota
+    if (!kdJan6.ok) throw new Error('expected kdJan6')
+    const expKdAfterClose = await store.submitPaymentProof(
+      {
+        orderId: kdJan6.order.orderId,
+        bookingCode: kdJan6.order.bookingCode,
+        paymentUniqueId: kdJan6.order.paymentUniqueId,
+        senderName: 'Late KD Unsold',
+        imageBuffer: VALID_PNG,
+      },
+      exactCloseSec,
+    )
+    assert.equal(expKdAfterClose.ok, false)
+    if (!expKdAfterClose.ok) assert.equal(expKdAfterClose.code, 'SALES_CLOSED')
+
+    // 4. Verify UI Store automatically marks ENDED / CLOSED for BOTH categories at exactCloseSec even when unsold!
+    const endState = await store.getPublicState(exactCloseSec, { bypassCache: true })
+    assert.equal(
+      endState.categories.find((c) => c.id === 'funrun')!.availableCount > 300,
+      true,
+      'Umum 5K still has hundreds of unsold slots',
+    )
+    assert.equal(
+      endState.categories.find((c) => c.id === 'kiddash')!.availableCount > 100,
+      true,
+      'Kids Dash still has >100 unsold slots',
+    )
+
+    stopStoreClock()
+    setApiTransportForTests(async () => Response.json({ ok: true, ...endState }))
+    try {
+      const uiStore = useFunrunStore()
+      await uiStore.refreshPublicState()
+      uiStore.setSimulatedTime(lastOpenSec)
+      assert.equal(uiStore.effectiveSalesStatus.value, 'OPEN')
+      assert.equal(uiStore.isSalesOpen.value, true)
+      assert.equal(uiStore.getCategorySalesStatus('funrun'), 'OPEN')
+      assert.equal(uiStore.getCategorySalesStatus('kiddash'), 'OPEN')
+
+      uiStore.setSimulatedTime(exactCloseSec)
+      assert.equal(uiStore.pricingState.value.phase, 'ENDED')
+      assert.equal(uiStore.effectiveSalesStatus.value, 'CLOSED')
+      assert.equal(uiStore.isSalesOpen.value, false)
+      assert.equal(uiStore.getCategorySalesStatus('funrun'), 'CLOSED')
+      assert.equal(uiStore.getCategorySalesStatus('kiddash'), 'CLOSED')
+      for (const tier of uiStore.tiers.value) {
+        assert.equal(getTierStatus(tier, exactCloseSec), 'ENDED', `${tier.id} must be ENDED not SOLD_OUT`)
+      }
+    } finally {
+      setApiTransportForTests(null)
+      stopStoreClock()
     }
   })
 })

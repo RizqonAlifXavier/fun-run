@@ -234,6 +234,40 @@ function buildDuplicateBiodataError(paymentStatus, matchTarget = 'buyer_contact'
  * then buying Kids Dash for their child using the exact same name, email, and WA), repeat purchases
  * are cleanly allowed.
  */
+function isExpiredHoldBlockedBySchedule(row, state, nowMs) {
+  const salesMode = state?.salesMode || 'auto'
+  if (salesMode === 'closed' || salesMode === 'coming_soon') return true
+
+  const tiers = Array.isArray(state?.tiers) ? state.tiers : DEFAULT_SERVER_TIERS
+  const cats = Array.isArray(state?.categories) ? state.categories : DEFAULT_SERVER_CATEGORIES
+  const pricingNow = resolveServerPricing(tiers, salesMode, nowMs)
+  const frCat = cats.find((c) => c.id === 'funrun')
+  const kdCat = cats.find((c) => c.id === 'kiddash')
+
+  if (
+    (row.funrun_qty > 0 &&
+      resolveServerCategoryStatus(frCat, salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !==
+        'OPEN') ||
+    (row.kiddash_qty > 0 &&
+      resolveServerCategoryStatus(kdCat, salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !==
+        'OPEN')
+  ) {
+    return true
+  }
+
+  // Also ensure an ALREADY EXPIRED hold from a past wave (e.g. Early Bird I) cannot resurrect after that wave ended
+  if (row.funrun_qty > 0 && !isReferralOrderRow(row) && salesMode === 'auto') {
+    const orderWave = tiers.find((t) => t.id === row.tier_id)
+    if (orderWave && getServerTierMode(orderWave) === 'auto') {
+      const waveEndMs = parseTierDateMs(orderWave.endAt)
+      if (waveEndMs > 0 && nowMs >= waveEndMs) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
 function findBiodataConflict(orders, candidate, nowMs, excludeOrderId = null) {
   const candBuyerEmail = cleanEmail(candidate.buyerEmail)
   const candBuyerPhone = cleanPhone(candidate.buyerPhone)
@@ -490,8 +524,25 @@ function isSupabaseConfigured(env = {}) {
     url.startsWith('https://') &&
       !url.includes('project-anda') &&
       key.length > 20 &&
-      !key.includes('isi-service-role'),
+      !key.includes('isi-service-role') &&
+      !key.startsWith('sb_publishable_'),
   )
+}
+
+/**
+ * Builds server auth headers compatible with BOTH modern Supabase secret API keys (`sb_secret_...`)
+ * and legacy JWT `service_role` keys (`eyJ...`). Never attach `Authorization: Bearer` for `sb_secret_`
+ * because it is not a JWT and PostgREST/Storage reject non-JWT Bearer tokens with HTTP 401.
+ */
+function buildSupabaseHeaders(supabaseKey, extraHeaders = {}) {
+  const headers = {
+    apikey: supabaseKey,
+    ...extraHeaders,
+  }
+  if (!String(supabaseKey || '').startsWith('sb_secret_')) {
+    headers.Authorization = `Bearer ${supabaseKey}`
+  }
+  return headers
 }
 
 function mapDbRowToOrder(row) {
@@ -851,6 +902,23 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
     })
   }
 
+  const expectedTierId = cleanText(input?.expectedTierId, 40)
+  const hasExpectedAmount =
+    input?.expectedTotalAmount !== undefined &&
+    input?.expectedTotalAmount !== null &&
+    Number.isFinite(Number(input.expectedTotalAmount))
+  if (
+    (expectedTierId && expectedTierId !== tier.id) ||
+    (hasExpectedAmount && Math.round(Number(input.expectedTotalAmount)) !== subtotal)
+  ) {
+    return {
+      ok: false,
+      code: 'WAVE_PRICE_CHANGED',
+      status: 409,
+      error: `Gelombang harga baru saja berganti ke ${tier.name} (total diperbarui menjadi ${formatIdrSimple(subtotal)}). Periksa ringkasan harga lalu klik Lanjut Pembayaran sekali lagi.`,
+    }
+  }
+
   const idempotencyKey =
     cleanText(input?.idempotencyKey, 80) || `IDEMP-${nowMs.toString(36).toUpperCase()}-${randomCode(6)}`
   const seqSuffix = String(Math.floor(1000 + Math.random() * 9000))
@@ -969,11 +1037,9 @@ export function createTicketStore(env = {}) {
   async function sbRpc(fnName, params = {}) {
     const res = await fetch(`${supabaseUrl}/rest/v1/rpc/${fnName}`, {
       method: 'POST',
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
+      headers: buildSupabaseHeaders(supabaseKey, {
         'Content-Type': 'application/json',
-      },
+      }),
       body: JSON.stringify(params),
     })
     if (!res.ok) {
@@ -986,13 +1052,11 @@ export function createTicketStore(env = {}) {
   async function sbRest(pathAndQuery, options = {}) {
     const res = await fetch(`${supabaseUrl}/rest/v1/${pathAndQuery}`, {
       ...options,
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
+      headers: buildSupabaseHeaders(supabaseKey, {
         'Content-Type': 'application/json',
         Prefer: 'return=representation',
         ...(options.headers || {}),
-      },
+      }),
     })
     if (!res.ok) {
       const txt = await res.text().catch(() => '')
@@ -1410,7 +1474,7 @@ export function createTicketStore(env = {}) {
       if (useSupabase) {
         // Pre-validate order exists and is eligible BEFORE writing to Storage (prevents orphan spam)
         const existingRows = await sbRest(
-          `orders?order_id=eq.${encodeURIComponent(orderId)}&booking_code=eq.${encodeURIComponent(bookingCode)}&select=order_id,payment_status,payment_unique_id,total_amount`,
+          `orders?order_id=eq.${encodeURIComponent(orderId)}&booking_code=eq.${encodeURIComponent(bookingCode)}&select=order_id,payment_status,payment_unique_id,total_amount,expires_at,tier_id,funrun_qty,kiddash_qty,is_giveaway,promo_code`,
           { method: 'GET' },
         )
         const existing = existingRows?.[0]
@@ -1438,6 +1502,20 @@ export function createTicketStore(env = {}) {
         if (existing.payment_status === 'PAID') {
           return { ok: false, status: 409, error: 'Pesanan ini sudah disetujui dan lunas.' }
         }
+        const existingExpired =
+          existing.payment_status === 'EXPIRED' ||
+          (existing.payment_status === 'PENDING_PROOF' && Date.parse(existing.expires_at) <= nowMs)
+        if (existingExpired) {
+          const currentState = await this.getPublicState(nowMs, { bypassCache: true })
+          if (isExpiredHoldBlockedBySchedule(existing, currentState, nowMs)) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'SALES_CLOSED',
+              error: 'Batas waktu 10 menit dan periode gelombang pesanan ini telah berakhir. Silakan buat pesanan baru pada gelombang aktif.',
+            }
+          }
+        }
 
         const resolvedStoragePath = existing.payment_unique_id
           ? `${safeOrderSegment}-${String(existing.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
@@ -1445,12 +1523,10 @@ export function createTicketStore(env = {}) {
 
         const upRes = await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedStoragePath}`, {
           method: 'POST',
-          headers: {
-            apikey: supabaseKey,
-            Authorization: `Bearer ${supabaseKey}`,
+          headers: buildSupabaseHeaders(supabaseKey, {
             'Content-Type': mimeType,
             'x-upsert': 'false',
-          },
+          }),
           body: buf,
         })
         if (!upRes.ok) {
@@ -1478,7 +1554,7 @@ export function createTicketStore(env = {}) {
         // Best-effort cleanup of uploaded object if RPC rejected the transition
         await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedStoragePath}`, {
           method: 'DELETE',
-          headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` },
+          headers: buildSupabaseHeaders(supabaseKey),
         }).catch(() => undefined)
 
         if (rpcRes.status === 'PAYMENT_ID_MISMATCH') {
@@ -1548,20 +1624,17 @@ export function createTicketStore(env = {}) {
           ? `${safeOrderSegment}-${String(row.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
           : storagePath
 
-        // Late-upload grace check (active holds <10m can still complete upload after close, expired holds must pass closed/biodata/category/wave checks)
+        // Late-upload grace check (active holds <10m can still complete upload after close, expired holds must pass schedule/wave/biodata/quota checks)
         if (row.payment_status === 'EXPIRED' || (row.payment_status === 'PENDING_PROOF' && Date.parse(row.expires_at) <= nowMs)) {
-          const pricingNow = resolveServerPricing(mem.tiers, mem.salesMode, nowMs)
-          const frCat = mem.categories.find((c) => c.id === 'funrun')
-          const kdCat = mem.categories.find((c) => c.id === 'kiddash')
-          if (
-            mem.salesMode === 'closed' ||
-            mem.salesMode === 'coming_soon' ||
-            (row.funrun_qty > 0 && resolveServerCategoryStatus(frCat, mem.salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !== 'OPEN') ||
-            (row.kiddash_qty > 0 && resolveServerCategoryStatus(kdCat, mem.salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !== 'OPEN')
-          ) {
+          const currentMemState = {
+            salesMode: mem.salesMode,
+            tiers: memBuildWaveAndGiveawayStats(mem.tiers, nowMs).tiers,
+            categories: memComputeCategories(nowMs),
+          }
+          if (isExpiredHoldBlockedBySchedule(row, currentMemState, nowMs)) {
             row.payment_status = 'EXPIRED'
             row.updated_at = new Date(nowMs).toISOString()
-            return { ok: false, status: 409, code: 'SALES_CLOSED', error: 'Batas waktu 10 menit telah habis dan periode penjualan tiket sudah ditutup.' }
+            return { ok: false, status: 409, code: 'SALES_CLOSED', error: 'Batas waktu 10 menit dan periode gelombang pesanan ini telah berakhir. Silakan buat pesanan baru pada gelombang aktif.' }
           }
           const biodataConflict = findBiodataConflict(
             mem.orders,
@@ -1936,7 +2009,7 @@ export function createTicketStore(env = {}) {
           return { ok: false, status: 404, error: 'Bukti pembayaran tidak ditemukan.' }
         }
         const dl = await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${row.proof_storage_path}`, {
-          headers: { apikey: supabaseKey, Authorization: `Bearer ${supabaseKey}` },
+          headers: buildSupabaseHeaders(supabaseKey),
         })
         if (!dl.ok) {
           return { ok: false, status: 404, error: 'File gambar tidak ditemukan di storage.' }

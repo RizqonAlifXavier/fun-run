@@ -639,12 +639,18 @@ declare
   v_sales_mode text := 'auto';
   v_fr_mode text := 'auto';
   v_kd_mode text := 'auto';
+  v_fr_open_at text := '';
+  v_fr_close_at text := '';
+  v_kd_open_at text := '';
+  v_kd_close_at text := '';
   v_fr_quota int;
   v_kd_quota int;
   v_fr_used int;
   v_kd_used int;
   v_wave_quota int := 0;
   v_wave_used int := 0;
+  v_wave_mode text := 'auto';
+  v_wave_end_raw text := '';
   v_has_other_unverified boolean := false;
 begin
   perform 1 from public.race_categories order by id for update;
@@ -690,12 +696,16 @@ begin
   -- Late-upload grace check: if timer already elapsed, only rescue if sales still open, no biodata conflict, AND category + wave seats are free
   if v_ord.payment_status = 'EXPIRED' or (v_ord.payment_status = 'PENDING_PROOF' and v_ord.expires_at <= p_now) then
     select coalesce(sales_mode, 'auto') into v_sales_mode from public.event_settings where id = 1;
-    select coalesce(sales_mode, 'auto'), quota into v_fr_mode, v_fr_quota from public.race_categories where id = 'funrun';
-    select coalesce(sales_mode, 'auto'), quota into v_kd_mode, v_kd_quota from public.race_categories where id = 'kiddash';
+    select coalesce(sales_mode, 'auto'), coalesce(open_at, ''), coalesce(close_at, ''), quota
+      into v_fr_mode, v_fr_open_at, v_fr_close_at, v_fr_quota from public.race_categories where id = 'funrun';
+    select coalesce(sales_mode, 'auto'), coalesce(open_at, ''), coalesce(close_at, ''), quota
+      into v_kd_mode, v_kd_open_at, v_kd_close_at, v_kd_quota from public.race_categories where id = 'kiddash';
 
     if v_sales_mode in ('closed', 'coming_soon')
        or (v_ord.funrun_qty > 0 and v_fr_mode = 'manual_closed')
-       or (v_ord.kiddash_qty > 0 and v_kd_mode = 'manual_closed') then
+       or (v_ord.kiddash_qty > 0 and v_kd_mode = 'manual_closed')
+       or (v_sales_mode = 'auto' and v_ord.funrun_qty > 0 and v_fr_mode = 'auto' and v_fr_close_at ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$' and p_now >= ((v_fr_close_at || ':00+07:00')::timestamptz))
+       or (v_sales_mode = 'auto' and v_ord.kiddash_qty > 0 and v_kd_mode = 'auto' and v_kd_close_at ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$' and p_now >= ((v_kd_close_at || ':00+07:00')::timestamptz)) then
       update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
       return jsonb_build_object('status', 'SALES_CLOSED_EXPIRED', 'order', to_jsonb(v_ord));
     end if;
@@ -732,12 +742,33 @@ begin
     if v_ord.funrun_qty > 0
        and coalesce(v_ord.is_giveaway, false) = false
        and upper(coalesce(v_ord.promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2') then
-      select coalesce((t->>'waveQuota')::int, 0)
-      into v_wave_quota
+      select coalesce((t->>'waveQuota')::int, 0),
+             coalesce(t->>'mode', 'auto'),
+             coalesce(t->>'endAt', '')
+      into v_wave_quota, v_wave_mode, v_wave_end_raw
       from public.event_settings s,
            jsonb_array_elements(coalesce(s.tiers, '[]'::jsonb)) t
       where s.id = 1 and t->>'id' = v_ord.tier_id
       limit 1;
+
+      if coalesce(v_wave_end_raw, '') = '' then
+        v_wave_end_raw := case v_ord.tier_id
+          when 'war-ticket' then '2026-12-06T00:00'
+          when 'early-bird' then '2026-12-13T23:59'
+          when 'presales' then '2026-12-26T23:59'
+          when 'normal' then '2027-01-05T23:59'
+          when 'normal-2' then '2027-01-10T23:59'
+          else ''
+        end;
+      end if;
+
+      if v_sales_mode = 'auto'
+         and coalesce(v_wave_mode, 'auto') = 'auto'
+         and v_wave_end_raw ~ '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$'
+         and p_now >= ((v_wave_end_raw || ':00+07:00')::timestamptz) then
+        update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+        return jsonb_build_object('status', 'SALES_CLOSED_EXPIRED', 'order', to_jsonb(v_ord));
+      end if;
 
       if coalesce(v_wave_quota, 0) = 0 then
         v_wave_quota := case v_ord.tier_id

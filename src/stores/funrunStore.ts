@@ -1,4 +1,4 @@
-import { computed, ref } from 'vue'
+import { computed, ref, watch, type WatchStopHandle } from 'vue'
 import {
   createDefaultTiers,
   DEFAULT_CATEGORIES,
@@ -193,8 +193,11 @@ const adminLockoutUntilMs = ref<number>(0)
 
 const nowMs = ref<number>(Date.now())
 const simulatedNowMs = ref<number | null>(null)
+let serverClockOffsetMs = 0
 let initialized = false
 let intervalHandle: ReturnType<typeof globalThis.setInterval> | null = null
+let scheduleSyncWatchHandle: WatchStopHandle | null = null
+let boundarySyncTimer: ReturnType<typeof globalThis.setTimeout> | null = null
 
 interface ServerCategorySummary {
   id: RaceCategoryId
@@ -247,7 +250,7 @@ function ensureInitialized(): void {
 
   if (typeof window !== 'undefined') {
     intervalHandle = globalThis.setInterval(() => {
-      const currentNow = Date.now()
+      const currentNow = Date.now() + serverClockOffsetMs
       nowMs.value = currentNow
       if (simulatedNowMs.value !== null) {
         simulatedNowMs.value += 1000
@@ -269,6 +272,21 @@ function ensureInitialized(): void {
 
     // Immediately pull live server quotas & pricing
     void refreshPublicState()
+
+    // Automatically re-sync live server quotas right after any scheduled wave/category rollover
+    scheduleSyncWatchHandle = watch(
+      () => `${pricingState.value.phase}:${pricingState.value.activeTier.id}:${effectiveSalesStatus.value}`,
+      (_next, prev) => {
+        if (!prev) return
+        if (boundarySyncTimer !== null) {
+          globalThis.clearTimeout(boundarySyncTimer)
+        }
+        boundarySyncTimer = globalThis.setTimeout(() => {
+          boundarySyncTimer = null
+          void refreshPublicState()
+        }, 2500)
+      },
+    )
   }
 }
 
@@ -277,6 +295,15 @@ export function stopStoreClock(): void {
     globalThis.clearInterval(intervalHandle)
     intervalHandle = null
   }
+  if (scheduleSyncWatchHandle !== null) {
+    scheduleSyncWatchHandle()
+    scheduleSyncWatchHandle = null
+  }
+  if (boundarySyncTimer !== null) {
+    globalThis.clearTimeout(boundarySyncTimer)
+    boundarySyncTimer = null
+  }
+  serverClockOffsetMs = 0
   initialized = false
 }
 
@@ -356,7 +383,7 @@ function clearNonPendingSessionOrder(): boolean {
   const saved = getActiveSessionOrder()
   const isUnexpiredPending =
     saved?.payment.status === 'PENDING_PROOF' &&
-    new Date(saved.payment.expiresAt).getTime() > Date.now()
+    new Date(saved.payment.expiresAt).getTime() > nowMs.value
 
   // Allow buyers who already uploaded proof or finished/failed an order to start cleanly via CTAs
   if (saved && !isUnexpiredPending) {
@@ -426,6 +453,7 @@ async function refreshPublicState(): Promise<void> {
     const res = await apiFetch('/api/tickets', { method: 'GET' })
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean
+      serverNowMs?: number
       storageMode?: 'supabase' | 'memory'
       salesMode?: SalesMode
       tiers?: PricingTier[]
@@ -434,6 +462,11 @@ async function refreshPublicState(): Promise<void> {
       paymentInfo?: PaymentInfoConfig
     }
     if (res.ok && data.ok) {
+      if (typeof data.serverNowMs === 'number' && Number.isFinite(data.serverNowMs)) {
+        const rawDelta = data.serverNowMs - Date.now()
+        serverClockOffsetMs = Math.abs(rawDelta) > 10_000 ? rawDelta : 0
+        nowMs.value = Date.now() + serverClockOffsetMs
+      }
       if (data.storageMode) storageMode.value = data.storageMode
       if (data.salesMode) salesMode.value = data.salesMode
       if (Array.isArray(data.tiers) && data.tiers.length > 0) tiers.value = data.tiers
@@ -508,6 +541,8 @@ async function checkoutAndLockSeats(params: {
   waiverAccepted: boolean
   preferredMethod?: ManualPaymentMethod
   idempotencyKey: string
+  expectedTierId?: string
+  expectedTotalAmount?: number
 }): Promise<CreateOrderResult> {
   if (!params.waiverAccepted) {
     throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
@@ -525,6 +560,8 @@ async function checkoutAndLockSeats(params: {
         action: 'checkout',
         idempotencyKey: params.idempotencyKey,
         preferredMethod: 'qris_statis',
+        expectedTierId: params.expectedTierId,
+        expectedTotalAmount: params.expectedTotalAmount,
         buyer: {
           fullName: sanitizeText(params.buyer.fullName, 80),
           email: sanitizeEmail(params.buyer.email),

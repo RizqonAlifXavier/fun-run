@@ -73,10 +73,12 @@ export async function handleTicketsGet(request, env = process.env) {
     return json({ ok: true, ...state, orders }, 200, { 'Cache-Control': 'private, no-store' })
   }
 
-  // Edge micro-cache (2s + 3s SWR) di Vercel CDN menyerap lonjakan ribuan hit /api/tickets tanpa membebani Supabase
-  const cacheHeader =
-    env.VERCEL === '1' ? 'public, max-age=0, s-maxage=2, stale-while-revalidate=3' : 'no-store'
-  return Response.json({ ok: true, ...state }, { status: 200, headers: { 'Cache-Control': cacheHeader } })
+  // Edge micro-cache (2s) di Vercel CDN menyerap lonjakan hit /api/tickets tanpa menyajikan data basi lintas pergantian jadwal 00:00 WIB
+  const cacheHeader = env.VERCEL === '1' ? 'public, max-age=0, s-maxage=2' : 'no-store'
+  return Response.json(
+    { ok: true, serverNowMs: Date.now(), ...state },
+    { status: 200, headers: { 'Cache-Control': cacheHeader } },
+  )
 }
 
 /** POST /api/tickets — checkout (seat lock), upload_proof, cancel_hold, resend_eticket, waitlist. */
@@ -101,6 +103,8 @@ export async function handleTicketsPost(request, env = process.env) {
     const result = await store.reserveOrder({
       idempotencyKey: body.idempotencyKey,
       preferredMethod: body.preferredMethod,
+      expectedTierId: body.expectedTierId,
+      expectedTotalAmount: body.expectedTotalAmount,
       buyer: body.buyer,
       participants: body.participants,
     })

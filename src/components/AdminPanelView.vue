@@ -380,9 +380,34 @@ const orderCounts = computed(() => {
   }
 })
 
+function waitingSlaMeta(
+  order: RegistrationOrder,
+): { label: string; cls: string; uploadedWib: string; deadlineWib: string } | null {
+  if (order.payment.status !== 'WAITING_VERIFICATION') return null
+  const baseIso = order.payment.proofUploadedAt || order.createdAt
+  const baseMs = Date.parse(baseIso)
+  if (!Number.isFinite(baseMs)) return null
+  const elapsedMs = Math.max(0, store.nowMs.value - baseMs)
+  const hours = Math.floor(elapsedMs / 3_600_000)
+  const mins = Math.floor((elapsedMs % 3_600_000) / 60_000)
+  const uploadedWib = `${formatDateTimeID(baseMs)} WIB`
+  const deadlineWib = `${formatDateTimeID(baseMs + 86_400_000)} WIB`
+
+  if (elapsedMs >= 86_400_000) {
+    return { label: `> 1x24j (${hours}j) · Tetap Bisa Approve`, cls: 'badge-danger', uploadedWib, deadlineWib }
+  }
+  if (elapsedMs >= 18 * 3_600_000) {
+    return { label: `Mendekati 1x24j (${hours}j ${mins}m)`, cls: 'badge-warning', uploadedWib, deadlineWib }
+  }
+  if (hours >= 1) {
+    return { label: `Antre ${hours}j ${mins}m`, cls: 'badge-neutral', uploadedWib, deadlineWib }
+  }
+  return { label: `Antre ${mins} mnt`, cls: 'badge-neutral', uploadedWib, deadlineWib }
+}
+
 const filteredOrders = computed(() => {
   const q = orderSearch.value.trim().toLowerCase()
-  return store.orders.value.filter((ord) => {
+  const list = store.orders.value.filter((ord) => {
     const st = ord.payment.status
     if (orderStatusFilter.value === 'WAITING_VERIFICATION' && st !== 'WAITING_VERIFICATION')
       return false
@@ -400,6 +425,16 @@ const filteredOrders = computed(() => {
     if (hay.includes(q)) return true
     return Boolean(qDigits && String(ord.totalAmount).includes(qDigits))
   })
+
+  if (orderStatusFilter.value === 'WAITING_VERIFICATION') {
+    // Process oldest proof uploads first (FIFO) so early buyers never breach 1x24h SLA
+    return [...list].sort((a, b) => {
+      const aMs = Date.parse(a.payment.proofUploadedAt || a.createdAt) || 0
+      const bMs = Date.parse(b.payment.proofUploadedAt || b.createdAt) || 0
+      return aMs - bMs
+    })
+  }
+  return list
 })
 
 function getDuplicateProofSiblings(order: RegistrationOrder): RegistrationOrder[] {
@@ -1185,7 +1220,16 @@ function downloadCsv(): void {
                   {{ statusBadgeMeta(ord.payment.status).label }}
                 </span>
                 <strong class="mono orc-booking">{{ ord.bookingCode }}</strong>
-                <span class="field-hint mono">{{ formatDateTimeID(ord.createdAt) }}</span>
+                <span class="field-hint mono">{{ formatDateTimeID(ord.createdAt) }} WIB</span>
+                <span
+                  v-if="waitingSlaMeta(ord)"
+                  class="badge"
+                  :class="waitingSlaMeta(ord)!.cls"
+                  :title="`Upload: ${waitingSlaMeta(ord)!.uploadedWib} | Estimasi 1x24j: ${waitingSlaMeta(ord)!.deadlineWib}`"
+                >
+                  <Clock :size="12" />
+                  {{ waitingSlaMeta(ord)!.label }}
+                </span>
               </div>
               <div class="orc-amount-group">
                 <span
@@ -1254,6 +1298,10 @@ function downloadCsv(): void {
               </button>
 
               <template v-if="ord.payment.status === 'WAITING_VERIFICATION'">
+                <span v-if="waitingSlaMeta(ord)" class="field-hint inline-clock">
+                  <Clock :size="13" />
+                  Estimasi 1x24j: {{ waitingSlaMeta(ord)!.deadlineWib }}
+                </span>
                 <button
                   v-if="canApproveOrder(ord)"
                   type="button"
@@ -1284,7 +1332,7 @@ function downloadCsv(): void {
               <template v-else-if="ord.payment.status === 'PENDING_PROOF'">
                 <span class="field-hint inline-clock">
                   <Clock :size="13" />
-                  Menunggu bukti bayar QRIS s/d {{ formatDateTimeID(ord.payment.expiresAt) }}
+                  Menunggu bukti bayar QRIS s/d {{ formatDateTimeID(ord.payment.expiresAt) }} WIB
                 </span>
                 <button
                   type="button"
@@ -1461,7 +1509,7 @@ function downloadCsv(): void {
             <strong>Cek Simulasi Perpindahan Periode Harga (Early Bird I · Early Bird II · Presales · Normal · Gel. 2)</strong>
             <p class="field-hint">
               Jam efektif saat ini:
-              <strong class="mono">{{ formatDateTimeID(store.effectiveNowMs.value) }}</strong> —
+              <strong class="mono">{{ formatDateTimeID(store.effectiveNowMs.value) }} WIB</strong> —
               Gelombang aktif:
               <span class="badge badge-coral">{{ store.pricingState.value.activeTier.name }}</span>
             </p>
