@@ -420,49 +420,53 @@ function toggleFaq(idx: number): void {
                 !isWaveQuotaExhausted(tier),
             }"
           >
-            <div class="tier-col-head">
-              <span class="tier-step-label mono">Gelombang 0{{ idx + 1 }}</span>
-              <span class="badge" :class="tierStatusBadge(tier).cls">
-                {{ tierStatusBadge(tier).label }}
-              </span>
-            </div>
-
-            <h3 class="tier-col-title">{{ tier.name }}</h3>
-            <p class="tier-col-desc">{{ tierPhaseDescription(tier, idx) }}</p>
-
-            <div class="tier-col-dates">
-              <span>{{ formatDateTimeID(tier.startAt) }}</span>
-              <span>s/d {{ formatTierEndID(tier.endAt) }} WIB</span>
-              <span v-if="waveQuotaSummary(tier)" class="tier-quota-pill mono">
-                {{ waveQuotaSummary(tier) }}
-              </span>
-            </div>
-
-            <div class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
-              <span class="tier-cd-label">{{ tierCountdown(tier).label }}</span>
-              <strong v-if="tierCountdown(tier).remainingMs > 0" class="tier-cd-timer mono">
-                <Clock :size="12" />
-                <span>{{ formatCountdown(tierCountdown(tier).remainingMs) }}</span>
-              </strong>
-              <span v-else class="tier-cd-static mono">
-                {{
-                  tierCountdown(tier).state === 'sold_out'
-                    ? 'Sold Out'
-                    : tierCountdown(tier).state === 'active'
-                      ? 'Dibuka'
-                      : 'Selesai'
-                }}
-              </span>
-            </div>
-
-            <div class="tier-col-rates">
-              <div class="tier-rate-row">
-                <span>Umum 5K</span>
-                <strong class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
+            <div class="tier-col-top">
+              <div class="tier-col-head">
+                <span class="tier-step-label mono">Gelombang 0{{ idx + 1 }}</span>
+                <span class="badge" :class="tierStatusBadge(tier).cls">
+                  {{ tierStatusBadge(tier).label }}
+                </span>
               </div>
-              <div class="tier-rate-row">
-                <span>Kids Dash 1K</span>
-                <strong class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
+
+              <h3 class="tier-col-title">{{ tier.name }}</h3>
+              <p class="tier-col-desc">{{ tierPhaseDescription(tier, idx) }}</p>
+            </div>
+
+            <div class="tier-col-footer">
+              <div class="tier-col-dates">
+                <span>{{ formatDateTimeID(tier.startAt) }}</span>
+                <span>s/d {{ formatTierEndID(tier.endAt) }} WIB</span>
+                <span class="tier-quota-pill mono">
+                  {{ waveQuotaSummary(tier) || 'Kuota Umum 5K: Terbatas' }}
+                </span>
+              </div>
+
+              <div class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
+                <span class="tier-cd-label">{{ tierCountdown(tier).label }}</span>
+                <strong v-if="tierCountdown(tier).remainingMs > 0" class="tier-cd-timer mono">
+                  <Clock :size="13" />
+                  <span>{{ formatCountdown(tierCountdown(tier).remainingMs) }}</span>
+                </strong>
+                <span v-else class="tier-cd-static mono">
+                  {{
+                    tierCountdown(tier).state === 'sold_out'
+                      ? 'Sold Out'
+                      : tierCountdown(tier).state === 'active'
+                        ? 'Dibuka'
+                        : 'Selesai'
+                  }}
+                </span>
+              </div>
+
+              <div class="tier-col-rates">
+                <div class="tier-rate-row">
+                  <span>Umum 5K</span>
+                  <strong class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
+                </div>
+                <div class="tier-rate-row">
+                  <span>Kids Dash 1K</span>
+                  <strong class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
+                </div>
               </div>
             </div>
           </div>
@@ -1716,7 +1720,20 @@ function toggleFaq(idx: number): void {
 }
 
 .tier-col {
-  padding: 24px;
+  padding: 24px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.tier-col-top {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tier-col-footer {
+  margin-top: auto;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -1753,7 +1770,7 @@ function toggleFaq(idx: number): void {
   font-size: 0.83rem;
   color: var(--text-secondary);
   line-height: 1.55;
-  margin-bottom: 6px;
+  margin-bottom: 0;
 }
 
 .tier-col-dates {
@@ -1765,8 +1782,7 @@ function toggleFaq(idx: number): void {
 }
 
 .tier-col-rates {
-  margin-top: auto;
-  padding-top: 14px;
+  padding-top: 12px;
   border-top: 1px solid var(--border-color);
   display: flex;
   flex-direction: column;
@@ -1799,15 +1815,26 @@ function toggleFaq(idx: number): void {
 }
 
 .tier-countdown-bar {
+  width: 100%;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  min-height: 40px;
   padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--border-color);
   background: var(--bg-muted);
   font-size: 0.75rem;
+}
+
+.tier-matrix .tier-countdown-bar {
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 4px;
+  min-height: 56px;
+  padding: 10px 12px;
 }
 
 .tier-countdown-bar.is-active {
@@ -1828,6 +1855,8 @@ function toggleFaq(idx: number): void {
 
 .tier-cd-label {
   color: var(--text-secondary);
+  font-size: 0.72rem;
+  line-height: 1.25;
   font-weight: 500;
 }
 
@@ -1835,7 +1864,9 @@ function toggleFaq(idx: number): void {
 .tier-cd-static {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
+  font-size: 0.82rem;
+  line-height: 1.25;
   font-weight: 600;
   color: var(--bg-dark);
   white-space: nowrap;
@@ -2202,11 +2233,6 @@ function toggleFaq(idx: number): void {
     gap: 8px 12px;
   }
 
-  .tier-countdown-bar {
-    flex-wrap: wrap;
-    gap: 4px 8px;
-  }
-
   .cat-audience {
     white-space: normal;
   }
@@ -2248,6 +2274,17 @@ function toggleFaq(idx: number): void {
 
   .tier-matrix {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .tier-countdown-bar,
+  .tier-matrix .tier-countdown-bar {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    min-height: 40px;
+    padding: 8px 12px;
+    gap: 4px 8px;
   }
 
   .tier-col {
