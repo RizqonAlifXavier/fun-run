@@ -54,7 +54,7 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
 
     <button type="button" class="sim-pill" @click="expanded = !expanded">
       <span class="sim-dot" :class="{ active: isSimulated }"></span>
-      <Clock :size="13" />
+      <Clock :size="14" />
       <span class="mono">{{ clockLabel }}</span>
       <span>| {{ activeTier.tag }}</span>
       <span class="sim-action">
@@ -114,7 +114,7 @@ const activeTier = computed(() => store.pricingState.value.activeTier)
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-radius: var(--radius-pill);
   border: 1px solid rgba(255, 255, 255, 0.16);
   background: var(--bg-dark);

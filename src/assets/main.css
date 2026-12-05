@@ -116,6 +116,10 @@ textarea {
   font: inherit;
 }
 
+svg.lucide {
+  stroke-width: 1.6;
+}
+
 .container {
   width: 100%;
   max-width: 1160px;
@@ -349,7 +353,7 @@ a:focus-visible {
 .textarea {
   width: 100%;
   min-height: 42px;
-  padding: 10px 14px;
+  padding: 10px 16px;
   border: 1.5px solid var(--border-color);
   border-radius: var(--radius-sm);
   background: var(--bg-surface);

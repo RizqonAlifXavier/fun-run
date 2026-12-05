@@ -319,7 +319,7 @@ function toggleFaq(idx: number): void {
             <img :src="heroMockup.imageUrl" :alt="heroMockup.title" loading="eager" />
             <div class="showcase-media-caption">
               <span class="showcase-location">
-                <MapPin :size="13" />
+                <MapPin :size="14" />
                 {{ DEFAULT_EVENT_INFO.venue }}
               </span>
               <strong>{{ DEFAULT_EVENT_INFO.eventTitle }}</strong>
@@ -453,7 +453,7 @@ function toggleFaq(idx: number): void {
               <div class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
                 <span class="tier-cd-label">{{ tierCountdown(tier).label }}</span>
                 <strong v-if="tierCountdown(tier).remainingMs > 0" class="tier-cd-timer mono">
-                  <Clock :size="13" />
+                  <Clock :size="14" />
                   <span>{{ formatCountdown(tierCountdown(tier).remainingMs) }}</span>
                 </strong>
                 <span v-else class="tier-cd-static mono">
@@ -499,7 +499,7 @@ function toggleFaq(idx: number): void {
             <div class="tier-countdown-bar" :class="`is-${tierCountdown(additionalTier).state}`">
               <span class="tier-cd-label">{{ tierCountdown(additionalTier).label }}</span>
               <strong v-if="tierCountdown(additionalTier).remainingMs > 0" class="tier-cd-timer mono">
-                <Clock :size="12" />
+                <Clock :size="14" />
                 <span>{{ formatCountdown(tierCountdown(additionalTier).remainingMs) }}</span>
               </strong>
               <span v-else class="tier-cd-static mono">
@@ -761,7 +761,7 @@ function toggleFaq(idx: number): void {
                     <span class="cat-cd-label">{{ categoryCountdown(cat).label }}</span>
                   </div>
                   <strong v-if="categoryCountdown(cat).remainingMs > 0" class="cat-cd-timer mono">
-                    <Clock :size="13" />
+                    <Clock :size="14" />
                     <span>{{ formatCountdown(categoryCountdown(cat).remainingMs) }}</span>
                   </strong>
                   <span v-else class="cat-cd-static mono">
@@ -1021,7 +1021,7 @@ function toggleFaq(idx: number): void {
   font-size: 0.75rem;
   font-weight: 500;
   color: rgba(167, 243, 208, 0.75);
-  margin-bottom: 3px;
+  margin-bottom: 4px;
 }
 
 .hero-fact dd {
@@ -1353,7 +1353,7 @@ function toggleFaq(idx: number): void {
   font-weight: 500;
   line-height: 1.35;
   color: var(--text-muted);
-  margin-bottom: 5px;
+  margin-bottom: 4px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1421,7 +1421,7 @@ function toggleFaq(idx: number): void {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2146,7 +2146,7 @@ function toggleFaq(idx: number): void {
 
 .faq-chevron {
   color: var(--text-muted);
-  transition: transform 0.2s ease;
+  transition: transform 0.18s var(--ease-out), color 0.16s var(--ease-out);
   flex-shrink: 0;
 }
 
@@ -2156,7 +2156,7 @@ function toggleFaq(idx: number): void {
 }
 
 .faq-a {
-  padding: 0 4px 18px;
+  padding: 0 4px 16px;
   color: var(--text-secondary);
   font-size: 0.92rem;
   line-height: 1.65;

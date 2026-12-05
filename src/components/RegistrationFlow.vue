@@ -1137,7 +1137,7 @@ async function submitWaitlist(): Promise<void> {
           placeholder="Kode Booking, email, atau No. WA"
         />
         <button type="submit" class="btn btn-outline" :disabled="isLookingUpOrder">
-          <Search :size="15" />
+          <Search :size="16" />
           <span>{{ isLookingUpOrder ? 'Mencari...' : 'Cek Pesanan' }}</span>
         </button>
       </div>
@@ -1148,7 +1148,7 @@ async function submitWaitlist(): Promise<void> {
     <template v-if="step === 2 && createdOrder">
       <div class="stepper stepper-2 card no-print">
         <div class="step-item done">
-          <span class="step-circle"><Check :size="15" /></span>
+          <span class="step-circle"><Check :size="16" /></span>
           <div>
             <strong>Pilih Tiket &amp; Data Peserta</strong>
             <small class="step-sub">Maks {{ MAX_TICKETS_PER_ORDER }} tiket (Dewasa &amp; Anak)</small>
@@ -1160,7 +1160,7 @@ async function submitWaitlist(): Promise<void> {
           :class="{ done: createdOrder.payment.status === 'PAID' }"
         >
           <span class="step-circle">
-            <Check v-if="createdOrder.payment.status === 'PAID'" :size="15" />
+            <Check v-if="createdOrder.payment.status === 'PAID'" :size="16" />
             <template v-else>2</template>
           </span>
           <div>
@@ -1209,7 +1209,7 @@ async function submitWaitlist(): Promise<void> {
             <div class="checkout-head">
               <div>
                 <span class="badge badge-lime">
-                  <Lock :size="12" />
+                  <Lock :size="14" />
                   Slot Tiket Terkunci
                 </span>
                 <h2>Selesaikan Pembayaran via QRIS</h2>
@@ -1247,8 +1247,8 @@ async function submitWaitlist(): Promise<void> {
                   class="btn-copy-light"
                   @click="copyText(String(createdOrder.totalAmount))"
                 >
-                  <Check v-if="copiedAmount" :size="13" />
-                  <Copy v-else :size="13" />
+                  <Check v-if="copiedAmount" :size="14" />
+                  <Copy v-else :size="14" />
                   <span>{{ copiedAmount ? 'Tersalin' : 'Salin Nominal' }}</span>
                 </button>
               </div>
@@ -1338,7 +1338,7 @@ async function submitWaitlist(): Promise<void> {
                 <strong>Kode Booking lengkap</strong> (<strong class="mono">{{ createdOrder.bookingCode }}</strong>) pada kolom pencarian di halaman sebelumnya.
               </p>
               <button type="button" class="btn btn-outline" @click="returnToStep1ForRetry">
-                <ArrowLeft :size="15" />
+                <ArrowLeft :size="16" />
                 <span>Cari Menggunakan Kode Booking</span>
               </button>
             </template>
@@ -1398,7 +1398,7 @@ async function submitWaitlist(): Promise<void> {
                   <img :src="proofPreviewUrl" alt="Preview bukti pembayaran" class="proof-thumb" />
                   <div class="proof-thumb-meta">
                     <span class="badge badge-success">
-                      <Check :size="12" /> Foto siap dikirim ({{ proofFileSizeKb }} KB)
+                      <Check :size="14" /> Foto siap dikirim ({{ proofFileSizeKb }} KB)
                     </span>
                     <button
                       v-if="!isProofLockedForOrder"
@@ -1470,7 +1470,7 @@ async function submitWaitlist(): Promise<void> {
                 "
                 @click="submitProofUpload"
               >
-                <Upload :size="17" />
+                <Upload :size="16" />
                 <span>
                   {{
                     isProofLockedForOrder
@@ -1483,7 +1483,7 @@ async function submitWaitlist(): Promise<void> {
               </button>
 
               <div class="upload-footnote">
-                <ShieldCheck :size="15" />
+                <ShieldCheck :size="14" />
                 <span>
                   ID Pembayaran:
                   <strong class="mono">{{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId ?? createdOrder.bookingCode }}</strong>
@@ -1599,7 +1599,7 @@ async function submitWaitlist(): Promise<void> {
               :disabled="isCheckingStatus"
               @click="refreshActiveOrderFromServer(false)"
             >
-              <RefreshCw :size="15" />
+              <RefreshCw :size="16" />
               <span>{{ isCheckingStatus ? 'Memeriksa...' : 'Cek Status Sekarang' }}</span>
             </button>
             <button
@@ -1608,7 +1608,7 @@ async function submitWaitlist(): Promise<void> {
               class="btn btn-dark"
               @click="startNewOrder()"
             >
-              <Plus :size="15" />
+              <Plus :size="16" />
               <span>Pesan Tiket Baru</span>
             </button>
             <WhatsAppBadge
@@ -1642,7 +1642,7 @@ async function submitWaitlist(): Promise<void> {
                         : 'badge-warning'
                   "
                 >
-                  <Mail :size="13" />
+                  <Mail :size="14" />
                   {{
                     createdOrder.eticket?.status === 'SENT'
                       ? 'Email E-Ticket Terkirim ke Inbox'
@@ -1690,7 +1690,7 @@ async function submitWaitlist(): Promise<void> {
                 class="btn btn-primary btn-sm"
                 @click="handleDownloadAllETickets"
               >
-                <Download :size="15" />
+                <Download :size="14" />
                 <span>
                   {{
                     createdOrder.participants.length > 1
@@ -1700,7 +1700,7 @@ async function submitWaitlist(): Promise<void> {
                 </span>
               </button>
               <button type="button" class="btn btn-dark btn-sm" @click="printETickets">
-                <Printer :size="15" />
+                <Printer :size="14" />
                 <span>Cetak / PDF</span>
               </button>
               <button
@@ -1708,7 +1708,7 @@ async function submitWaitlist(): Promise<void> {
                 class="btn btn-outline btn-sm"
                 @click="showEmailPreview = !showEmailPreview"
               >
-                <Eye :size="15" />
+                <Eye :size="14" />
                 <span>
                   {{ showEmailPreview ? 'Tutup Preview Email' : 'Lihat Email Terkirim' }}
                 </span>
@@ -1719,7 +1719,7 @@ async function submitWaitlist(): Promise<void> {
                 :disabled="isResendingEmail"
                 @click="handleResendEmail"
               >
-                <Send :size="15" />
+                <Send :size="14" />
                 <span>{{ isResendingEmail ? 'Mengirim...' : 'Kirim Ulang ke Email Pemesan' }}</span>
               </button>
               <button
@@ -1901,11 +1901,11 @@ async function submitWaitlist(): Promise<void> {
               class="btn btn-primary"
               @click="returnToStep1ForRetry"
             >
-              <RefreshCw :size="15" />
+              <RefreshCw :size="16" />
               <span>Pesan Ulang Tiket Sekarang</span>
             </button>
             <button v-else type="button" class="btn btn-outline" @click="returnToStep1ForRetry">
-              <ArrowLeft :size="15" />
+              <ArrowLeft :size="16" />
               <span>Kembali</span>
             </button>
             <WhatsAppBadge
@@ -1925,7 +1925,7 @@ async function submitWaitlist(): Promise<void> {
             class="badge"
             :class="store.effectiveSalesStatus.value === 'COMING_SOON' ? 'badge-lime' : 'badge-danger'"
           >
-            <Clock :size="13" />
+            <Clock :size="14" />
             {{
               store.effectiveSalesStatus.value === 'COMING_SOON'
                 ? 'Penjualan Tiket Coming Soon'
@@ -2006,7 +2006,7 @@ async function submitWaitlist(): Promise<void> {
         <div v-if="store.myWaitlistEntry.value && !waitlistSaved" class="active-alert-banner">
           <div>
             <span class="badge badge-success">
-              <Check :size="13" /> Alert Anda Aktif
+              <Check :size="14" /> Alert Anda Aktif
             </span>
             <p class="field-hint">
               Terdaftar atas nama <strong>{{ store.myWaitlistEntry.value.name }}</strong>
@@ -2026,10 +2026,10 @@ async function submitWaitlist(): Promise<void> {
 
         <div v-if="waitlistSaved" class="waitlist-success">
           <span class="badge badge-success">
-            <Check :size="13" />
+            <Check :size="14" />
             Alert Pengingat Berhasil Dipasang
           </span>
-          <h2>Terima kasih, kontak Anda sudah masuk daftar prioritas.</h2>
+          <h2>Kontak Anda masuk daftar prioritas pembukaan</h2>
           <p class="field-hint">
             Saat panitia membuka penjualan tiket <strong>Umum 5K</strong> atau
             <strong>Kids Dash 1K</strong>, pemberitahuan langsung dikirimkan ke WhatsApp &amp; email
@@ -2115,7 +2115,7 @@ async function submitWaitlist(): Promise<void> {
               <span>Kembali ke Beranda</span>
             </button>
             <button type="submit" class="btn btn-primary btn-lg" :disabled="isSubmittingWaitlist">
-              <Bell :size="17" />
+              <Bell :size="16" />
               <span>
                 {{ isSubmittingWaitlist ? 'Menyimpan...' : 'Simpan Pengingat Pembukaan' }}
               </span>
@@ -2143,7 +2143,7 @@ async function submitWaitlist(): Promise<void> {
           :class="{ active: step === 1, done: step === 2 }"
         >
           <span class="step-circle">
-            <Check v-if="step === 2" :size="15" />
+            <Check v-if="step === 2" :size="16" />
             <template v-else>1</template>
           </span>
           <div>
@@ -2157,7 +2157,7 @@ async function submitWaitlist(): Promise<void> {
           :class="{ active: step === 2, done: createdOrder?.payment.status === 'PAID' }"
         >
           <span class="step-circle">
-            <Check v-if="createdOrder?.payment.status === 'PAID'" :size="15" />
+            <Check v-if="createdOrder?.payment.status === 'PAID'" :size="16" />
             <template v-else>2</template>
           </span>
           <div>
@@ -2476,7 +2476,7 @@ async function submitWaitlist(): Promise<void> {
 
             <!-- NOTICE: MULTI-TICKET SHARED / OPTIONAL PARTICIPANT CONTACT -->
             <div v-if="participants.length > 1" class="multi-pax-notice">
-              <Users :size="17" />
+              <Users :size="16" />
               <div>
                 <strong>
                   Pembelian {{ participants.length }} Tiket Sekaligus (Keluarga / Rombongan)
@@ -2860,7 +2860,7 @@ async function submitWaitlist(): Promise<void> {
                         : `Lanjut ke Pembayaran (${formatIDR(subtotal)})`
                     }}
                   </span>
-                  <ArrowRight v-if="!isLockingSeats" :size="17" />
+                  <ArrowRight v-if="!isLockingSeats" :size="16" />
                 </button>
               </div>
             </div>
@@ -2931,7 +2931,7 @@ async function submitWaitlist(): Promise<void> {
         </div>
 
         <div v-else class="card empty-selection-card">
-          <strong>Pilih minimal 1 tiket di atas untuk mulai mengisi data peserta.</strong>
+          <strong>Pilih minimal 1 tiket di atas untuk mengisi data peserta</strong>
           <span class="field-hint">
             Anda dapat membeli hingga {{ MAX_TICKETS_PER_ORDER }} tiket dalam sekali pesan (Fun Run
             5K Dewasa dan/atau Kids Dash 1K Anak).
@@ -2970,13 +2970,13 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .gate-inner h1 {
-  color: #ffffff !important;
+  color: #ffffff;
   font-size: clamp(1.55rem, 2.8vw, 2.15rem);
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
 }
 
 .gate-desc {
-  color: rgba(226, 248, 236, 0.88) !important;
+  color: rgba(226, 248, 236, 0.88);
   font-size: 0.95rem;
   max-width: 64ch;
 }
@@ -2986,7 +2986,7 @@ async function submitWaitlist(): Promise<void> {
   background: rgba(3, 25, 17, 0.5);
   border: 1px solid rgba(167, 243, 208, 0.22);
   border-radius: 12px;
-  padding: 18px 20px;
+  padding: 16px 20px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -3057,7 +3057,7 @@ async function submitWaitlist(): Promise<void> {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  padding: 16px 18px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -3096,7 +3096,7 @@ async function submitWaitlist(): Promise<void> {
   background: #ecfdf5;
   border: 1px solid #86efac;
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 12px 16px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -3222,7 +3222,7 @@ async function submitWaitlist(): Promise<void> {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 10px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -3245,7 +3245,7 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   flex-direction: column;
   border: 1.5px solid var(--border-color);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  transition: border-color 0.16s var(--ease-out), box-shadow 0.16s var(--ease-out);
 }
 
 .cat-select-card.selected {
@@ -3272,10 +3272,10 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .cat-select-body {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
   flex: 1;
 }
 
@@ -3478,8 +3478,8 @@ async function submitWaitlist(): Promise<void> {
 .multi-pax-notice {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 12px 16px;
   border-radius: 10px;
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
@@ -3539,7 +3539,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .size-guide-bar {
-  padding: 14px 20px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3709,7 +3709,7 @@ async function submitWaitlist(): Promise<void> {
   background: #edf5f0;
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  padding: 18px 20px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -3796,10 +3796,10 @@ async function submitWaitlist(): Promise<void> {
   border-left: 3px solid var(--hero-red);
   background: #f7faf8;
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .waiver-snk-title {
@@ -3822,9 +3822,9 @@ async function submitWaitlist(): Promise<void> {
 .waiver-box {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
+  gap: 12px;
   background: var(--bg-muted);
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-radius: 10px;
   font-size: 0.86rem;
   line-height: 1.55;
@@ -3832,7 +3832,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .waiver-box input {
-  margin-top: 3px;
+  margin-top: 4px;
   flex-shrink: 0;
   accent-color: var(--hero-red);
 }
@@ -3840,8 +3840,8 @@ async function submitWaitlist(): Promise<void> {
 .lock-notice-box {
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 12px 14px;
+  gap: 12px;
+  padding: 12px 16px;
   border-radius: 10px;
   background: #ecfdf5;
   border: 1px solid #86efac;
@@ -3860,7 +3860,7 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   align-items: flex-start;
   gap: 12px;
-  padding: 14px 16px;
+  padding: 16px;
   border-radius: 10px;
   background: #fef2f2;
   border: 1px solid #fca5a5;
@@ -3914,7 +3914,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .preview-summary {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4007,7 +4007,7 @@ async function submitWaitlist(): Promise<void> {
   background: #f0fdf4;
   border: 1px solid #86efac;
   color: #14532d;
-  padding: 14px 18px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -4023,7 +4023,7 @@ async function submitWaitlist(): Promise<void> {
 .lookup-switcher {
   background: #f8fafc;
   border: 1px solid var(--border-color);
-  padding: 14px 18px;
+  padding: 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4087,7 +4087,7 @@ async function submitWaitlist(): Promise<void> {
 .expiry-box {
   background: #fef3c7;
   color: #92400e;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-radius: 10px;
   text-align: right;
   border: 1px solid #fcd34d;
@@ -4106,7 +4106,7 @@ async function submitWaitlist(): Promise<void> {
 .amount-banner {
   background: var(--bg-dark);
   color: #ffffff;
-  padding: 16px 18px;
+  padding: 16px 20px;
   border-radius: 12px;
   display: flex;
   justify-content: space-between;
@@ -4167,7 +4167,7 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-radius: 12px;
   border: 1.5px solid var(--hero-red);
   background: #ecfdf5;
@@ -4211,7 +4211,7 @@ async function submitWaitlist(): Promise<void> {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -4265,7 +4265,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .proof-dropzone.has-preview {
-  padding: 14px;
+  padding: 16px;
   border-style: solid;
   border-color: #86efac;
   background: #f0fdf4;
@@ -4415,7 +4415,7 @@ async function submitWaitlist(): Promise<void> {
   background: var(--bg-muted);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 12px 14px;
+  padding: 12px 16px;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -4603,7 +4603,7 @@ async function submitWaitlist(): Promise<void> {
   font-size: 1.15rem;
   color: var(--bg-dark);
   background: var(--bg-muted);
-  padding: 3px 10px;
+  padding: 4px 12px;
   border-radius: 6px;
 }
 
@@ -4612,7 +4612,7 @@ async function submitWaitlist(): Promise<void> {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
   background: var(--bg-muted);
-  padding: 12px 14px;
+  padding: 12px 16px;
   border-radius: 10px;
 }
 
@@ -4629,12 +4629,12 @@ async function submitWaitlist(): Promise<void> {
 .bt-stub {
   background: #f5faf7;
   border-left: 2px dashed var(--border-strong);
-  padding: 18px 16px;
+  padding: 20px 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
 }
 
 .bt-dl-btn {
@@ -4644,7 +4644,7 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .lookup-bar {
-  padding: 14px 18px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4843,6 +4843,15 @@ async function submitWaitlist(): Promise<void> {
     display: flex;
     align-items: center;
     justify-content: space-between;
+  }
+
+  .amount-right-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .truncate-email {
+    max-width: 60%;
   }
 
   .lookup-controls {

@@ -55,7 +55,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
         <div class="footer-grid">
           <div class="footer-col">
             <div class="footer-title">
-              <span class="footer-icon"><Zap :size="15" /></span>
+              <span class="footer-icon"><Zap :size="16" /></span>
               <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
             </div>
             <p class="footer-sub">

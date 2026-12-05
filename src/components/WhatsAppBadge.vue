@@ -44,7 +44,7 @@ const waHref = computed(() => {
   align-items: center;
   gap: 8px;
   min-height: 40px;
-  padding: 8px 14px;
+  padding: 8px 16px;
   border-radius: 9999px;
   background: #0d6e42;
   color: #ffffff;

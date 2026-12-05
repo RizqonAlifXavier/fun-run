@@ -113,7 +113,7 @@ async function checkLiveIntegrity(triggerLockOnFail = true): Promise<boolean> {
     area.querySelector('img, svg:not(.lucide), iframe, object, embed') !== null
   ) {
     if (triggerLockOnFail) {
-      markTampered('Terdeteksi sisipan elemen gambar/overlay tidak sah pada area QRIS resmi JTOWN!')
+      markTampered('Terdeteksi sisipan elemen gambar/overlay tidak sah pada area QRIS resmi JTOWN.')
     }
     return false
   }
@@ -143,7 +143,7 @@ async function checkLiveIntegrity(triggerLockOnFail = true): Promise<boolean> {
     if (pixelHash !== expectedCanvasPixelSha256) {
       if (triggerLockOnFail) {
         markTampered(
-          'Piksel QRIS pada layar telah dimodifikasi! Transaksi dikunci demi keamanan pembayaran Anda.',
+          'Piksel QRIS pada layar telah dimodifikasi. Transaksi dikunci demi keamanan pembayaran Anda.',
         )
       }
       return false
@@ -204,7 +204,7 @@ async function verifyAndRenderQris(): Promise<void> {
 
     if (digestHex !== LOCKED_QRIS.sha256) {
       markTampered(
-        'Integritas SHA-256 gambar QRIS tidak cocok dengan hash resmi JTOWN. Kemungkinan gambar QRIS diubah atau dibajak!',
+        'Integritas SHA-256 gambar QRIS tidak cocok dengan hash resmi JTOWN. Gambar QRIS terindikasi telah diubah.',
       )
       return
     }
@@ -277,7 +277,7 @@ function installDomTamperObserver(): void {
     for (const m of mutations) {
       if (m.type === 'characterData') {
         markTampered(
-          'Terdeteksi modifikasi teks merchant/nominal QRIS melalui developer tools atau ekstensi!',
+          'Terdeteksi modifikasi teks merchant/nominal QRIS melalui developer tools atau ekstensi.',
         )
         return
       }
@@ -288,7 +288,7 @@ function installDomTamperObserver(): void {
           }
         }
         markTampered(
-          'Terdeteksi modifikasi DOM/ekstensi browser pada area QRIS! Tampilan dikunci demi keamanan transaksi Anda.',
+          'Terdeteksi modifikasi DOM/ekstensi browser pada area QRIS. Tampilan dikunci demi keamanan transaksi Anda.',
         )
         return
       }

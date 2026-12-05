@@ -163,7 +163,7 @@ onBeforeUnmount(() => {
 
       <div class="nav-status">
         <div class="tier-pill">
-          <Clock :size="13" />
+          <Clock :size="14" />
           <span class="tier-pill-name">
             {{
               salesStatus === 'COMING_SOON'

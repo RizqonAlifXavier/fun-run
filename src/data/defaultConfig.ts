@@ -10,7 +10,7 @@ import type {
 export const DEFAULT_EVENT_INFO = {
   brandName: 'JTOWN SUPERHERO RUN 2027',
   eventTitle: 'JTOWN Superhero Umum 5K & Kids Dash 1K',
-  tagline: 'Semangat Pahlawan di Lintasan, Lari Nyaman Tanpa Kostum Khusus!',
+  tagline: 'Semangat Pahlawan di Lintasan, Lari Nyaman Tanpa Kostum Khusus',
   eventDateLabel: 'Minggu, 24 Januari 2027',
   eventTimeLabel: '05.30 – 10.30 WIB',
   venue: 'JTOWN Food & Entertainment Center',

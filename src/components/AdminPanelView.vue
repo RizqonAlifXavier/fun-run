@@ -765,7 +765,7 @@ function downloadCsv(): void {
             class="btn btn-outline btn-sm"
             @click="store.switchPortal('buyer')"
           >
-            <ArrowLeft :size="15" />
+            <ArrowLeft :size="16" />
             <span>Lihat Halaman Publik</span>
           </button>
           <button
@@ -774,7 +774,7 @@ function downloadCsv(): void {
             class="btn btn-dark btn-sm"
             @click="store.logoutAdmin()"
           >
-            <LogOut :size="15" />
+            <LogOut :size="16" />
             <span>Keluar Admin</span>
           </button>
         </div>
@@ -832,7 +832,7 @@ function downloadCsv(): void {
               class="badge"
               :class="store.storageMode.value === 'supabase' ? 'badge-success' : 'badge-warning'"
             >
-              <Database :size="12" />
+              <Database :size="14" />
               {{
                 store.storageMode.value === 'supabase'
                   ? 'Supabase Terhubung'
@@ -1195,13 +1195,13 @@ function downloadCsv(): void {
             v-model="orderSearch"
             type="search"
             class="input order-search-input"
-            placeholder="Cari Kode Booking, ID Bayar (PAY-), nominal (135000), atau nama..."
+            placeholder="Cari Kode Booking, ID Bayar, nominal, atau nama"
           />
         </div>
 
         <div v-if="filteredOrders.length === 0" class="card empty-queue-card">
           <ShieldCheck :size="24" />
-          <strong>Tidak ada pesanan pada filter ini.</strong>
+          <strong>Tidak ada pesanan pada filter ini</strong>
           <span class="field-hint">
             Pesanan baru yang mengunggah bukti bayar QRIS Statis JTOWN akan muncul otomatis di sini.
           </span>
@@ -1227,7 +1227,7 @@ function downloadCsv(): void {
                   :class="waitingSlaMeta(ord)!.cls"
                   :title="`Upload: ${waitingSlaMeta(ord)!.uploadedWib} | Estimasi 1x24j: ${waitingSlaMeta(ord)!.deadlineWib}`"
                 >
-                  <Clock :size="12" />
+                  <Clock :size="14" />
                   {{ waitingSlaMeta(ord)!.label }}
                 </span>
               </div>
@@ -1236,7 +1236,7 @@ function downloadCsv(): void {
                   v-if="getDuplicateProofSiblings(ord).length > 0"
                   class="badge badge-danger"
                 >
-                  <AlertTriangle :size="12" />
+                  <AlertTriangle :size="14" />
                   Hash Sama ({{ getDuplicateProofSiblings(ord).map((m) => m.bookingCode).join(', ') }})
                 </span>
                 <span v-if="ord.isGiveaway || ord.payment.channelId === 'giveaway_code'" class="badge badge-lime">
@@ -1299,7 +1299,7 @@ function downloadCsv(): void {
 
               <template v-if="ord.payment.status === 'WAITING_VERIFICATION'">
                 <span v-if="waitingSlaMeta(ord)" class="field-hint inline-clock">
-                  <Clock :size="13" />
+                  <Clock :size="14" />
                   Estimasi 1x24j: {{ waitingSlaMeta(ord)!.deadlineWib }}
                 </span>
                 <button
@@ -1331,7 +1331,7 @@ function downloadCsv(): void {
 
               <template v-else-if="ord.payment.status === 'PENDING_PROOF'">
                 <span class="field-hint inline-clock">
-                  <Clock :size="13" />
+                  <Clock :size="14" />
                   Menunggu bukti bayar QRIS s/d {{ formatDateTimeID(ord.payment.expiresAt) }} WIB
                 </span>
                 <button
@@ -1681,7 +1681,7 @@ function downloadCsv(): void {
             v-model="participantSearch"
             type="search"
             class="input"
-            placeholder="Cari Kode Booking, nama peserta, email, atau nomor BIB (FR/KD)..."
+            placeholder="Cari Kode Booking, nama peserta, email, atau BIB"
           />
           <button
             type="button"
@@ -1763,7 +1763,7 @@ function downloadCsv(): void {
                     class="btn btn-primary btn-sm"
                     @click="openProofModal(row.order)"
                   >
-                    <Eye :size="13" />
+                    <Eye :size="14" />
                     <span>Verifikasi</span>
                   </button>
                   <button
@@ -1773,7 +1773,7 @@ function downloadCsv(): void {
                     :disabled="busyOrderId === row.orderId"
                     @click="resendETicketFromAdmin(row.orderId)"
                   >
-                    <Mail :size="13" />
+                    <Mail :size="14" />
                     <span>Kirim E-Ticket</span>
                   </button>
                   <span v-else class="field-hint">-</span>
@@ -1872,7 +1872,7 @@ function downloadCsv(): void {
               @error="proofImageError = true"
             />
             <div v-else class="proof-img-fallback">
-              <strong>Gambar bukti pembayaran tidak dapat dimuat.</strong>
+              <strong>Gambar bukti pembayaran tidak dapat dimuat</strong>
               <span class="field-hint">
                 Pastikan sesi admin aktif atau buka tautan di bawah untuk memeriksa respons server.
               </span>
@@ -1883,7 +1883,7 @@ function downloadCsv(): void {
               rel="noopener noreferrer"
               class="btn btn-outline btn-sm"
             >
-              <ExternalLink :size="13" />
+              <ExternalLink :size="14" />
               <span>Buka Gambar Ukuran Penuh</span>
             </a>
           </div>
@@ -1979,7 +1979,7 @@ function downloadCsv(): void {
               class="proof-modal-review-box"
             >
               <div v-if="modalError" class="admin-toast toast-err" role="alert">
-                <X :size="15" />
+                <X :size="16" />
                 <span>{{ modalError }}</span>
               </div>
 
@@ -2291,7 +2291,7 @@ function downloadCsv(): void {
   align-items: center;
   gap: 8px;
   font-size: 0.8rem;
-  margin-bottom: 5px;
+  margin-bottom: 4px;
 }
 
 .wave-bar-track {
@@ -2437,7 +2437,7 @@ function downloadCsv(): void {
 
 /* Verification Queue */
 .order-filter-bar {
-  padding: 14px 16px;
+  padding: 12px 16px;
   display: flex;
   justify-content: space-between;
   align-items: center;
@@ -2474,7 +2474,7 @@ function downloadCsv(): void {
 }
 
 .order-review-card {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -2619,7 +2619,7 @@ function downloadCsv(): void {
   background: #f8fafc;
   border: 1px solid var(--border-color);
   border-radius: 12px;
-  padding: 14px;
+  padding: 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2812,12 +2812,12 @@ function downloadCsv(): void {
 }
 
 .sim-control-card {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   justify-content: space-between;
   align-items: center;
   flex-wrap: wrap;
-  gap: 14px;
+  gap: 16px;
   background: #f0fdf4;
   border-color: #86efac;
 }
@@ -2848,10 +2848,10 @@ function downloadCsv(): void {
 }
 
 .tier-edit-card {
-  padding: 18px 20px;
+  padding: 20px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .tier-edit-top {
@@ -2900,7 +2900,7 @@ function downloadCsv(): void {
 }
 
 .jersey-recap-bar {
-  padding: 14px 18px;
+  padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2939,7 +2939,7 @@ function downloadCsv(): void {
 
 .data-table th,
 .data-table td {
-  padding: 12px 14px;
+  padding: 12px 16px;
   text-align: left;
   border-bottom: 1px solid var(--border-color);
   vertical-align: top;
@@ -3008,10 +3008,15 @@ function downloadCsv(): void {
   .sales-control-btns,
   .orc-actions,
   .proof-modal-actions,
-  .tier-editor-btns {
+  .tier-editor-btns,
+  .admin-tabs {
     width: 100%;
     flex-direction: column;
     align-items: stretch;
+  }
+
+  .admin-tabs .btn {
+    width: 100%;
   }
 
   .inline-clock {
