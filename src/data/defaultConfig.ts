@@ -133,7 +133,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
       'Jersey Dry-Fit (S–3XL)',
       'Nomor Dada (BIB) Fisik',
       'Medali Finisher Superhero',
-      'Pos Hidrasi & Asuransi',
+      'Pos Hidrasi & Refreshment',
     ],
   },
   {

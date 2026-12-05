@@ -214,22 +214,31 @@ function toggleFaq(idx: number): void {
 
       <div class="container hero-grid">
         <div class="hero-copy">
-          <div class="hero-eyebrow">
-            <span class="eyebrow-status">
-              <span class="status-dot" aria-hidden="true"></span>
-              {{
-                isComingSoon
-                  ? 'Penjualan Tiket Coming Soon'
-                  : isClosed
-                    ? 'Penjualan Ditutup'
-                    : 'Pendaftaran Resmi Dibuka'
-              }}
-            </span>
-            <span class="eyebrow-divider" aria-hidden="true">&middot;</span>
-            <span class="eyebrow-date">
-              <Calendar :size="14" />
-              {{ DEFAULT_EVENT_INFO.eventDateLabel }}
-            </span>
+          <div class="hero-brand-row">
+            <div class="hero-brand-seal">
+              <img
+                src="/images/jtown-logo.png"
+                alt="Logo Resmi JTOWN Superhero Run 5K"
+                class="hero-brand-logo"
+              />
+            </div>
+
+            <div class="hero-eyebrow">
+              <span class="eyebrow-status">
+                <span class="status-dot" aria-hidden="true"></span>
+                {{
+                  isComingSoon
+                    ? 'Penjualan Tiket Coming Soon'
+                    : isClosed
+                      ? 'Penjualan Ditutup'
+                      : 'Pendaftaran Resmi Dibuka'
+                }}
+              </span>
+              <span class="eyebrow-date">
+                <Calendar :size="14" />
+                {{ DEFAULT_EVENT_INFO.eventDateLabel }}
+              </span>
+            </div>
           </div>
 
           <h1>
@@ -900,15 +909,42 @@ function toggleFaq(idx: number): void {
   align-items: center;
 }
 
-.hero-eyebrow {
-  display: inline-flex;
-  flex-wrap: wrap;
+.hero-brand-row {
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.hero-brand-seal {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid rgba(167, 243, 208, 0.35);
+  padding: 4px;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.hero-brand-logo {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+}
+
+.hero-eyebrow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   font-size: 0.8125rem;
   font-weight: 500;
   color: rgba(226, 248, 236, 0.88);
-  margin-bottom: 16px;
+  margin-bottom: 0;
 }
 
 .eyebrow-status {
@@ -924,10 +960,6 @@ function toggleFaq(idx: number): void {
   height: 8px;
   border-radius: 50%;
   background: #4ade80;
-}
-
-.eyebrow-divider {
-  color: rgba(255, 255, 255, 0.35);
 }
 
 .eyebrow-date {
@@ -2157,6 +2189,17 @@ function toggleFaq(idx: number): void {
 @media (max-width: 640px) {
   .hero {
     padding: 32px 0 40px;
+  }
+
+  .hero-brand-row {
+    gap: 12px;
+    margin-bottom: 16px;
+  }
+
+  .hero-brand-seal {
+    width: 72px;
+    height: 72px;
+    padding: 4px;
   }
 
   .hero-copy h1 {

@@ -9,7 +9,7 @@ import {
   type ComponentPublicInstance,
   type CSSProperties,
 } from 'vue'
-import { Bell, Clock, Zap } from '@lucide/vue'
+import { Bell, Clock } from '@lucide/vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import { formatCountdown } from '@/utils/pricing'
@@ -124,8 +124,12 @@ onBeforeUnmount(() => {
   <header ref="headerEl" class="navbar no-print">
     <div class="container navbar-inner">
       <button type="button" class="brand" @click="goHome">
-        <span class="brand-mark" aria-hidden="true">
-          <Zap :size="16" :stroke-width="2" />
+        <span class="brand-mark">
+          <img
+            src="/favicon.png"
+            alt="Logo JTOWN Superhero Run 5K"
+            class="brand-logo-img"
+          />
         </span>
         <span class="brand-text">
           <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
@@ -229,15 +233,21 @@ onBeforeUnmount(() => {
 }
 
 .brand-mark {
-  width: 36px;
-  height: 36px;
-  border-radius: 8px;
-  background: var(--bg-dark);
-  color: #4ade80;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: transparent;
   display: grid;
   place-items: center;
-  box-shadow: var(--shadow-sm);
+  overflow: hidden;
   flex-shrink: 0;
+}
+
+.brand-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
 }
 
 .brand-text {
@@ -381,9 +391,8 @@ onBeforeUnmount(() => {
   }
 
   .brand-mark {
-    width: 32px;
-    height: 32px;
-    border-radius: 8px;
+    width: 36px;
+    height: 36px;
   }
 
   .brand-text strong {
