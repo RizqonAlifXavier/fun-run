@@ -53,6 +53,7 @@ const pinError = ref('')
 const isSubmittingPin = ref(false)
 const isRefreshing = ref(false)
 const isExportingExcel = ref(false)
+const excelProgressLabel = ref('')
 const showAnalyticsCharts = ref(true)
 const busyOrderId = ref<string | null>(null)
 
@@ -706,14 +707,19 @@ const jerseyChartBars = computed(() => {
 async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promise<void> {
   if (isExportingExcel.value) return
   isExportingExcel.value = true
+  excelProgressLabel.value = 'Menyiapkan Excel...'
   try {
     await store.refreshAdminSnapshot()
+    const updateProgress = (done: number, total: number) => {
+      excelProgressLabel.value =
+        total > 0 ? `Memuat Bukti (${done}/${total})...` : 'Menyusun File Excel...'
+    }
     const bytes =
       kind === 'biodata'
         ? store.exportParticipantsXlsx()
         : kind === 'payments'
-          ? store.exportPaymentsXlsx()
-          : store.exportFullWorkbookXlsx()
+          ? await store.exportPaymentsWithProofsXlsx(updateProgress)
+          : await store.exportFullWorkbookWithProofsXlsx(updateProgress)
     const arrayBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     const blob = new Blob([arrayBuf], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -731,9 +737,14 @@ async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promi
     link.download = fileLabel
     link.click()
     URL.revokeObjectURL(url)
-    showNotice(`Berhasil mengunduh ${fileLabel} dari database terbaru.`)
+    showNotice(
+      kind === 'biodata'
+        ? `Berhasil mengunduh ${fileLabel} dari database terbaru.`
+        : `Berhasil mengunduh ${fileLabel} beserta foto bukti pembayaran.`,
+    )
   } finally {
     isExportingExcel.value = false
+    excelProgressLabel.value = ''
   }
 }
 
@@ -850,7 +861,7 @@ function downloadCsv(): void {
             @click="downloadExcelReport('full')"
           >
             <FileSpreadsheet :size="14" />
-            <span>{{ isExportingExcel ? 'Menyiapkan Excel...' : 'Download Excel Lengkap (.XLSX)' }}</span>
+            <span>{{ isExportingExcel ? (excelProgressLabel || 'Menyiapkan Excel...') : 'Download Excel Lengkap (.XLSX)' }}</span>
           </button>
           <button
             type="button"
@@ -984,7 +995,7 @@ function downloadCsv(): void {
             <strong>Grafik Penjualan &amp; Penarikan Laporan Excel dari Database</strong>
             <p class="field-hint">
               Pantau pemasukan QRIS per gelombang, status verifikasi bukti bayar, tren harian,
-              serta tarik data rapi siap cetak (.XLSX).
+              serta tarik laporan (.XLSX) dilengkapi foto bukti pembayaran.
             </p>
           </div>
           <div class="excel-actions-row">
@@ -995,7 +1006,7 @@ function downloadCsv(): void {
               @click="downloadExcelReport('payments')"
             >
               <FileSpreadsheet :size="14" />
-              <span>Rekap Bukti &amp; Nominal (.XLSX)</span>
+              <span>{{ isExportingExcel ? (excelProgressLabel || 'Menyiapkan Excel...') : 'Rekap Bukti & Nominal (.XLSX)' }}</span>
             </button>
             <button
               type="button"
@@ -1690,7 +1701,7 @@ function downloadCsv(): void {
             @click="downloadExcelReport('full')"
           >
             <FileSpreadsheet :size="16" />
-            <span>Download Excel Lengkap (.XLSX)</span>
+            <span>{{ isExportingExcel ? (excelProgressLabel || 'Menyiapkan Excel...') : 'Download Excel Lengkap (.XLSX)' }}</span>
           </button>
           <button
             type="button"

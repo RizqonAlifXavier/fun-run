@@ -8,11 +8,29 @@ export interface ExcelCell {
   style?: number
 }
 
+export interface NormalizedExcelImage {
+  data: Uint8Array
+  extension: 'jpg' | 'png'
+  widthPx: number
+  heightPx: number
+}
+
+export interface ExcelEmbeddedImage extends NormalizedExcelImage {
+  /** 0-based row index inside sheet.rows */
+  rowIndex: number
+  /** 0-based column index inside sheet.rows */
+  colIndex: number
+  name?: string
+  description?: string
+}
+
 export interface ExcelSheetInput {
   name: string
   columns?: number[]
   freezeTopRow?: boolean
   autoFilterLastCol?: number
+  rowHeights?: Record<number, number>
+  images?: ExcelEmbeddedImage[]
   rows: ExcelCell[][]
 }
 
@@ -207,11 +225,169 @@ function computeColWidths(rows: ExcelCell[][]): number[] {
   return widths
 }
 
-function buildWorksheetXml(sheet: ExcelSheetInput): string {
-  const widths = sheet.columns ?? computeColWidths(sheet.rows)
+const EMU_PER_PX = 9525
+const PROOF_IMAGE_COL_WIDTH_CHARS = 36
+const PROOF_IMAGE_ROW_HEIGHT_PT = 124
+
+/** Reads pixel dimensions directly from raw PNG/JPEG headers without external libraries. */
+export function detectImageDimensions(
+  bytes: Uint8Array,
+): { extension: 'jpg' | 'png'; widthPx: number; heightPx: number } | null {
+  if (bytes.length < 24) return null
+
+  // PNG: 89 50 4E 47 0D 0A 1A 0A -> IHDR width (16..19), height (20..23)
+  if (
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    const widthPx = view.getUint32(16, false)
+    const heightPx = view.getUint32(20, false)
+    if (widthPx > 0 && heightPx > 0) {
+      return { extension: 'png', widthPx, heightPx }
+    }
+    return null
+  }
+
+  // JPEG: FF D8 -> scan markers for SOF0..SOF15 (except DHT 0xC4, JPG 0xC8, DAC 0xCC)
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let pos = 2
+    while (pos + 4 < bytes.length) {
+      if (bytes[pos] !== 0xff) {
+        pos += 1
+        continue
+      }
+      while (pos < bytes.length && bytes[pos] === 0xff) pos += 1
+      if (pos >= bytes.length) break
+      const marker = bytes[pos]!
+      pos += 1
+      if (marker === 0x00 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd9)) {
+        continue
+      }
+      if (pos + 2 > bytes.length) break
+      const segLen = (bytes[pos]! << 8) | bytes[pos + 1]!
+      if (segLen < 2 || pos + segLen > bytes.length) break
+      const isSof =
+        marker >= 0xc0 &&
+        marker <= 0xcf &&
+        marker !== 0xc4 &&
+        marker !== 0xc8 &&
+        marker !== 0xcc
+      if (isSof && pos + 7 < bytes.length) {
+        const heightPx = (bytes[pos + 3]! << 8) | bytes[pos + 4]!
+        const widthPx = (bytes[pos + 5]! << 8) | bytes[pos + 6]!
+        if (widthPx > 0 && heightPx > 0) {
+          return { extension: 'jpg', widthPx, heightPx }
+        }
+      }
+      pos += segLen
+    }
+    return { extension: 'jpg', widthPx: 320, heightPx: 220 }
+  }
+
+  return null
+}
+
+/**
+ * Normalizes uploaded payment proof bytes into Excel-compatible JPEG thumbnails (max 360x240 px)
+ * in browser environments so even large smartphone photos or WebP screenshots render cleanly
+ * inside .xlsx rows without bloating workbook file size.
+ */
+export async function normalizeProofImageForExcel(
+  rawBytes: Uint8Array,
+  mimeType = 'image/jpeg',
+  maxWidth = 360,
+  maxHeight = 240,
+): Promise<NormalizedExcelImage | null> {
+  if (!(rawBytes instanceof Uint8Array) || rawBytes.length < 16) return null
+
+  if (
+    typeof document !== 'undefined' &&
+    typeof Image !== 'undefined' &&
+    typeof URL !== 'undefined' &&
+    typeof URL.createObjectURL === 'function'
+  ) {
+    try {
+      const safeBuf = rawBytes.buffer.slice(
+        rawBytes.byteOffset,
+        rawBytes.byteOffset + rawBytes.byteLength,
+      ) as ArrayBuffer
+      const blob = new Blob([safeBuf], { type: mimeType || 'image/jpeg' })
+      const objUrl = URL.createObjectURL(blob)
+      try {
+        const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+          const el = new Image()
+          el.onload = () => resolve(el)
+          el.onerror = () => reject(new Error('Image decode failed'))
+          el.src = objUrl
+        })
+        const srcW = Math.max(1, img.naturalWidth || img.width || 320)
+        const srcH = Math.max(1, img.naturalHeight || img.height || 220)
+        const scale = Math.min(1, maxWidth / srcW, maxHeight / srcH)
+        const dstW = Math.max(1, Math.round(srcW * scale))
+        const dstH = Math.max(1, Math.round(srcH * scale))
+
+        const canvas = document.createElement('canvas')
+        canvas.width = dstW
+        canvas.height = dstH
+        const ctx = canvas.getContext('2d')
+        if (ctx) {
+          ctx.fillStyle = '#ffffff'
+          ctx.fillRect(0, 0, dstW, dstH)
+          ctx.drawImage(img, 0, 0, dstW, dstH)
+          const jpegBlob = await new Promise<Blob | null>((resolve) =>
+            canvas.toBlob(resolve, 'image/jpeg', 0.84),
+          )
+          if (jpegBlob && jpegBlob.size > 0) {
+            const outBytes = new Uint8Array(await jpegBlob.arrayBuffer())
+            return {
+              data: outBytes,
+              extension: 'jpg',
+              widthPx: dstW,
+              heightPx: dstH,
+            }
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(objUrl)
+      }
+    } catch {
+      // Fall back to direct JPEG/PNG inspection below
+    }
+  }
+
+  const parsed = detectImageDimensions(rawBytes)
+  if (!parsed) return null
+  return {
+    data: rawBytes,
+    extension: parsed.extension,
+    widthPx: parsed.widthPx,
+    heightPx: parsed.heightPx,
+  }
+}
+
+function excelColCharsToPx(widthChars: number): number {
+  return Math.max(48, Math.floor(widthChars * 7 + 5))
+}
+
+function excelRowPtToPx(heightPt: number): number {
+  return Math.max(20, Math.round((heightPt * 96) / 72))
+}
+
+function buildWorksheetXml(
+  sheet: ExcelSheetInput,
+  resolvedWidths: number[],
+  drawingRelId?: string,
+): string {
   const colsXml =
-    widths.length > 0
-      ? `<cols>${widths
+    resolvedWidths.length > 0
+      ? `<cols>${resolvedWidths
           .map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`)
           .join('')}</cols>`
       : ''
@@ -240,7 +416,13 @@ function buildWorksheetXml(sheet: ExcelSheetInput): string {
         )
       }
     }
-    const htAttr = rIdx === 0 && sheet.freezeTopRow !== false ? ' ht="24" customHeight="1"' : ''
+    const explicitHeight = sheet.rowHeights?.[rIdx]
+    const htAttr =
+      typeof explicitHeight === 'number' && explicitHeight > 0
+        ? ` ht="${explicitHeight}" customHeight="1"`
+        : rIdx === 0 && sheet.freezeTopRow !== false
+          ? ' ht="24" customHeight="1"'
+          : ''
     rowXmlParts.push(`<row r="${excelRow}"${htAttr}>${cellXmlParts.join('')}</row>`)
   }
 
@@ -252,16 +434,94 @@ function buildWorksheetXml(sheet: ExcelSheetInput): string {
       ? `<autoFilter ref="A1:${colIndexToLetter(filterColCount - 1)}${sheet.rows.length}"/>`
       : ''
 
+  const drawingXml = drawingRelId ? `<drawing r:id="${drawingRelId}"/>` : ''
+
   return [
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>',
-    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">',
+    '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">',
     freezeXml,
     '<sheetFormatPr defaultRowHeight="20"/>',
     colsXml,
     `<sheetData>${rowXmlParts.join('')}</sheetData>`,
     autoFilterXml,
+    drawingXml,
     '</worksheet>',
   ].join('')
+}
+
+function buildWorksheetRelsXml(drawingTargetRelPath: string): string {
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/drawing" Target="${escapeXml(drawingTargetRelPath)}"/>
+</Relationships>`
+}
+
+function buildDrawingRelsXml(mediaTargets: Array<{ relId: string; target: string }>): string {
+  const rels = mediaTargets
+    .map(
+      (m) =>
+        `<Relationship Id="${m.relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${escapeXml(m.target)}"/>`,
+    )
+    .join('')
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${rels}</Relationships>`
+}
+
+function buildDrawingXml(
+  sheet: ExcelSheetInput,
+  resolvedWidths: number[],
+  images: Array<{ img: ExcelEmbeddedImage; relId: string; picId: number }>,
+): string {
+  const anchors = images
+    .map(({ img, relId, picId }) => {
+      const colChars = resolvedWidths[img.colIndex] ?? PROOF_IMAGE_COL_WIDTH_CHARS
+      const colPx = excelColCharsToPx(colChars)
+      const rowPt = sheet.rowHeights?.[img.rowIndex] ?? PROOF_IMAGE_ROW_HEIGHT_PT
+      const rowPx = excelRowPtToPx(rowPt)
+
+      const maxBoxW = Math.max(24, colPx - 16)
+      const maxBoxH = Math.max(24, rowPx - 16)
+      const scale = Math.min(maxBoxW / Math.max(1, img.widthPx), maxBoxH / Math.max(1, img.heightPx))
+      const drawW = Math.max(16, Math.round(img.widthPx * scale))
+      const drawH = Math.max(16, Math.round(img.heightPx * scale))
+
+      const leftPx = Math.max(4, Math.round((colPx - drawW) / 2))
+      const topPx = Math.max(4, Math.round((rowPx - drawH) / 2))
+
+      const fromColOff = leftPx * EMU_PER_PX
+      const fromRowOff = topPx * EMU_PER_PX
+      const widthEmu = drawW * EMU_PER_PX
+      const heightEmu = drawH * EMU_PER_PX
+      const toColOff = fromColOff + widthEmu
+      const toRowOff = fromRowOff + heightEmu
+
+      const picName = escapeXml(img.name || `Bukti_${picId}`)
+      const picDesc = escapeXml(img.description || `Bukti Pembayaran ${picId}`)
+
+      return `<xdr:twoCellAnchor editAs="oneCell">
+  <xdr:from><xdr:col>${img.colIndex}</xdr:col><xdr:colOff>${fromColOff}</xdr:colOff><xdr:row>${img.rowIndex}</xdr:row><xdr:rowOff>${fromRowOff}</xdr:rowOff></xdr:from>
+  <xdr:to><xdr:col>${img.colIndex}</xdr:col><xdr:colOff>${toColOff}</xdr:colOff><xdr:row>${img.rowIndex}</xdr:row><xdr:rowOff>${toRowOff}</xdr:rowOff></xdr:to>
+  <xdr:pic>
+    <xdr:nvPicPr>
+      <xdr:cNvPr id="${picId}" name="${picName}" descr="${picDesc}"/>
+      <xdr:cNvPicPr><a:picLocks noChangeAspect="1"/></xdr:cNvPicPr>
+    </xdr:nvPicPr>
+    <xdr:blipFill>
+      <a:blip r:embed="${relId}"/>
+      <a:stretch><a:fillRect/></a:stretch>
+    </xdr:blipFill>
+    <xdr:spPr>
+      <a:xfrm><a:off x="${fromColOff}" y="${fromRowOff}"/><a:ext cx="${widthEmu}" cy="${heightEmu}"/></a:xfrm>
+      <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+    </xdr:spPr>
+  </xdr:pic>
+  <xdr:clientData/>
+</xdr:twoCellAnchor>`
+    })
+    .join('')
+
+  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">${anchors}</xdr:wsDr>`
 }
 
 function buildStylesXml(): string {
@@ -328,17 +588,96 @@ export function buildWorkbookXlsx(sheets: ExcelSheetInput[]): Uint8Array {
     name: sanitizeSheetName(s.name, idx),
   }))
 
-  const contentTypeOverrides = safeSheets
+  const usedImageExts = new Set<'jpg' | 'png'>()
+  const drawingOverrides: string[] = []
+  const extraFiles: Array<{ path: string; data: Uint8Array }> = []
+  const sheetXmlFiles: Array<{ path: string; data: Uint8Array }> = []
+
+  let drawingCounter = 0
+  let mediaCounter = 0
+
+  safeSheets.forEach((s, idx) => {
+    const sheetNum = idx + 1
+    const resolvedWidths = s.columns ?? computeColWidths(s.rows)
+    const sheetImages = (s.images ?? []).filter((img) => img.data.length > 0)
+
+    if (sheetImages.length > 0) {
+      drawingCounter += 1
+      const drawingNum = drawingCounter
+      drawingOverrides.push(
+        `<Override PartName="/xl/drawings/drawing${drawingNum}.xml" ContentType="application/vnd.openxmlformats-officedocument.drawing+xml"/>`,
+      )
+
+      const mappedImgs: Array<{ img: ExcelEmbeddedImage; relId: string; picId: number }> = []
+      const drawingRels: Array<{ relId: string; target: string }> = []
+
+      sheetImages.forEach((img, localIdx) => {
+        mediaCounter += 1
+        const ext = img.extension === 'png' ? 'png' : 'jpg'
+        usedImageExts.add(ext)
+        const mediaFilename = `image${mediaCounter}.${ext}`
+        const relId = `rId${localIdx + 1}`
+
+        extraFiles.push({
+          path: `xl/media/${mediaFilename}`,
+          data: img.data,
+        })
+        drawingRels.push({
+          relId,
+          target: `../media/${mediaFilename}`,
+        })
+        mappedImgs.push({
+          img,
+          relId,
+          picId: mediaCounter + 1,
+        })
+      })
+
+      extraFiles.push({
+        path: `xl/drawings/drawing${drawingNum}.xml`,
+        data: textEncoder.encode(buildDrawingXml(s, resolvedWidths, mappedImgs)),
+      })
+      extraFiles.push({
+        path: `xl/drawings/_rels/drawing${drawingNum}.xml.rels`,
+        data: textEncoder.encode(buildDrawingRelsXml(drawingRels)),
+      })
+      extraFiles.push({
+        path: `xl/worksheets/_rels/sheet${sheetNum}.xml.rels`,
+        data: textEncoder.encode(buildWorksheetRelsXml(`../drawings/drawing${drawingNum}.xml`)),
+      })
+
+      sheetXmlFiles.push({
+        path: `xl/worksheets/sheet${sheetNum}.xml`,
+        data: textEncoder.encode(buildWorksheetXml(s, resolvedWidths, 'rId1')),
+      })
+    } else {
+      sheetXmlFiles.push({
+        path: `xl/worksheets/sheet${sheetNum}.xml`,
+        data: textEncoder.encode(buildWorksheetXml(s, resolvedWidths)),
+      })
+    }
+  })
+
+  const imageDefaultTypes = Array.from(usedImageExts)
     .map(
-      (_, i) =>
-        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+      (ext) =>
+        `<Default Extension="${ext}" ContentType="${ext === 'png' ? 'image/png' : 'image/jpeg'}"/>`,
     )
     .join('')
+
+  const contentTypeOverrides = [
+    ...safeSheets.map(
+      (_, i) =>
+        `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`,
+    ),
+    ...drawingOverrides,
+  ].join('')
 
   const contentTypesXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
+  ${imageDefaultTypes}
   <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
   <Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>
   ${contentTypeOverrides}
@@ -378,10 +717,8 @@ export function buildWorkbookXlsx(sheets: ExcelSheetInput[]): Uint8Array {
     { path: 'xl/workbook.xml', data: textEncoder.encode(workbookXml) },
     { path: 'xl/_rels/workbook.xml.rels', data: textEncoder.encode(workbookRelsXml) },
     { path: 'xl/styles.xml', data: textEncoder.encode(buildStylesXml()) },
-    ...safeSheets.map((s, i) => ({
-      path: `xl/worksheets/sheet${i + 1}.xml`,
-      data: textEncoder.encode(buildWorksheetXml(s)),
-    })),
+    ...sheetXmlFiles,
+    ...extraFiles,
   ]
 
   return buildZipArchive(files)
@@ -412,7 +749,10 @@ function paymentStatusLabel(status: string): string {
   }
 }
 
-export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheetInput {
+export function buildPaymentsRecapSheet(
+  orders: RegistrationOrder[],
+  proofImagesByOrderId?: ReadonlyMap<string, NormalizedExcelImage>,
+): ExcelSheetInput {
   const headers = [
     'No',
     'Kode Booking',
@@ -431,6 +771,7 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
     'Nominal Terbayar Lunas (Rp)',
     'Status Pembayaran',
     'Status Bukti Bayar',
+    'Foto Bukti Bayar',
     'Nama Pengirim QRIS',
     'Catatan Pengirim',
     'Waktu Upload Bukti',
@@ -440,7 +781,11 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
     'Alasan Penolakan',
   ]
 
+  const PROOF_IMAGE_COL_INDEX = 17
   const rows: ExcelCell[][] = [headers.map((h) => ({ value: h, style: EXCEL_STYLE.HEADER }))]
+  const rowHeights: Record<number, number> = {}
+  const images: ExcelEmbeddedImage[] = []
+
   let totalTickets = 0
   let totalBilledActive = 0
   let totalPaidRevenue = 0
@@ -475,13 +820,38 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
       ? (ordersByHash.get(ord.payment.proofHash) ?? []).filter((code) => code !== ord.bookingCode)
       : []
 
+    const hasProof = Boolean(ord.payment.hasProofImage || ord.payment.proofUploadedAt || ord.payment.proofStoragePath)
+    const embeddedImage = proofImagesByOrderId?.get(ord.orderId)
+    const rowIdx = rows.length
+
+    if (embeddedImage) {
+      rowHeights[rowIdx] = PROOF_IMAGE_ROW_HEIGHT_PT
+      images.push({
+        ...embeddedImage,
+        rowIndex: rowIdx,
+        colIndex: PROOF_IMAGE_COL_INDEX,
+        name: `Bukti_${ord.bookingCode}`,
+        description: `Bukti bayar ${ord.bookingCode} (${ord.buyer.fullName})`,
+      })
+    }
+
     const proofStatus = ord.isGiveaway
       ? 'Klaim Referal Rp 0'
-      : ord.payment.hasProofImage || ord.payment.proofUploadedAt
+      : hasProof
         ? sameHashPeers.length > 0
           ? `Sudah Unggah (1x) [Cek Mutasi: Hash Sama dg ${sameHashPeers.join(', ')}]`
           : 'Sudah Unggah (1x)'
         : 'Belum Unggah'
+
+    const proofImageCellText = embeddedImage
+      ? ''
+      : ord.isGiveaway
+        ? 'Klaim Referal Rp 0'
+        : hasProof
+          ? proofImagesByOrderId
+            ? 'Gagal Memuat Gambar'
+            : 'Tersimpan di Server'
+          : '-'
 
     rows.push([
       { value: idx + 1, type: 'number', style: EXCEL_STYLE.INTEGER },
@@ -501,6 +871,7 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
       { value: paidVal, type: 'number', style: EXCEL_STYLE.CURRENCY },
       { value: paymentStatusLabel(ord.payment.status), style: statusStyleFor(ord.payment.status) },
       { value: proofStatus },
+      { value: proofImageCellText },
       { value: ord.payment.proofSenderName || '-' },
       { value: ord.payment.proofNote || '-' },
       { value: ord.payment.proofUploadedAt ? formatDateTimeID(ord.payment.proofUploadedAt) : '-' },
@@ -536,11 +907,18 @@ export function buildPaymentsRecapSheet(orders: RegistrationOrder[]): ExcelSheet
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
     { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
   ])
+
+  const autoWidths = computeColWidths(rows)
+  autoWidths[PROOF_IMAGE_COL_INDEX] = PROOF_IMAGE_COL_WIDTH_CHARS
 
   return {
     name: 'Rekap Bukti & Nominal',
+    columns: autoWidths,
     freezeTopRow: true,
+    rowHeights,
+    images,
     rows,
   }
 }
@@ -779,10 +1157,11 @@ export function exportFullReportXlsx(
   orders: RegistrationOrder[],
   categories: RaceCategory[],
   tiers: PricingTier[],
+  proofImagesByOrderId?: ReadonlyMap<string, NormalizedExcelImage>,
 ): Uint8Array {
   return buildWorkbookXlsx([
     buildExecutiveSummarySheet(orders, categories, tiers),
-    buildPaymentsRecapSheet(orders),
+    buildPaymentsRecapSheet(orders, proofImagesByOrderId),
     buildParticipantsBiodataSheet(orders),
   ])
 }
@@ -791,6 +1170,9 @@ export function exportParticipantsBiodataXlsx(orders: RegistrationOrder[]): Uint
   return buildWorkbookXlsx([buildParticipantsBiodataSheet(orders)])
 }
 
-export function exportPaymentsRecapXlsx(orders: RegistrationOrder[]): Uint8Array {
-  return buildWorkbookXlsx([buildPaymentsRecapSheet(orders)])
+export function exportPaymentsRecapXlsx(
+  orders: RegistrationOrder[],
+  proofImagesByOrderId?: ReadonlyMap<string, NormalizedExcelImage>,
+): Uint8Array {
+  return buildWorkbookXlsx([buildPaymentsRecapSheet(orders, proofImagesByOrderId)])
 }

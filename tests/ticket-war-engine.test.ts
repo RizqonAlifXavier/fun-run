@@ -28,9 +28,11 @@ import {
 import { createDefaultTiers, DEFAULT_CATEGORIES } from '@/data/defaultConfig'
 import { setApiTransportForTests, stopStoreClock, useFunrunStore } from '@/stores/funrunStore'
 import {
+  detectImageDimensions,
   exportFullReportXlsx,
   exportParticipantsBiodataXlsx,
   exportPaymentsRecapXlsx,
+  normalizeProofImageForExcel,
 } from '@/utils/excelExport'
 import {
   getTierStatus,
@@ -3355,6 +3357,224 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       for (const tier of uiStore.tiers.value) {
         assert.equal(getTierStatus(tier, exactCloseSec), 'ENDED', `${tier.id} must be ENDED not SOLD_OUT`)
       }
+    } finally {
+      setApiTransportForTests(null)
+      stopStoreClock()
+    }
+  })
+
+  it('18. Embeds real proof-of-payment images (PNG & JPEG) inside OOXML .xlsx Rekap Bukti & Nominal rows', async () => {
+    const pngBytes = new Uint8Array(fs.readFileSync(path.resolve('public/favicon.png')))
+    const jpgBytes = new Uint8Array(fs.readFileSync(path.resolve('public/images/qris-jtown.jpg')))
+
+    const pngDim = detectImageDimensions(pngBytes)
+    const jpgDim = detectImageDimensions(jpgBytes)
+    assert.ok(pngDim && pngDim.extension === 'png' && pngDim.widthPx > 0 && pngDim.heightPx > 0)
+    assert.ok(jpgDim && jpgDim.extension === 'jpg' && jpgDim.widthPx > 0 && jpgDim.heightPx > 0)
+
+    const normPng = await normalizeProofImageForExcel(pngBytes, 'image/png')
+    const normJpg = await normalizeProofImageForExcel(jpgBytes, 'image/jpeg')
+    const invalidBytes = await normalizeProofImageForExcel(
+      new Uint8Array(Buffer.from('RIFF0000WEBP', 'ascii')),
+      'image/webp',
+    )
+    assert.ok(normPng && normPng.extension === 'png')
+    assert.ok(normJpg && normJpg.extension === 'jpg')
+    assert.equal(invalidBytes, null)
+
+    const env = {
+      ADMIN_PIN: 'superpin2027',
+      ADMIN_SESSION_SECRET: 'test-session-secret-32-bytes-minimum-1234',
+      PAYMENT_HOLD_MINUTES: '10',
+    }
+    const serverStore = createTicketStore(env)
+    await serverStore.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
+
+    const t0 = Date.parse('2026-12-06T12:00:00+07:00')
+    const res1 = await serverStore.reserveOrder(
+      {
+        idempotencyKey: 'EXCEL-IMG-1',
+        buyer: { fullName: 'Sari Bukti PNG', email: 'sari@test.id', phone: '081211112222' },
+        participants: [
+          {
+            categoryId: 'funrun',
+            fullName: 'Sari Bukti PNG',
+            bibName: 'SARI',
+            gender: 'Perempuan',
+            birthDate: '1994-03-10',
+            bloodType: 'O',
+            jerseySize: 'M',
+            emergencyName: 'Rudi',
+            emergencyPhone: '081211113333',
+          },
+        ],
+      },
+      t0,
+    )
+    const res2 = await serverStore.reserveOrder(
+      {
+        idempotencyKey: 'EXCEL-IMG-2',
+        buyer: { fullName: 'Budi Bukti JPG', email: 'budi@test.id', phone: '081244445555' },
+        participants: [
+          {
+            categoryId: 'kiddash',
+            fullName: 'Budi Junior',
+            bibName: 'BUDIJ',
+            gender: 'Laki-laki',
+            birthDate: '2019-06-15',
+            bloodType: 'A',
+            jerseySize: 'Kids M',
+            emergencyName: 'Budi',
+            emergencyPhone: '081244446666',
+          },
+        ],
+      },
+      t0 + 1000,
+    )
+    assert.equal(res1.ok && res2.ok, true)
+    if (!res1.ok || !res2.ok) return
+
+    const up1 = await serverStore.submitPaymentProof(
+      {
+        orderId: res1.order.orderId,
+        bookingCode: res1.order.bookingCode,
+        paymentUniqueId: res1.order.paymentUniqueId,
+        senderName: 'Sari QRIS',
+        imageBuffer: Buffer.from(pngBytes),
+        mimeType: 'image/png',
+      },
+      t0 + 2000,
+    )
+    const up2 = await serverStore.submitPaymentProof(
+      {
+        orderId: res2.order.orderId,
+        bookingCode: res2.order.bookingCode,
+        paymentUniqueId: res2.order.paymentUniqueId,
+        senderName: 'Budi QRIS',
+        imageBuffer: Buffer.from(jpgBytes),
+        mimeType: 'image/jpeg',
+      },
+      t0 + 3000,
+    )
+    assert.equal(up1.ok && up2.ok, true)
+
+    const adminSnap = await serverStore.getAdminSnapshot(t0 + 4000)
+
+    // Test direct Proof Map injection + end-to-end store async collector
+    const { token } = createSignedSessionToken(env)
+    const adminCookie = `${ADMIN_COOKIE_NAME}=${token}`
+    const prevOrders = adminSnap.orders
+
+    const fetchedMap = new Map<string, NonNullable<typeof normPng>>()
+    for (const o of prevOrders) {
+      const p = await serverStore.getProofImage(o.orderId)
+      assert.equal(p.ok, true)
+      if (p.ok) {
+        const n = await normalizeProofImageForExcel(new Uint8Array(p.data), p.mimeType)
+        assert.ok(n)
+        fetchedMap.set(o.orderId, n)
+      }
+    }
+
+    const paymentsWithImg = exportPaymentsRecapXlsx(prevOrders, fetchedMap)
+    const fullWithImg = exportFullReportXlsx(
+      prevOrders,
+      adminSnap.categories,
+      adminSnap.tiers,
+      fetchedMap,
+    )
+
+    const payStr = Buffer.from(paymentsWithImg).toString('latin1')
+    const fullStr = Buffer.from(fullWithImg).toString('latin1')
+
+    // Single-sheet payment recap checks
+    assert.equal(payStr.includes('Foto Bukti Bayar'), true)
+    assert.equal(payStr.includes('xl/media/image1.'), true)
+    assert.equal(payStr.includes('xl/media/image2.'), true)
+    assert.equal(payStr.includes('xl/drawings/drawing1.xml'), true)
+    assert.equal(payStr.includes('xl/drawings/_rels/drawing1.xml.rels'), true)
+    assert.equal(payStr.includes('xl/worksheets/_rels/sheet1.xml.rels'), true)
+    assert.equal(payStr.includes('<drawing r:id="rId1"/>'), true)
+    assert.equal(payStr.includes('<xdr:twoCellAnchor editAs="oneCell">'), true)
+    assert.equal(payStr.includes('<a:picLocks noChangeAspect="1"/>'), true)
+    assert.equal(payStr.includes('ht="124" customHeight="1"'), true)
+    assert.equal(payStr.includes('Default Extension="png" ContentType="image/png"'), true)
+    assert.equal(payStr.includes('Default Extension="jpg" ContentType="image/jpeg"'), true)
+
+    // Multi-sheet workbook attaches drawing specifically to sheet2 (Rekap Bukti & Nominal)
+    assert.equal(fullStr.includes('xl/worksheets/_rels/sheet2.xml.rels'), true)
+    assert.equal(fullStr.includes('xl/worksheets/_rels/sheet1.xml.rels'), false)
+    assert.equal(fullStr.includes('xl/worksheets/_rels/sheet3.xml.rels'), false)
+    assert.equal(fullStr.includes('Override PartName="/xl/drawings/drawing1.xml"'), true)
+
+    // Ensure ECMA-376 child ordering: <autoFilter precedes <drawing
+    const sheet2Start = fullStr.indexOf('<sheetData>')
+    const sheet2Filter = fullStr.indexOf('<autoFilter', sheet2Start)
+    const sheet2Drawing = fullStr.indexOf('<drawing r:id="rId1"/>', sheet2Start)
+    assert.equal(sheet2Filter > 0 && sheet2Drawing > sheet2Filter, true)
+
+    // End-to-end funrunStore exportPaymentsWithProofsXlsx over HTTP handler
+    const sharedStore = getSharedTicketStore(env)
+    await sharedStore.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
+    const r3 = await sharedStore.reserveOrder(
+      {
+        idempotencyKey: 'EXCEL-STORE-FLOW',
+        buyer: { fullName: 'Dina QRIS', email: 'dina@test.id', phone: '081355556666' },
+        participants: [
+          {
+            categoryId: 'funrun',
+            fullName: 'Dina QRIS',
+            bibName: 'DINA',
+            gender: 'Perempuan',
+            birthDate: '1993-02-02',
+            bloodType: 'B',
+            jerseySize: 'S',
+            emergencyName: 'Andi',
+            emergencyPhone: '081355557777',
+          },
+        ],
+      },
+      t0,
+    )
+    assert.equal(r3.ok, true)
+    if (!r3.ok) return
+    await sharedStore.submitPaymentProof(
+      {
+        orderId: r3.order.orderId,
+        bookingCode: r3.order.bookingCode,
+        paymentUniqueId: r3.order.paymentUniqueId,
+        senderName: 'Dina QRIS',
+        imageBuffer: Buffer.from(jpgBytes),
+        mimeType: 'image/jpeg',
+      },
+      t0 + 1000,
+    )
+
+    let progressEvents = 0
+    stopStoreClock()
+    setApiTransportForTests(async (reqPath, init) => {
+      const req = new Request(`https://funrun.vercel.app${reqPath}`, {
+        method: init?.method || 'GET',
+        headers: {
+          ...(init?.headers as Record<string, string>),
+          host: 'funrun.vercel.app',
+          origin: 'https://funrun.vercel.app',
+          cookie: adminCookie,
+        },
+        body: init?.body,
+      })
+      return handleAdminOrdersGet(req, env)
+    })
+    try {
+      const uiStore = useFunrunStore()
+      await uiStore.refreshAdminSnapshot()
+      const xlsxBytes = await uiStore.exportPaymentsWithProofsXlsx((done, total) => {
+        if (done <= total) progressEvents += 1
+      })
+      const uiStr = Buffer.from(xlsxBytes).toString('latin1')
+      assert.equal(progressEvents > 0, true)
+      assert.equal(uiStr.includes('xl/media/image1.jpg'), true)
+      assert.equal(uiStr.includes('Bukti_' + r3.order.bookingCode), true)
     } finally {
       setApiTransportForTests(null)
       stopStoreClock()

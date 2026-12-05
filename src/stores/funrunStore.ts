@@ -13,6 +13,8 @@ import {
   exportFullReportXlsx,
   exportParticipantsBiodataXlsx,
   exportPaymentsRecapXlsx,
+  normalizeProofImageForExcel,
+  type NormalizedExcelImage,
 } from '@/utils/excelExport'
 import type {
   BuyerContact,
@@ -1299,6 +1301,71 @@ function exportParticipantsCsv(): string {
   return rows.join('\n')
 }
 
+async function collectOrderProofImagesForExcel(
+  targetOrders: RegistrationOrder[],
+  onProgress?: (done: number, total: number) => void,
+): Promise<Map<string, NormalizedExcelImage>> {
+  const withProofs = targetOrders.filter(
+    (ord) =>
+      Boolean(ord.payment.hasProofImage || ord.payment.proofUploadedAt || ord.payment.proofStoragePath) &&
+      !ord.isGiveaway,
+  )
+  const imageMap = new Map<string, NormalizedExcelImage>()
+  const total = withProofs.length
+  if (total === 0) return imageMap
+
+  let cursor = 0
+  let done = 0
+  onProgress?.(0, total)
+
+  const workerCount = Math.min(4, total)
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < total) {
+        const idx = cursor
+        cursor += 1
+        const ord = withProofs[idx]
+        if (!ord) continue
+        try {
+          const res = await apiFetch(
+            `/api/admin-orders?proofOrderId=${encodeURIComponent(ord.orderId)}`,
+            { method: 'GET' },
+          )
+          if (res.ok) {
+            const contentType = res.headers.get('content-type') || 'image/jpeg'
+            const rawBuf = new Uint8Array(await res.arrayBuffer())
+            const normalized = await normalizeProofImageForExcel(rawBuf, contentType)
+            if (normalized) {
+              imageMap.set(ord.orderId, normalized)
+            }
+          }
+        } catch {
+          // Leave missing image text cleanly instead of failing workbook export
+        } finally {
+          done += 1
+          onProgress?.(done, total)
+        }
+      }
+    }),
+  )
+
+  return imageMap
+}
+
+async function exportFullWorkbookWithProofsXlsx(
+  onProgress?: (done: number, total: number) => void,
+): Promise<Uint8Array> {
+  const proofMap = await collectOrderProofImagesForExcel(orders.value, onProgress)
+  return exportFullReportXlsx(orders.value, categories.value, tiers.value, proofMap)
+}
+
+async function exportPaymentsWithProofsXlsx(
+  onProgress?: (done: number, total: number) => void,
+): Promise<Uint8Array> {
+  const proofMap = await collectOrderProofImagesForExcel(orders.value, onProgress)
+  return exportPaymentsRecapXlsx(orders.value, proofMap)
+}
+
 export function useFunrunStore() {
   ensureInitialized()
 
@@ -1371,7 +1438,9 @@ export function useFunrunStore() {
     exportParticipantsCsv,
     exportFullWorkbookXlsx: () =>
       exportFullReportXlsx(orders.value, categories.value, tiers.value),
+    exportFullWorkbookWithProofsXlsx,
     exportParticipantsXlsx: () => exportParticipantsBiodataXlsx(orders.value),
     exportPaymentsXlsx: () => exportPaymentsRecapXlsx(orders.value),
+    exportPaymentsWithProofsXlsx,
   }
 }
