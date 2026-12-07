@@ -791,6 +791,19 @@ async function onProofFileSelected(ev: Event): Promise<void> {
   }
 }
 
+function triggerProofFilePicker(): void {
+  if (isProofLockedForOrder.value || isCompressingProof.value || store.isUploadingProof.value) {
+    return
+  }
+  proofFileInputRef.value?.click()
+}
+
+function openProofFilePicker(ev: MouseEvent): void {
+  const target = ev.target as HTMLElement | null
+  if (target === proofFileInputRef.value || target?.closest('button')) return
+  triggerProofFilePicker()
+}
+
 async function submitProofUpload(): Promise<void> {
   const ord = createdOrder.value
   if (!ord || store.isUploadingProof.value || isProofLockedForOrder.value) return
@@ -1390,7 +1403,11 @@ async function submitWaitlist(): Promise<void> {
                 terkunci aman &amp; verifikasi panitia berestimasi <strong>1x24 jam</strong>.
               </p>
 
-              <div class="proof-dropzone" :class="{ 'has-preview': Boolean(proofPreviewUrl) }">
+              <div
+                class="proof-dropzone"
+                :class="{ 'has-preview': Boolean(proofPreviewUrl) }"
+                @click="openProofFilePicker"
+              >
                 <input
                   ref="proofFileInputRef"
                   type="file"
@@ -1410,7 +1427,7 @@ async function submitWaitlist(): Promise<void> {
                       v-if="!isProofLockedForOrder"
                       type="button"
                       class="btn btn-outline btn-sm"
-                      @click.prevent="proofFileInputRef?.click()"
+                      @click.stop="triggerProofFilePicker"
                     >
                       Ganti Foto Sebelum Kirim
                     </button>
@@ -1429,6 +1446,16 @@ async function submitWaitlist(): Promise<void> {
                     }}
                   </strong>
                   <small class="field-hint">JPG, PNG, WebP, atau foto HP (otomatis dikompres hemat kuota &lt;150 KB)</small>
+                  <button
+                    v-if="!isProofLockedForOrder"
+                    type="button"
+                    class="btn btn-outline btn-sm proof-pick-btn"
+                    :disabled="isCompressingProof || store.isUploadingProof.value"
+                    @click.stop="triggerProofFilePicker"
+                  >
+                    <Upload :size="14" />
+                    <span>{{ isCompressingProof ? 'Mengoptimalkan...' : 'Pilih Foto / Screenshot' }}</span>
+                  </button>
                 </template>
               </div>
 
@@ -1468,8 +1495,6 @@ async function submitWaitlist(): Promise<void> {
                 type="button"
                 class="btn btn-primary btn-lg upload-cta"
                 :disabled="
-                  !qrisIntegrityOk ||
-                  !proofBase64 ||
                   store.isUploadingProof.value ||
                   isCompressingProof ||
                   isProofLockedForOrder
@@ -1934,7 +1959,11 @@ async function submitWaitlist(): Promise<void> {
             </template>
 
             <template v-else>
-              <div class="proof-dropzone" :class="{ 'has-preview': Boolean(proofPreviewUrl) }">
+              <div
+                class="proof-dropzone"
+                :class="{ 'has-preview': Boolean(proofPreviewUrl) }"
+                @click="openProofFilePicker"
+              >
                 <input
                   ref="proofFileInputRef"
                   type="file"
@@ -1954,7 +1983,7 @@ async function submitWaitlist(): Promise<void> {
                       v-if="!isProofLockedForOrder"
                       type="button"
                       class="btn btn-outline btn-sm"
-                      @click.prevent="proofFileInputRef?.click()"
+                      @click.stop="triggerProofFilePicker"
                     >
                       Ganti Foto Sebelum Kirim
                     </button>
@@ -1973,6 +2002,16 @@ async function submitWaitlist(): Promise<void> {
                     }}
                   </strong>
                   <small class="field-hint">JPG, PNG, atau WebP (maks. 512 KB)</small>
+                  <button
+                    v-if="!isProofLockedForOrder"
+                    type="button"
+                    class="btn btn-outline btn-sm proof-pick-btn"
+                    :disabled="isCompressingProof || store.isUploadingProof.value"
+                    @click.stop="triggerProofFilePicker"
+                  >
+                    <Upload :size="14" />
+                    <span>{{ isCompressingProof ? 'Mengoptimalkan...' : 'Pilih Foto / Screenshot' }}</span>
+                  </button>
                 </template>
               </div>
 
@@ -2011,7 +2050,7 @@ async function submitWaitlist(): Promise<void> {
               <button
                 type="button"
                 class="btn btn-primary btn-lg upload-cta"
-                :disabled="!proofBase64 || store.isUploadingProof.value || isCompressingProof || isProofLockedForOrder"
+                :disabled="store.isUploadingProof.value || isCompressingProof || isProofLockedForOrder"
                 @click="submitProofUpload"
               >
                 <Upload :size="16" />
@@ -4407,6 +4446,10 @@ async function submitWaitlist(): Promise<void> {
 .proof-file-input {
   position: absolute;
   inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  z-index: 1;
   opacity: 0;
   cursor: pointer;
 }
@@ -4416,6 +4459,13 @@ async function submitWaitlist(): Promise<void> {
   height: 1px;
   inset: auto;
   pointer-events: none;
+  z-index: -1;
+}
+
+.proof-pick-btn {
+  position: relative;
+  z-index: 2;
+  margin-top: 4px;
 }
 
 .proof-drop-icon {
