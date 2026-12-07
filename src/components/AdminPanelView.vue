@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -74,7 +74,9 @@ const proofModalOrder = computed<RegistrationOrder | null>(() =>
 
 // Admin Attach WA Proof Modal State (Opsi B: PENDING_PROOF / EXPIRED rescue)
 const attachModalOrderId = ref<string | null>(null)
+const attachModalFallbackOrder = ref<RegistrationOrder | null>(null)
 const attachFileInputRef = ref<HTMLInputElement | null>(null)
+const attachErrorRef = ref<HTMLElement | null>(null)
 const attachProofBase64 = ref('')
 const attachProofPreviewUrl = ref('')
 const attachProofSizeKb = ref(0)
@@ -84,9 +86,10 @@ const attachError = ref('')
 const isCompressingAttach = ref(false)
 const mutationConfirmedForAttach = ref(false)
 
-const attachModalOrder = computed<RegistrationOrder | null>(() =>
-  attachModalOrderId.value ? store.getOrderById(attachModalOrderId.value) : null,
-)
+const attachModalOrder = computed<RegistrationOrder | null>(() => {
+  if (!attachModalOrderId.value) return null
+  return store.getOrderById(attachModalOrderId.value) ?? attachModalFallbackOrder.value
+})
 
 let adminPollHandle: number | null = null
 let noticeTimer: number | null = null
@@ -310,41 +313,39 @@ function canAdminAttachProof(order: RegistrationOrder): boolean {
 }
 
 function openAttachProofModal(order: RegistrationOrder): void {
+  proofModalOrderId.value = null
   attachModalOrderId.value = order.orderId
+  attachModalFallbackOrder.value = order
   attachProofBase64.value = ''
   attachProofPreviewUrl.value = ''
   attachProofSizeKb.value = 0
   attachSenderName.value = order.buyer.fullName || ''
   attachNote.value = 'Bukti transfer dari WhatsApp diunggah panitia'
   attachError.value = ''
+  isCompressingAttach.value = false
   mutationConfirmedForAttach.value = false
   if (attachFileInputRef.value) attachFileInputRef.value.value = ''
 }
 
 function closeAttachProofModal(): void {
   attachModalOrderId.value = null
+  attachModalFallbackOrder.value = null
   attachProofBase64.value = ''
   attachProofPreviewUrl.value = ''
   attachProofSizeKb.value = 0
   attachError.value = ''
+  isCompressingAttach.value = false
   mutationConfirmedForAttach.value = false
 }
 
-function triggerAttachFilePicker(): void {
-  if (isCompressingAttach.value || busyOrderId.value) return
-  attachFileInputRef.value?.click()
+function showAttachError(message: string): void {
+  attachError.value = message
+  void nextTick(() => {
+    attachErrorRef.value?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  })
 }
 
-function openAttachFilePicker(ev: MouseEvent): void {
-  const target = ev.target as HTMLElement | null
-  if (target === attachFileInputRef.value || target?.closest('button')) return
-  triggerAttachFilePicker()
-}
-
-async function onAttachProofSelected(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement | null
-  const file = input?.files?.[0]
-  if (!file) return
+async function processAttachProofFile(file: File): Promise<void> {
   attachError.value = ''
   isCompressingAttach.value = true
   try {
@@ -356,28 +357,53 @@ async function onAttachProofSelected(ev: Event): Promise<void> {
     attachProofBase64.value = ''
     attachProofPreviewUrl.value = ''
     attachProofSizeKb.value = 0
-    attachError.value =
-      err instanceof Error ? err.message : 'Gagal membaca file gambar bukti pembayaran.'
+    showAttachError(
+      err instanceof Error ? err.message : 'Gagal membaca file gambar bukti pembayaran.',
+    )
   } finally {
-    input.value = ''
     isCompressingAttach.value = false
   }
 }
 
+async function onAttachProofSelected(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  try {
+    await processAttachProofFile(file)
+  } finally {
+    if (input) input.value = ''
+  }
+}
+
+async function onAttachProofDrop(ev: DragEvent): Promise<void> {
+  if (isCompressingAttach.value || busyOrderId.value) return
+  const file = ev.dataTransfer?.files?.[0]
+  if (file) await processAttachProofFile(file)
+}
+
 async function submitAdminAttachProof(approveImmediately: boolean): Promise<void> {
   const ord = attachModalOrder.value
-  if (!ord || busyOrderId.value) return
+  if (!ord) {
+    showAttachError('Data pesanan tidak ditemukan. Tutup modal lalu buka ulang dari daftar pesanan.')
+    return
+  }
+  if (busyOrderId.value) return
+  if (isCompressingAttach.value) {
+    showAttachError('Gambar sedang dikompres, tunggu beberapa detik hingga preview selesai dimuat.')
+    return
+  }
   if (!attachProofBase64.value) {
-    attachError.value = 'Pilih file screenshot bukti pembayaran dari WhatsApp terlebih dahulu.'
+    showAttachError('Pilih file screenshot bukti pembayaran dari WhatsApp terlebih dahulu.')
     return
   }
   const cleanSender = attachSenderName.value.trim()
   if (cleanSender.length < 2) {
-    attachError.value = 'Nama pengirim rekening wajib diisi (minimal 2 karakter).'
+    showAttachError('Nama pengirim rekening wajib diisi (minimal 2 karakter).')
     return
   }
   if (approveImmediately && ord.totalAmount > 0 && !mutationConfirmedForAttach.value) {
-    attachError.value = 'Centang konfirmasi double-check mutasi QRIS sebelum menyetujui E-Ticket.'
+    showAttachError('Centang konfirmasi double-check mutasi QRIS sebelum menyetujui E-Ticket.')
     return
   }
 
@@ -396,7 +422,7 @@ async function submitAdminAttachProof(approveImmediately: boolean): Promise<void
       closeAttachProofModal()
       await store.refreshAdminSnapshot()
     } else {
-      attachError.value = res.message
+      showAttachError(res.message)
       showNotice(res.message, true)
     }
   } finally {
@@ -2239,39 +2265,27 @@ function downloadCsv(): void {
             Pemesan: <strong>{{ attachModalOrder.buyer.fullName }}</strong> ({{ attachModalOrder.buyer.email }} &middot; {{ attachModalOrder.buyer.phone }})
           </div>
 
-          <div v-if="attachError" class="admin-toast toast-err" role="alert">
-            <X :size="16" />
-            <span>{{ attachError }}</span>
-          </div>
-
-          <div
-            class="admin-attach-dropzone"
-            :class="{ 'has-preview': Boolean(attachProofPreviewUrl) }"
-            @click="openAttachFilePicker"
-          >
+          <div class="admin-attach-upload-wrap" @dragover.prevent @drop="onAttachProofDrop">
             <input
+              id="admin-attach-file-input"
               ref="attachFileInputRef"
               type="file"
-              accept="image/jpeg,image/png,image/webp,image/*"
+              accept="image/*"
               class="admin-attach-file-input"
               @change="onAttachProofSelected"
             />
-            <template v-if="attachProofPreviewUrl">
+            <div v-if="attachProofPreviewUrl" class="admin-attach-dropzone has-preview">
               <img :src="attachProofPreviewUrl" alt="Preview bukti WA" class="attach-preview-thumb" />
               <div class="attach-preview-meta">
                 <span class="badge badge-success">
                   <Check :size="14" /> Foto siap diunggah ({{ attachProofSizeKb }} KB)
                 </span>
-                <button
-                  type="button"
-                  class="btn btn-outline btn-sm"
-                  @click.stop="triggerAttachFilePicker"
-                >
+                <label for="admin-attach-file-input" class="btn btn-outline btn-sm">
                   Ganti Gambar
-                </button>
+                </label>
               </div>
-            </template>
-            <template v-else>
+            </div>
+            <label v-else for="admin-attach-file-input" class="admin-attach-dropzone">
               <ImageIcon :size="24" />
               <strong>
                 {{
@@ -2281,16 +2295,11 @@ function downloadCsv(): void {
                 }}
               </strong>
               <small class="field-hint">JPG, PNG, WebP · otomatis dikompres &lt;512 KB</small>
-              <button
-                type="button"
-                class="btn btn-outline btn-sm attach-pick-btn"
-                :disabled="isCompressingAttach"
-                @click.stop="triggerAttachFilePicker"
-              >
+              <span class="btn btn-outline btn-sm attach-pick-btn">
                 <Upload :size="14" />
                 <span>{{ isCompressingAttach ? 'Mengompres...' : 'Pilih Foto / Screenshot' }}</span>
-              </button>
-            </template>
+              </span>
+            </label>
           </div>
 
           <div class="field-group">
@@ -2327,11 +2336,16 @@ function downloadCsv(): void {
             </span>
           </label>
 
+          <div v-if="attachError" ref="attachErrorRef" class="admin-toast toast-err" role="alert">
+            <X :size="16" />
+            <span>{{ attachError }}</span>
+          </div>
+
           <div class="proof-modal-actions">
             <button
               type="button"
               class="btn btn-primary"
-              :disabled="busyOrderId === attachModalOrder.orderId || isCompressingAttach"
+              :disabled="busyOrderId === attachModalOrder.orderId"
               @click="submitAdminAttachProof(true)"
             >
               <Check :size="16" />
@@ -2346,7 +2360,7 @@ function downloadCsv(): void {
             <button
               type="button"
               class="btn btn-outline"
-              :disabled="busyOrderId === attachModalOrder.orderId || isCompressingAttach"
+              :disabled="busyOrderId === attachModalOrder.orderId"
               @click="submitAdminAttachProof(false)"
             >
               <Upload :size="16" />
@@ -3387,6 +3401,10 @@ function downloadCsv(): void {
   }
 }
 
+.admin-attach-upload-wrap {
+  position: relative;
+}
+
 .admin-attach-dropzone {
   position: relative;
   border: 2px dashed rgba(13, 110, 66, 0.35);
@@ -3402,28 +3420,28 @@ function downloadCsv(): void {
   cursor: pointer;
 }
 
-.admin-attach-file-input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  z-index: 1;
-  opacity: 0;
-  cursor: pointer;
+.admin-attach-dropzone.has-preview {
+  cursor: default;
+  border-style: solid;
+  border-color: #86efac;
+  background: #f0fdf4;
 }
 
-.admin-attach-dropzone.has-preview .admin-attach-file-input {
+.admin-attach-file-input {
+  position: absolute;
   width: 1px;
   height: 1px;
-  inset: auto;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
   pointer-events: none;
-  z-index: -1;
 }
 
 .attach-pick-btn {
-  position: relative;
-  z-index: 2;
   margin-top: 4px;
 }
 

@@ -769,11 +769,7 @@ function clearProofSelection(): void {
   }
 }
 
-async function onProofFileSelected(ev: Event): Promise<void> {
-  const input = ev.target as HTMLInputElement | null
-  const file = input?.files?.[0]
-  if (!file) return
-
+async function processProofFile(file: File): Promise<void> {
   proofError.value = ''
   isCompressingProof.value = true
   try {
@@ -786,22 +782,28 @@ async function onProofFileSelected(ev: Event): Promise<void> {
     proofError.value =
       err instanceof Error ? err.message : 'Gagal memproses gambar bukti pembayaran.'
   } finally {
-    input.value = ''
     isCompressingProof.value = false
   }
 }
 
-function triggerProofFilePicker(): void {
+async function onProofFileSelected(ev: Event): Promise<void> {
+  if (isProofLockedForOrder.value) return
+  const input = ev.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  try {
+    await processProofFile(file)
+  } finally {
+    if (input) input.value = ''
+  }
+}
+
+async function onProofDrop(ev: DragEvent): Promise<void> {
   if (isProofLockedForOrder.value || isCompressingProof.value || store.isUploadingProof.value) {
     return
   }
-  proofFileInputRef.value?.click()
-}
-
-function openProofFilePicker(ev: MouseEvent): void {
-  const target = ev.target as HTMLElement | null
-  if (target === proofFileInputRef.value || target?.closest('button')) return
-  triggerProofFilePicker()
+  const file = ev.dataTransfer?.files?.[0]
+  if (file) await processProofFile(file)
 }
 
 async function submitProofUpload(): Promise<void> {
@@ -1403,38 +1405,34 @@ async function submitWaitlist(): Promise<void> {
                 terkunci aman &amp; verifikasi panitia berestimasi <strong>1x24 jam</strong>.
               </p>
 
-              <div
-                class="proof-dropzone"
-                :class="{ 'has-preview': Boolean(proofPreviewUrl) }"
-                @click="openProofFilePicker"
-              >
+              <div class="proof-upload-wrap" @dragover.prevent @drop="onProofDrop">
                 <input
+                  id="buyer-proof-file-input"
                   ref="proofFileInputRef"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/*"
+                  accept="image/*"
                   class="proof-file-input"
                   :disabled="isProofLockedForOrder"
                   @change="onProofFileSelected"
                 />
 
-                <template v-if="proofPreviewUrl">
+                <div v-if="proofPreviewUrl" class="proof-dropzone has-preview">
                   <img :src="proofPreviewUrl" alt="Preview bukti pembayaran" class="proof-thumb" />
                   <div class="proof-thumb-meta">
                     <span class="badge badge-success">
                       <Check :size="14" /> Foto siap dikirim ({{ proofFileSizeKb }} KB)
                     </span>
-                    <button
+                    <label
                       v-if="!isProofLockedForOrder"
-                      type="button"
+                      for="buyer-proof-file-input"
                       class="btn btn-outline btn-sm"
-                      @click.stop="triggerProofFilePicker"
                     >
                       Ganti Foto Sebelum Kirim
-                    </button>
+                    </label>
                   </div>
-                </template>
+                </div>
 
-                <template v-else>
+                <label v-else for="buyer-proof-file-input" class="proof-dropzone">
                   <div class="proof-drop-icon">
                     <ImageIcon :size="24" />
                   </div>
@@ -1446,17 +1444,11 @@ async function submitWaitlist(): Promise<void> {
                     }}
                   </strong>
                   <small class="field-hint">JPG, PNG, WebP, atau foto HP (otomatis dikompres hemat kuota &lt;150 KB)</small>
-                  <button
-                    v-if="!isProofLockedForOrder"
-                    type="button"
-                    class="btn btn-outline btn-sm proof-pick-btn"
-                    :disabled="isCompressingProof || store.isUploadingProof.value"
-                    @click.stop="triggerProofFilePicker"
-                  >
+                  <span v-if="!isProofLockedForOrder" class="btn btn-outline btn-sm proof-pick-btn">
                     <Upload :size="14" />
                     <span>{{ isCompressingProof ? 'Mengoptimalkan...' : 'Pilih Foto / Screenshot' }}</span>
-                  </button>
-                </template>
+                  </span>
+                </label>
               </div>
 
               <div class="field-group">
@@ -1959,38 +1951,34 @@ async function submitWaitlist(): Promise<void> {
             </template>
 
             <template v-else>
-              <div
-                class="proof-dropzone"
-                :class="{ 'has-preview': Boolean(proofPreviewUrl) }"
-                @click="openProofFilePicker"
-              >
+              <div class="proof-upload-wrap" @dragover.prevent @drop="onProofDrop">
                 <input
+                  id="buyer-expired-proof-file-input"
                   ref="proofFileInputRef"
                   type="file"
-                  accept="image/jpeg,image/png,image/webp,image/*"
+                  accept="image/*"
                   class="proof-file-input"
                   :disabled="isProofLockedForOrder"
                   @change="onProofFileSelected"
                 />
 
-                <template v-if="proofPreviewUrl">
+                <div v-if="proofPreviewUrl" class="proof-dropzone has-preview">
                   <img :src="proofPreviewUrl" alt="Preview bukti pembayaran susulan" class="proof-thumb" />
                   <div class="proof-thumb-meta">
                     <span class="badge badge-success">
                       <Check :size="14" /> Foto siap dikirim ({{ proofFileSizeKb }} KB)
                     </span>
-                    <button
+                    <label
                       v-if="!isProofLockedForOrder"
-                      type="button"
+                      for="buyer-expired-proof-file-input"
                       class="btn btn-outline btn-sm"
-                      @click.stop="triggerProofFilePicker"
                     >
                       Ganti Foto Sebelum Kirim
-                    </button>
+                    </label>
                   </div>
-                </template>
+                </div>
 
-                <template v-else>
+                <label v-else for="buyer-expired-proof-file-input" class="proof-dropzone">
                   <div class="proof-drop-icon">
                     <ImageIcon :size="24" />
                   </div>
@@ -2002,17 +1990,11 @@ async function submitWaitlist(): Promise<void> {
                     }}
                   </strong>
                   <small class="field-hint">JPG, PNG, atau WebP (maks. 512 KB)</small>
-                  <button
-                    v-if="!isProofLockedForOrder"
-                    type="button"
-                    class="btn btn-outline btn-sm proof-pick-btn"
-                    :disabled="isCompressingProof || store.isUploadingProof.value"
-                    @click.stop="triggerProofFilePicker"
-                  >
+                  <span v-if="!isProofLockedForOrder" class="btn btn-outline btn-sm proof-pick-btn">
                     <Upload :size="14" />
                     <span>{{ isCompressingProof ? 'Mengoptimalkan...' : 'Pilih Foto / Screenshot' }}</span>
-                  </button>
-                </template>
+                  </span>
+                </label>
               </div>
 
               <div class="grid-2">
@@ -4443,28 +4425,25 @@ async function submitWaitlist(): Promise<void> {
   cursor: default;
 }
 
-.proof-file-input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-  z-index: 1;
-  opacity: 0;
-  cursor: pointer;
+.proof-upload-wrap {
+  position: relative;
 }
 
-.proof-dropzone.has-preview .proof-file-input {
+.proof-file-input {
+  position: absolute;
   width: 1px;
   height: 1px;
-  inset: auto;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+  opacity: 0;
   pointer-events: none;
-  z-index: -1;
 }
 
 .proof-pick-btn {
-  position: relative;
-  z-index: 2;
   margin-top: 4px;
 }
 
