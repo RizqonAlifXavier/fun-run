@@ -43,6 +43,17 @@ function rateLimited(bucket, request, max, windowMs) {
   )
 }
 
+function parseBase64ProofBody(rawBase64) {
+  const cleaned = typeof rawBase64 === 'string' ? rawBase64.replace(/^data:[^;]+;base64,/, '') : ''
+  if (!cleaned) {
+    return { error: json({ ok: false, error: 'File bukti pembayaran belum dipilih.' }, 400) }
+  }
+  if (cleaned.length > MAX_BASE64_CHARS) {
+    return { error: json({ ok: false, error: 'Ukuran gambar bukti bayar maksimal 512 KB.' }, 413) }
+  }
+  return { buffer: Buffer.from(cleaned, 'base64') }
+}
+
 async function requirePersistentStorageOnVercel(store, env) {
   if (env.VERCEL !== '1') return null
   const state = await store.getPublicState()
@@ -132,14 +143,8 @@ export async function handleTicketsPost(request, env = process.env) {
     const limited = rateLimited('tickets-proof', request, 8, 10 * 60 * 1000)
     if (limited) return limited
 
-    const rawBase64 = typeof body.fileBase64 === 'string' ? body.fileBase64 : ''
-    const base64 = rawBase64.replace(/^data:[^;]+;base64,/, '')
-    if (!base64) {
-      return json({ ok: false, error: 'File bukti pembayaran belum dipilih.' }, 400)
-    }
-    if (base64.length > MAX_BASE64_CHARS) {
-      return json({ ok: false, error: 'Ukuran gambar bukti bayar maksimal 512 KB.' }, 413)
-    }
+    const parsedImg = parseBase64ProofBody(body.fileBase64)
+    if (parsedImg.error) return parsedImg.error
     const result = await store.submitPaymentProof({
       orderId: body.orderId,
       bookingCode: body.bookingCode,
@@ -147,7 +152,7 @@ export async function handleTicketsPost(request, env = process.env) {
       paymentUniqueId: body.paymentUniqueId,
       senderName: body.senderName,
       note: body.note,
-      imageBuffer: Buffer.from(base64, 'base64'),
+      imageBuffer: parsedImg.buffer,
     })
     if (result.ok) return json({ ok: true, order: result.order })
     return json({ ok: false, code: result.code, error: result.error }, result.status)
@@ -279,6 +284,21 @@ export async function handleAdminOrdersPost(request, env = process.env) {
     })
     if (result.ok) return json({ ok: true, order: result.order })
     return json({ ok: false, code: result.code, error: result.error }, result.status)
+  }
+
+  if (action === 'attach_proof') {
+    const parsedImg = parseBase64ProofBody(body.fileBase64)
+    if (parsedImg.error) return parsedImg.error
+    const result = await store.adminAttachPaymentProof({
+      orderId: body.orderId,
+      senderName: body.senderName,
+      note: body.note,
+      approveImmediately: Boolean(body.approveImmediately),
+      imageBuffer: parsedImg.buffer,
+      originHeaders,
+    })
+    if (result.ok) return json({ ok: true, approved: Boolean(result.approved), order: result.order })
+    return json({ ok: false, code: result.code, error: result.error, order: result.order }, result.status)
   }
 
   if (action === 'claim_giveaway') {

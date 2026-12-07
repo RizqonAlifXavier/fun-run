@@ -296,8 +296,10 @@ const submittedProofOrderIds = reactive(new Set<string>())
 const isProofLockedForOrder = computed(() => {
   const ord = createdOrder.value
   if (!ord) return false
+  const isUploadableStatus =
+    ord.payment.status === 'PENDING_PROOF' || ord.payment.status === 'EXPIRED'
   return (
-    ord.payment.status !== 'PENDING_PROOF' ||
+    !isUploadableStatus ||
     Boolean(ord.payment.hasProofImage) ||
     Boolean(ord.payment.proofUploadedAt) ||
     submittedProofOrderIds.has(ord.orderId)
@@ -792,11 +794,15 @@ async function onProofFileSelected(ev: Event): Promise<void> {
 async function submitProofUpload(): Promise<void> {
   const ord = createdOrder.value
   if (!ord || store.isUploadingProof.value || isProofLockedForOrder.value) return
-  const qrisVerifiedNow = qrisCardRef.value ? await qrisCardRef.value.verifyNow() : qrisIntegrityOk.value
-  if (!qrisIntegrityOk.value || !qrisVerifiedNow) {
-    proofError.value =
-      'Verifikasi keamanan QRIS JTOWN belum lolos atau terdeteksi modifikasi DOM/canvas. Muat ulang halaman sebelum mengirim bukti.'
-    return
+  if (ord.payment.status === 'PENDING_PROOF') {
+    const qrisVerifiedNow = qrisCardRef.value
+      ? await qrisCardRef.value.verifyNow()
+      : qrisIntegrityOk.value
+    if (!qrisIntegrityOk.value || !qrisVerifiedNow) {
+      proofError.value =
+        'Verifikasi keamanan QRIS JTOWN belum lolos atau terdeteksi modifikasi DOM/canvas. Muat ulang halaman sebelum mengirim bukti.'
+      return
+    }
   }
   if (!proofBase64.value) {
     proofError.value = 'Pilih foto atau screenshot bukti pembayaran QRIS terlebih dahulu.'
@@ -1887,11 +1893,137 @@ async function submitWaitlist(): Promise<void> {
               </template>
               <template v-else>
                 Batas waktu {{ store.paymentInfo.value.holdMinutes }} menit untuk mengunggah bukti
-                pembayaran telah berakhir sehingga kuota dilepas kembali ke publik. Jika Anda sudah
-                terlanjur mentransfer, silakan hubungi admin WhatsApp dengan menyertakan kode
-                booking <strong class="mono">{{ createdOrder.bookingCode }}</strong>.
+                pembayaran telah berakhir sehingga kuota dilepas sementara. Jika Anda sudah
+                terlanjur mentransfer <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong>,
+                Anda dapat mengunggah bukti bayar susulan di bawah (selama kuota &amp; gelombang
+                masih tersedia) atau menghubungi admin WhatsApp dengan menyertakan kode booking
+                <strong class="mono">{{ createdOrder.bookingCode }}</strong>.
               </template>
             </p>
+          </div>
+
+          <div
+            v-if="
+              createdOrder.payment.status === 'EXPIRED' &&
+              !createdOrder.payment.hasProofImage &&
+              !createdOrder.payment.proofUploadedAt
+            "
+            class="expired-late-upload-box"
+          >
+            <div class="expired-late-head">
+              <span class="badge badge-lime">Pemulihan Bukti Susulan</span>
+              <h3>Sudah Terlanjur Transfer QRIS? Unggah Bukti di Sini</h3>
+              <p class="field-hint">
+                Tidak perlu mengisi biodata ulang. Pastikan screenshot bukti bayar ke merchant
+                <strong>JTOWN</strong> senilai <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong> terlihat jelas.
+              </p>
+            </div>
+
+            <template v-if="!createdOrder.orderId">
+              <div class="expired-lookup-hint">
+                <span>
+                  Untuk keamanan transaksi, masukkan <strong>Kode Booking lengkap</strong>
+                  (<strong class="mono">{{ createdOrder.bookingCode }}</strong>) pada kolom
+                  <strong>Cek Pesanan</strong> di halaman sebelumnya agar tombol unggah bukti susulan terbuka.
+                </span>
+                <button type="button" class="btn btn-outline btn-sm" @click="returnToStep1ForRetry">
+                  <ArrowLeft :size="14" />
+                  <span>Cari dengan Kode Booking</span>
+                </button>
+              </div>
+            </template>
+
+            <template v-else>
+              <div class="proof-dropzone" :class="{ 'has-preview': Boolean(proofPreviewUrl) }">
+                <input
+                  ref="proofFileInputRef"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/*"
+                  class="proof-file-input"
+                  :disabled="isProofLockedForOrder"
+                  @change="onProofFileSelected"
+                />
+
+                <template v-if="proofPreviewUrl">
+                  <img :src="proofPreviewUrl" alt="Preview bukti pembayaran susulan" class="proof-thumb" />
+                  <div class="proof-thumb-meta">
+                    <span class="badge badge-success">
+                      <Check :size="14" /> Foto siap dikirim ({{ proofFileSizeKb }} KB)
+                    </span>
+                    <button
+                      v-if="!isProofLockedForOrder"
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      @click.prevent="proofFileInputRef?.click()"
+                    >
+                      Ganti Foto Sebelum Kirim
+                    </button>
+                  </div>
+                </template>
+
+                <template v-else>
+                  <div class="proof-drop-icon">
+                    <ImageIcon :size="24" />
+                  </div>
+                  <strong>
+                    {{
+                      isCompressingProof
+                        ? 'Mengoptimalkan ukuran foto...'
+                        : 'Ketuk untuk Pilih Screenshot Bukti Bayar QRIS'
+                    }}
+                  </strong>
+                  <small class="field-hint">JPG, PNG, atau WebP (maks. 512 KB)</small>
+                </template>
+              </div>
+
+              <div class="grid-2">
+                <div class="field-group">
+                  <label class="field-label">
+                    <span>Nama Pengirim / Pemilik Akun QRIS <span class="field-required">*</span></span>
+                  </label>
+                  <input
+                    v-model="proofSenderName"
+                    type="text"
+                    class="input"
+                    maxlength="80"
+                    :disabled="isProofLockedForOrder"
+                    placeholder="Contoh: Budi Santoso (GoPay / BCA / Livin')"
+                  />
+                </div>
+
+                <div class="field-group">
+                  <label class="field-label">
+                    <span>Catatan / Nama Aplikasi <small class="field-hint">Opsional</small></span>
+                  </label>
+                  <input
+                    v-model="proofNote"
+                    type="text"
+                    class="input"
+                    maxlength="160"
+                    :disabled="isProofLockedForOrder"
+                    placeholder="Misal: Transfer jam 21.15 lupa upload"
+                  />
+                </div>
+              </div>
+
+              <p v-if="proofError" class="field-error">{{ proofError }}</p>
+
+              <button
+                type="button"
+                class="btn btn-primary btn-lg upload-cta"
+                :disabled="!proofBase64 || store.isUploadingProof.value || isCompressingProof || isProofLockedForOrder"
+                @click="submitProofUpload"
+              >
+                <Upload :size="16" />
+                <span>
+                  {{
+                    store.isUploadingProof.value
+                      ? 'Mengirim Bukti Susulan...'
+                      : 'Kirim Bukti Pembayaran Susulan (1x)'
+                  }}
+                </span>
+              </button>
+            </template>
           </div>
 
           <div class="wv-actions">
@@ -4436,6 +4568,41 @@ async function submitWaitlist(): Promise<void> {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+}
+
+.expired-late-upload-box {
+  background: var(--bg-muted);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  border-radius: 12px;
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.expired-late-head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.expired-late-head h3 {
+  font-size: 1.05rem;
+}
+
+.expired-lookup-hint {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 14px 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.86rem;
+  line-height: 1.5;
 }
 
 /* Paid E-Ticket & Email Preview */

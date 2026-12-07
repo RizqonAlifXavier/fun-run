@@ -3580,4 +3580,252 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       stopStoreClock()
     }
   })
+
+  it('19. Opsi C Rescue: EXPIRED lookup masks orderId unless exact booking code, self-rescue works while open, and authenticated Admin can attach WA proof + approve (with quota & security guards)', async () => {
+    const env = {
+      ADMIN_PIN: 'OpsiCAdmin#2027',
+      ADMIN_SESSION_SECRET: 'opsi-c-session-secret-min-32-chars-ok!!',
+      PAYMENT_HOLD_MINUTES: '10',
+    }
+    const store = getSharedTicketStore(env)
+    await store.adminUpdateConfig({ action: 'reset_demo' })
+    await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
+
+    const t0 = Date.parse('2026-12-06T12:00:00+07:00')
+    const buyerARes = await store.reserveOrder(
+      {
+        idempotencyKey: 'OPSIC-BUYER-A',
+        buyer: { fullName: 'Andi Lupa Upload', email: 'andi@jtown.id', phone: '081212121212' },
+        participants: [
+          {
+            categoryId: 'funrun',
+            fullName: 'Andi Lupa Upload',
+            bibName: 'ANDILUPA',
+            gender: 'Laki-laki',
+            birthDate: '1993-04-10',
+            bloodType: 'O',
+            jerseySize: 'L',
+            emergencyName: 'Sinta',
+            emergencyPhone: '081299990000',
+          },
+        ],
+      },
+      t0,
+    )
+    const buyerBRes = await store.reserveOrder(
+      {
+        idempotencyKey: 'OPSIC-BUYER-B',
+        buyer: { fullName: 'Rina Konfirmasi WA', email: 'rina@jtown.id', phone: '081313131313' },
+        participants: [
+          {
+            categoryId: 'kiddash',
+            fullName: 'Rina Junior',
+            bibName: 'RINAJR',
+            gender: 'Perempuan',
+            birthDate: '2018-07-07',
+            bloodType: 'A',
+            jerseySize: 'Kids M',
+            emergencyName: 'Rina',
+            emergencyPhone: '081313131313',
+          },
+        ],
+      },
+      t0 + 1000,
+    )
+    assert.equal(buyerARes.ok && buyerBRes.ok, true)
+    if (!buyerARes.ok || !buyerBRes.ok) return
+
+    // Fast-forward 15 minutes -> both holds become EXPIRED
+    const tExpired = t0 + 15 * 60 * 1000
+    const emailMatches = await store.lookupPublicOrders('andi@jtown.id', tExpired)
+    assert.equal(emailMatches.length, 1)
+    assert.equal(emailMatches[0]?.payment.status, 'EXPIRED')
+    assert.equal(emailMatches[0]?.orderId, '') // Security: email search CANNOT expose EXPIRED orderId!
+
+    const codeMatches = await store.lookupPublicOrders(buyerARes.order.bookingCode, tExpired)
+    assert.equal(codeMatches.length, 1)
+    assert.equal(codeMatches[0]?.orderId, buyerARes.order.orderId) // Exact bookingCode unlocks late-upload!
+
+    // Opsi A: Buyer A self-uploads late proof while wave & quota are open -> WAITING_VERIFICATION
+    const lateUp = await store.submitPaymentProof(
+      {
+        orderId: buyerARes.order.orderId,
+        bookingCode: buyerARes.order.bookingCode,
+        paymentUniqueId: buyerARes.order.paymentUniqueId,
+        senderName: 'Andi QRIS',
+        note: 'Susulan lupa upload',
+        imageBuffer: VALID_PNG,
+      },
+      tExpired,
+    )
+    assert.equal(lateUp.ok, true)
+    assert.equal(lateUp.order?.payment.status, 'WAITING_VERIFICATION')
+
+    // Approving Buyer B (EXPIRED without proof) MUST still fail with NO_PAYMENT_PROOF
+    const emptyApprove = await store.adminReviewOrder(
+      { orderId: buyerBRes.order.orderId, decision: 'APPROVE' },
+      tExpired,
+    )
+    assert.equal(emptyApprove.ok, false)
+    assert.equal(emptyApprove.code, 'NO_PAYMENT_PROOF')
+
+    // Opsi B HTTP guards: unauthenticated / wrong-origin attach_proof must be rejected
+    const badOriginReq = new Request('https://funrun.vercel.app/api/admin-orders', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        host: 'funrun.vercel.app',
+        origin: 'https://evil.example',
+      },
+      body: JSON.stringify({
+        action: 'attach_proof',
+        orderId: buyerBRes.order.orderId,
+        fileBase64: VALID_PNG.toString('base64'),
+        senderName: 'Rina WA',
+      }),
+    })
+    const badOriginRes = await handleAdminOrdersPost(badOriginReq, env)
+    assert.equal(badOriginRes.status, 403)
+
+    const noAuthReq = new Request('https://funrun.vercel.app/api/admin-orders', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        host: 'funrun.vercel.app',
+        origin: 'https://funrun.vercel.app',
+      },
+      body: JSON.stringify({
+        action: 'attach_proof',
+        orderId: buyerBRes.order.orderId,
+        fileBase64: VALID_PNG.toString('base64'),
+        senderName: 'Rina WA',
+      }),
+    })
+    const noAuthRes = await handleAdminOrdersPost(noAuthReq, env)
+    assert.equal(noAuthRes.status, 401)
+
+    // Cap kiddash quota to 0 -> verify attach_proof enforces QUOTA_EXCEEDED_MUST_INCREASE
+    await store.adminUpdateConfig({ action: 'update_quota', categoryId: 'kiddash', quota: 0 })
+    const fullAttach = await store.adminAttachPaymentProof(
+      {
+        orderId: buyerBRes.order.orderId,
+        senderName: 'Rina WA',
+        note: 'Screenshot WA saat penuh',
+        imageBuffer: VALID_PNG,
+        approveImmediately: true,
+      },
+      tExpired,
+    )
+    assert.equal(fullAttach.ok, false)
+    assert.equal(fullAttach.status, 409)
+    assert.equal(fullAttach.code, 'QUOTA_EXCEEDED_MUST_INCREASE')
+
+    // Raise quota back to 150 and test real Admin HTTP attach_proof + approveImmediately -> PAID + BIB + image stored
+    await store.adminUpdateConfig({ action: 'update_quota', categoryId: 'kiddash', quota: 150 })
+    const { token } = createSignedSessionToken(env)
+    const adminCookie = `${ADMIN_COOKIE_NAME}=${token}`
+
+    const okAttachReq = new Request('https://funrun.vercel.app/api/admin-orders', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        host: 'funrun.vercel.app',
+        origin: 'https://funrun.vercel.app',
+        cookie: adminCookie,
+      },
+      body: JSON.stringify({
+        action: 'attach_proof',
+        orderId: buyerBRes.order.orderId,
+        fileBase64: `data:image/png;base64,${VALID_PNG.toString('base64')}`,
+        senderName: 'Rina Ibu Junior',
+        note: 'Dari WA panitia',
+        approveImmediately: true,
+      }),
+    })
+    const okAttachRes = await handleAdminOrdersPost(okAttachReq, env)
+    assert.equal(okAttachRes.status, 200)
+    const okAttachJson = (await okAttachRes.json()) as {
+      ok: boolean
+      approved: boolean
+      order: { payment: { status: string; proofSenderName?: string }; participants: Array<{ assignedBibNumber?: string }> }
+    }
+    assert.equal(okAttachJson.ok, true)
+    assert.equal(okAttachJson.approved, true)
+    assert.equal(okAttachJson.order.payment.status, 'PAID')
+    assert.equal(okAttachJson.order.payment.proofSenderName, 'Rina Ibu Junior')
+    assert.match(okAttachJson.order.participants[0]?.assignedBibNumber || '', /^KD-\d+$/)
+
+    // Verify uploaded WA proof image is actually retrievable by Admin
+    const proofFetchReq = new Request(
+      `https://funrun.vercel.app/api/admin-orders?proofOrderId=${encodeURIComponent(buyerBRes.order.orderId)}`,
+      {
+        method: 'GET',
+        headers: { host: 'funrun.vercel.app', origin: 'https://funrun.vercel.app', cookie: adminCookie },
+      },
+    )
+    const proofFetchRes = await handleAdminOrdersGet(proofFetchReq, env)
+    assert.equal(proofFetchRes.status, 200)
+    assert.equal(proofFetchRes.headers.get('content-type'), 'image/png')
+
+    // End-to-end store adminAttachPaymentProof client wrapper check
+    const buyerCRes = await store.reserveOrder(
+      {
+        idempotencyKey: 'OPSIC-BUYER-C',
+        buyer: { fullName: 'Dono Pending', email: 'dono@jtown.id', phone: '081414141414' },
+        participants: [
+          {
+            categoryId: 'funrun',
+            fullName: 'Dono Pending',
+            bibName: 'DONO',
+            gender: 'Laki-laki',
+            birthDate: '1991-09-09',
+            bloodType: 'AB',
+            jerseySize: 'M',
+            emergencyName: 'Wati',
+            emergencyPhone: '081499998888',
+          },
+        ],
+      },
+      t0 + 2000,
+    )
+    assert.equal(buyerCRes.ok, true)
+    if (!buyerCRes.ok) return
+
+    setApiTransportForTests(async (reqPath, init) => {
+      const req = new Request(`https://funrun.vercel.app${reqPath}`, {
+        method: init?.method || 'GET',
+        headers: {
+          ...(init?.headers as Record<string, string>),
+          host: 'funrun.vercel.app',
+          origin: 'https://funrun.vercel.app',
+          cookie: adminCookie,
+        },
+        body: init?.body,
+      })
+      if (reqPath.startsWith('/api/admin-orders')) {
+        return (init?.method || 'GET').toUpperCase() === 'POST'
+          ? handleAdminOrdersPost(req, env)
+          : handleAdminOrdersGet(req, env)
+      }
+      return (init?.method || 'GET').toUpperCase() === 'POST'
+        ? handleTicketsPost(req, env)
+        : handleTicketsGet(req, env)
+    })
+    try {
+      const uiStore = useFunrunStore()
+      const clientAttach = await uiStore.adminAttachPaymentProof({
+        orderId: buyerCRes.order.orderId,
+        fileBase64: VALID_PNG.toString('base64'),
+        senderName: 'Dono Transfer',
+        note: 'Antrean admin',
+        approveImmediately: false,
+      })
+      assert.equal(clientAttach.ok, true)
+      assert.equal(clientAttach.approved, false)
+      assert.equal(clientAttach.order?.payment.status, 'WAITING_VERIFICATION')
+    } finally {
+      setApiTransportForTests(null)
+      stopStoreClock()
+    }
+  })
 })

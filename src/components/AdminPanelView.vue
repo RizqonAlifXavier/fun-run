@@ -11,10 +11,12 @@ import {
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  Image as ImageIcon,
   LogOut,
   Mail,
   RefreshCw,
   ShieldCheck,
+  Upload,
   X,
 } from '@lucide/vue'
 import TimeSimulatorBar from '@/components/TimeSimulatorBar.vue'
@@ -24,6 +26,7 @@ import {
   KIDS_JERSEY_CHART,
 } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
+import { compressProofImageToBase64 } from '@/utils/imageProofCompressor'
 import type {
   JerseySize,
   PaymentStatus,
@@ -67,6 +70,22 @@ const rejectionReasonInput = ref('Bukti transfer tidak terbaca / nominal mutasi 
 
 const proofModalOrder = computed<RegistrationOrder | null>(() =>
   proofModalOrderId.value ? store.getOrderById(proofModalOrderId.value) : null,
+)
+
+// Admin Attach WA Proof Modal State (Opsi B: PENDING_PROOF / EXPIRED rescue)
+const attachModalOrderId = ref<string | null>(null)
+const attachFileInputRef = ref<HTMLInputElement | null>(null)
+const attachProofBase64 = ref('')
+const attachProofPreviewUrl = ref('')
+const attachProofSizeKb = ref(0)
+const attachSenderName = ref('')
+const attachNote = ref('Bukti transfer dari WhatsApp diunggah panitia')
+const attachError = ref('')
+const isCompressingAttach = ref(false)
+const mutationConfirmedForAttach = ref(false)
+
+const attachModalOrder = computed<RegistrationOrder | null>(() =>
+  attachModalOrderId.value ? store.getOrderById(attachModalOrderId.value) : null,
 )
 
 let adminPollHandle: number | null = null
@@ -281,6 +300,97 @@ function closeProofModal(): void {
   proofImageError.value = false
   modalError.value = ''
   mutationConfirmedInModal.value = false
+}
+
+function canAdminAttachProof(order: RegistrationOrder): boolean {
+  return (
+    (order.payment.status === 'PENDING_PROOF' || order.payment.status === 'EXPIRED') &&
+    !hasUploadedProof(order)
+  )
+}
+
+function openAttachProofModal(order: RegistrationOrder): void {
+  attachModalOrderId.value = order.orderId
+  attachProofBase64.value = ''
+  attachProofPreviewUrl.value = ''
+  attachProofSizeKb.value = 0
+  attachSenderName.value = order.buyer.fullName || ''
+  attachNote.value = 'Bukti transfer dari WhatsApp diunggah panitia'
+  attachError.value = ''
+  mutationConfirmedForAttach.value = false
+  if (attachFileInputRef.value) attachFileInputRef.value.value = ''
+}
+
+function closeAttachProofModal(): void {
+  attachModalOrderId.value = null
+  attachProofBase64.value = ''
+  attachProofPreviewUrl.value = ''
+  attachProofSizeKb.value = 0
+  attachError.value = ''
+  mutationConfirmedForAttach.value = false
+}
+
+async function onAttachProofSelected(ev: Event): Promise<void> {
+  const input = ev.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file) return
+  attachError.value = ''
+  isCompressingAttach.value = true
+  try {
+    const compressed = await compressProofImageToBase64(file)
+    attachProofBase64.value = compressed.base64
+    attachProofPreviewUrl.value = compressed.previewUrl
+    attachProofSizeKb.value = Math.max(1, Math.round(compressed.sizeBytes / 1024))
+  } catch (err) {
+    attachProofBase64.value = ''
+    attachProofPreviewUrl.value = ''
+    attachProofSizeKb.value = 0
+    attachError.value =
+      err instanceof Error ? err.message : 'Gagal membaca file gambar bukti pembayaran.'
+  } finally {
+    input.value = ''
+    isCompressingAttach.value = false
+  }
+}
+
+async function submitAdminAttachProof(approveImmediately: boolean): Promise<void> {
+  const ord = attachModalOrder.value
+  if (!ord || busyOrderId.value) return
+  if (!attachProofBase64.value) {
+    attachError.value = 'Pilih file screenshot bukti pembayaran dari WhatsApp terlebih dahulu.'
+    return
+  }
+  const cleanSender = attachSenderName.value.trim()
+  if (cleanSender.length < 2) {
+    attachError.value = 'Nama pengirim rekening wajib diisi (minimal 2 karakter).'
+    return
+  }
+  if (approveImmediately && ord.totalAmount > 0 && !mutationConfirmedForAttach.value) {
+    attachError.value = 'Centang konfirmasi double-check mutasi QRIS sebelum menyetujui E-Ticket.'
+    return
+  }
+
+  busyOrderId.value = ord.orderId
+  attachError.value = ''
+  try {
+    const res = await store.adminAttachPaymentProof({
+      orderId: ord.orderId,
+      fileBase64: attachProofBase64.value,
+      senderName: cleanSender,
+      note: attachNote.value.trim(),
+      approveImmediately,
+    })
+    if (res.ok) {
+      showNotice(res.message)
+      closeAttachProofModal()
+      await store.refreshAdminSnapshot()
+    } else {
+      attachError.value = res.message
+      showNotice(res.message, true)
+    }
+  } finally {
+    busyOrderId.value = null
+  }
 }
 
 async function handleApproveOrder(order: RegistrationOrder): Promise<void> {
@@ -1346,6 +1456,16 @@ function downloadCsv(): void {
                   Menunggu bukti bayar QRIS s/d {{ formatDateTimeID(ord.payment.expiresAt) }} WIB
                 </span>
                 <button
+                  v-if="canAdminAttachProof(ord)"
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="openAttachProofModal(ord)"
+                >
+                  <Upload :size="14" />
+                  <span>Upload Bukti dari WA</span>
+                </button>
+                <button
                   type="button"
                   class="btn btn-outline btn-sm btn-danger-outline"
                   :disabled="busyOrderId === ord.orderId"
@@ -1353,6 +1473,22 @@ function downloadCsv(): void {
                 >
                   <X :size="14" />
                   <span>Batalkan Hold</span>
+                </button>
+              </template>
+
+              <template v-else-if="ord.payment.status === 'EXPIRED' && canAdminAttachProof(ord)">
+                <span class="field-hint inline-clock">
+                  <Clock :size="14" />
+                  Waktu 10 menit habis — pulihkan jika pembeli sudah transfer via WA
+                </span>
+                <button
+                  type="button"
+                  class="btn btn-primary btn-sm"
+                  :disabled="busyOrderId === ord.orderId"
+                  @click="openAttachProofModal(ord)"
+                >
+                  <Upload :size="14" />
+                  <span>Upload Bukti dari WA &amp; Pulihkan</span>
                 </button>
               </template>
 
@@ -2049,6 +2185,153 @@ function downloadCsv(): void {
                   <span>Tolak &amp; Lepas Kuota</span>
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ADMIN ATTACH WA PROOF MODAL (OPSI B RESCUE) -->
+      <div
+        v-if="attachModalOrder"
+        class="proof-modal-backdrop"
+        @click.self="closeAttachProofModal"
+      >
+        <div class="proof-modal-card card-elevated" role="dialog" aria-modal="true">
+          <div class="proof-modal-head">
+            <div>
+              <span class="badge" :class="statusBadgeMeta(attachModalOrder.payment.status).cls">
+                {{ statusBadgeMeta(attachModalOrder.payment.status).label }}
+              </span>
+              <h2>Upload Bukti dari WhatsApp &middot; {{ attachModalOrder.bookingCode }}</h2>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" @click="closeAttachProofModal">
+              <X :size="18" />
+            </button>
+          </div>
+
+          <div class="proof-modal-details">
+            <div class="proof-amount-pill">
+              <div>
+                <small>Nominal yang Harus Cocok di Mutasi QRIS</small>
+                <div
+                  v-if="attachModalOrder.paymentUniqueId ?? attachModalOrder.payment.paymentUniqueId"
+                  class="proof-sub-breakdown mono"
+                >
+                  ID Unik: {{ attachModalOrder.paymentUniqueId ?? attachModalOrder.payment.paymentUniqueId }}
+                </div>
+              </div>
+              <strong class="mono">{{ formatIDR(attachModalOrder.totalAmount) }}</strong>
+            </div>
+
+            <div class="field-hint">
+              Pemesan: <strong>{{ attachModalOrder.buyer.fullName }}</strong> ({{ attachModalOrder.buyer.email }} &middot; {{ attachModalOrder.buyer.phone }})
+            </div>
+
+            <div v-if="attachError" class="admin-toast toast-err" role="alert">
+              <X :size="16" />
+              <span>{{ attachError }}</span>
+            </div>
+
+            <div class="admin-attach-dropzone">
+              <input
+                ref="attachFileInputRef"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/*"
+                class="admin-attach-file-input"
+                @change="onAttachProofSelected"
+              />
+              <template v-if="attachProofPreviewUrl">
+                <img :src="attachProofPreviewUrl" alt="Preview bukti WA" class="attach-preview-thumb" />
+                <div class="attach-preview-meta">
+                  <span class="badge badge-success">
+                    <Check :size="14" /> Foto siap diunggah ({{ attachProofSizeKb }} KB)
+                  </span>
+                  <button
+                    type="button"
+                    class="btn btn-outline btn-sm"
+                    @click.prevent="attachFileInputRef?.click()"
+                  >
+                    Ganti Gambar
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <ImageIcon :size="24" />
+                <strong>
+                  {{
+                    isCompressingAttach
+                      ? 'Mengompres gambar...'
+                      : 'Pilih Screenshot Bukti Transfer dari Chat WhatsApp'
+                  }}
+                </strong>
+                <small class="field-hint">JPG, PNG, WebP · otomatis dikompres &lt;512 KB</small>
+              </template>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">Nama Pengirim Rekening / e-Wallet *</label>
+              <input
+                v-model="attachSenderName"
+                type="text"
+                class="input"
+                maxlength="80"
+                placeholder="Nama sesuai bukti transfer pengirim"
+              />
+            </div>
+
+            <div class="field-group">
+              <label class="field-label">Catatan Panitia (Opsional)</label>
+              <input
+                v-model="attachNote"
+                type="text"
+                class="input"
+                maxlength="160"
+                placeholder="Misal: Konfirmasi screenshot via WA panitia"
+              />
+            </div>
+
+            <label
+              v-if="attachModalOrder.totalAmount > 0"
+              class="mutation-confirm-check"
+            >
+              <input v-model="mutationConfirmedForAttach" type="checkbox" />
+              <span>
+                Saya sudah <strong>double-check mutasi QRIS merchant JTOWN</strong> menerima pas
+                <strong class="mono">{{ formatIDR(attachModalOrder.totalAmount) }}</strong>
+                sebelum langsung menerbitkan E-Ticket.
+              </span>
+            </label>
+
+            <div class="proof-modal-actions">
+              <button
+                type="button"
+                class="btn btn-primary"
+                :disabled="
+                  busyOrderId === attachModalOrder.orderId ||
+                  !attachProofBase64 ||
+                  isCompressingAttach ||
+                  (attachModalOrder.totalAmount > 0 && !mutationConfirmedForAttach)
+                "
+                @click="submitAdminAttachProof(true)"
+              >
+                <Check :size="16" />
+                <span>
+                  {{
+                    busyOrderId === attachModalOrder.orderId
+                      ? 'Memproses...'
+                      : 'Simpan Bukti & Setujui E-Ticket'
+                  }}
+                </span>
+              </button>
+              <button
+                type="button"
+                class="btn btn-outline"
+                :disabled="busyOrderId === attachModalOrder.orderId || !attachProofBase64 || isCompressingAttach"
+                @click="submitAdminAttachProof(false)"
+              >
+                <Upload :size="16" />
+                <span>Simpan ke Antrean Verifikasi</span>
+              </button>
             </div>
           </div>
         </div>
@@ -3083,5 +3366,44 @@ function downloadCsv(): void {
   .proof-modal-card {
     padding: 16px;
   }
+}
+
+.admin-attach-dropzone {
+  position: relative;
+  border: 2px dashed rgba(13, 110, 66, 0.35);
+  border-radius: 12px;
+  background: var(--bg-muted);
+  padding: 20px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.admin-attach-file-input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.attach-preview-thumb {
+  max-height: 180px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  object-fit: contain;
+}
+
+.attach-preview-meta {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
 }
 </style>

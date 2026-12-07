@@ -1117,3 +1117,83 @@ begin
   return jsonb_build_object('status', 'APPROVED', 'order', to_jsonb(v_ord));
 end;
 $$;
+
+-- Admin rescue: attach a customer's transfer screenshot received via WhatsApp directly onto
+-- a PENDING_PROOF or EXPIRED order so it moves into WAITING_VERIFICATION / can be approved.
+-- Strictly checks category capacity (allows panitia to reconcile paid transfers even after 10m hold or wave tick).
+create or replace function public.admin_attach_order_proof(
+  p_order_id text,
+  p_payment_method text,
+  p_storage_path text,
+  p_mime_type text,
+  p_sender_name text,
+  p_note text,
+  p_now timestamptz default now(),
+  p_proof_hash text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+  v_fr_quota int;
+  v_kd_quota int;
+  v_fr_used int;
+  v_kd_used int;
+begin
+  perform 1 from public.race_categories order by id for update;
+
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+
+  if v_ord.payment_status = 'PAID' then
+    return jsonb_build_object('status', 'ALREADY_PAID', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status = 'WAITING_VERIFICATION' then
+    return jsonb_build_object('status', 'ALREADY_SUBMITTED', 'order', to_jsonb(v_ord));
+  end if;
+
+  if v_ord.payment_status in ('REJECTED', 'CANCELLED') then
+    return jsonb_build_object('status', v_ord.payment_status, 'order', to_jsonb(v_ord));
+  end if;
+
+  select quota into v_fr_quota from public.race_categories where id = 'funrun';
+  select quota into v_kd_quota from public.race_categories where id = 'kiddash';
+
+  select
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then funrun_qty else 0 end), 0)::int,
+    coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now) then kiddash_qty else 0 end), 0)::int
+  into v_fr_used, v_kd_used
+  from public.orders
+  where order_id <> v_ord.order_id;
+
+  if (v_ord.funrun_qty > 0 and v_fr_used + v_ord.funrun_qty > v_fr_quota)
+     or (v_ord.kiddash_qty > 0 and v_kd_used + v_ord.kiddash_qty > v_kd_quota) then
+    return jsonb_build_object('status', 'QUOTA_EXCEEDED_MUST_INCREASE');
+  end if;
+
+  update public.orders
+  set payment_method = coalesce(nullif(p_payment_method, ''), 'qris_statis'),
+      payment_status = 'WAITING_VERIFICATION',
+      proof_storage_path = p_storage_path,
+      proof_mime_type = p_mime_type,
+      proof_hash = nullif(coalesce(p_proof_hash, ''), ''),
+      proof_sender_name = p_sender_name,
+      proof_note = p_note,
+      proof_uploaded_at = p_now,
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'OK', 'order', to_jsonb(v_ord));
+end;
+$$;

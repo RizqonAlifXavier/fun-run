@@ -367,6 +367,46 @@ export function detectImageMagicMime(buf) {
   return null
 }
 
+/** Validates raw payment proof buffer size, magic MIME bytes, SHA-256 hash, and builds safe storage filename. */
+function prepareProofImagePayload({ orderId, paymentUniqueId, imageBuffer, nowMs }) {
+  const buf = imageBuffer
+  if (!Buffer.isBuffer(buf) || buf.length > MAX_PROOF_BYTES) {
+    return {
+      ok: false,
+      status: buf && buf.length > MAX_PROOF_BYTES ? 413 : 400,
+      error: 'Ukuran gambar bukti bayar maksimal 512 KB (otomatis dikompres saat pilih foto dari HP).',
+    }
+  }
+  const mimeType = detectImageMagicMime(buf)
+  if (!mimeType) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Format file bukti bayar harus berupa gambar JPG, PNG, atau WebP asli.',
+    }
+  }
+  const proofHash = crypto.createHash('sha256').update(buf).digest('hex')
+  const enforceUniqueProof = buf.length >= 256
+  const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg'
+  const safeOrderSegment = String(orderId || '').replace(/[^A-Za-z0-9_-]/g, '')
+  const safePaySegment = paymentUniqueId
+    ? String(paymentUniqueId).replace(/[^A-Za-z0-9_-]/g, '')
+    : 'PAY'
+  const storageNonce = crypto.randomBytes(4).toString('hex')
+  const storagePath = `${safeOrderSegment}-${safePaySegment}-${nowMs}-${storageNonce}.${ext}`
+  return {
+    ok: true,
+    buf,
+    mimeType,
+    proofHash,
+    enforceUniqueProof,
+    safeOrderSegment,
+    ext,
+    storageNonce,
+    storagePath,
+  }
+}
+
 function parseTierDateMs(localIso) {
   const str = String(localIso ?? '').trim()
   if (!str) return 0
@@ -659,7 +699,7 @@ export function sanitizeOrderForPublic(order, opts = {}) {
       lastNote: copy.eticket.lastNote ? maskEmailsInText(copy.eticket.lastNote) : undefined,
     }
   }
-  if (redactPendingOrderId && copy.payment?.status === 'PENDING_PROOF') {
+  if (redactPendingOrderId && (copy.payment?.status === 'PENDING_PROOF' || copy.payment?.status === 'EXPIRED')) {
     copy.orderId = ''
     copy.payment.orderId = ''
   }
@@ -1450,26 +1490,19 @@ export function createTicketStore(env = {}) {
       const senderName = cleanText(input?.senderName, 80)
       const note = cleanText(input?.note, 160)
       const expectedPaymentUniqueId = cleanText(input?.paymentUniqueId, 32).toUpperCase() || null
-      const buf = input?.imageBuffer
 
       if (!STRICT_ORDER_ID_REGEX.test(orderId) || bookingCode.length < 4) {
         return { ok: false, status: 400, error: 'Format Order ID atau Kode Booking tidak valid.' }
       }
 
-      if (!Buffer.isBuffer(buf) || buf.length > MAX_PROOF_BYTES) {
-        return { ok: false, status: buf && buf.length > MAX_PROOF_BYTES ? 413 : 400, error: 'Ukuran gambar bukti bayar maksimal 512 KB (otomatis dikompres saat pilih foto dari HP).' }
-      }
-      const mimeType = detectImageMagicMime(buf)
-      if (!mimeType) {
-        return { ok: false, status: 400, error: 'Format file bukti bayar harus berupa gambar JPG, PNG, atau WebP asli.' }
-      }
-      const proofHash = crypto.createHash('sha256').update(buf).digest('hex')
-      const enforceUniqueProof = buf.length >= 256
-      const ext = mimeType === 'image/png' ? 'png' : mimeType === 'image/webp' ? 'webp' : 'jpg'
-      const safeOrderSegment = orderId.replace(/[^A-Za-z0-9_-]/g, '')
-      const safePaySegment = expectedPaymentUniqueId ? expectedPaymentUniqueId.replace(/[^A-Za-z0-9_-]/g, '') : 'PAY'
-      const storageNonce = crypto.randomBytes(4).toString('hex')
-      const storagePath = `${safeOrderSegment}-${safePaySegment}-${nowMs}-${storageNonce}.${ext}`
+      const prep = prepareProofImagePayload({
+        orderId,
+        paymentUniqueId: expectedPaymentUniqueId,
+        imageBuffer: input?.imageBuffer,
+        nowMs,
+      })
+      if (!prep.ok) return prep
+      const { buf, mimeType, proofHash, enforceUniqueProof, safeOrderSegment, ext, storageNonce, storagePath } = prep
 
       if (useSupabase) {
         // Pre-validate order exists and is eligible BEFORE writing to Storage (prevents orphan spam)
@@ -1700,6 +1733,222 @@ export function createTicketStore(env = {}) {
 
         return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(row), { maskPii: false }) }
       })
+    },
+
+    async adminAttachPaymentProof(input, nowMs = Date.now()) {
+      const orderId = cleanText(input?.orderId, 40)
+      const senderName = cleanText(input?.senderName, 80)
+      const note = cleanText(input?.note, 160) || 'Bukti transfer dari WhatsApp diunggah oleh panitia'
+      const approveImmediately = Boolean(input?.approveImmediately)
+
+      if (!STRICT_ORDER_ID_REGEX.test(orderId)) {
+        return { ok: false, status: 400, error: 'Format Order ID tidak valid.' }
+      }
+      if (senderName.length < 2) {
+        return { ok: false, status: 400, error: 'Nama pengirim bukti bayar wajib diisi (min. 2 karakter).' }
+      }
+
+      const prep = prepareProofImagePayload({
+        orderId,
+        paymentUniqueId: 'ADM',
+        imageBuffer: input?.imageBuffer,
+        nowMs,
+      })
+      if (!prep.ok) return prep
+      const { buf, mimeType, proofHash, safeOrderSegment, ext, storageNonce } = prep
+
+      if (useSupabase) {
+        const existingRows = await sbRest(
+          `orders?order_id=eq.${encodeURIComponent(orderId)}&select=order_id,booking_code,payment_status,payment_unique_id`,
+          { method: 'GET' },
+        )
+        const existing = existingRows?.[0]
+        if (!existing) {
+          return { ok: false, status: 404, error: 'Pesanan tidak ditemukan.' }
+        }
+        if (existing.payment_status === 'PAID') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah disetujui dan lunas.' }
+        }
+        if (existing.payment_status === 'WAITING_VERIFICATION') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah memiliki bukti pembayaran.' }
+        }
+        if (existing.payment_status === 'REJECTED' || existing.payment_status === 'CANCELLED') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah ditolak atau dibatalkan.' }
+        }
+
+        const resolvedPath = `${safeOrderSegment}-${String(existing.payment_unique_id || 'ADM').replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
+        const upRes = await fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedPath}`, {
+          method: 'POST',
+          headers: buildSupabaseHeaders(supabaseKey, {
+            'Content-Type': mimeType,
+            'x-upsert': 'false',
+          }),
+          body: buf,
+        })
+        if (!upRes.ok) {
+          return { ok: false, status: 500, error: 'Gagal menyimpan gambar bukti pembayaran ke server.' }
+        }
+
+        const cleanupStorage = () =>
+          fetch(`${supabaseUrl}/storage/v1/object/payment-proofs/${resolvedPath}`, {
+            method: 'DELETE',
+            headers: buildSupabaseHeaders(supabaseKey),
+          }).catch(() => undefined)
+
+        let rpcRes
+        try {
+          rpcRes = await sbRpc('admin_attach_order_proof', {
+            p_order_id: orderId,
+            p_payment_method: 'qris_statis',
+            p_storage_path: resolvedPath,
+            p_mime_type: mimeType,
+            p_sender_name: senderName,
+            p_note: note,
+            p_now: new Date(nowMs).toISOString(),
+            p_proof_hash: proofHash,
+          })
+        } catch (err) {
+          // Graceful fallback if new admin RPC hasn't been applied in Supabase SQL Editor yet
+          const msg = err instanceof Error ? err.message : String(err)
+          if (msg.includes('admin_attach_order_proof')) {
+            rpcRes = await sbRpc('submit_order_proof', {
+              p_order_id: orderId,
+              p_booking_code: existing.booking_code,
+              p_payment_method: 'qris_statis',
+              p_storage_path: resolvedPath,
+              p_mime_type: mimeType,
+              p_sender_name: senderName,
+              p_note: note,
+              p_now: new Date(nowMs).toISOString(),
+              p_proof_hash: proofHash,
+              p_enforce_unique_proof: false,
+              p_payment_unique_id: existing.payment_unique_id || null,
+            })
+          } else {
+            await cleanupStorage()
+            throw err
+          }
+        }
+
+        if (rpcRes.status !== 'OK') {
+          await cleanupStorage()
+          if (rpcRes.status === 'QUOTA_EXCEEDED_MUST_INCREASE' || rpcRes.status === 'EXPIRED_NO_QUOTA') {
+            return {
+              ok: false,
+              status: 409,
+              code: 'QUOTA_EXCEEDED_MUST_INCREASE',
+              error: 'Kuota kategori sudah penuh oleh peserta lain. Naikkan kuota kategori terlebih dahulu jika ingin menyetujui pesanan ini.',
+            }
+          }
+          if (rpcRes.status === 'SALES_CLOSED_EXPIRED') {
+            return {
+              ok: false,
+              status: 409,
+              error: 'Periode gelombang pesanan sudah berakhir. Jalankan pembaruan supabase/schema.sql (admin_attach_order_proof) atau tingkatkan kuota jika ingin memulihkan pesanan lewat Admin.',
+            }
+          }
+          return { ok: false, status: 409, error: 'Pesanan tidak dapat diunggah buktinya pada status saat ini.' }
+        }
+
+        invalidatePublicStateCache()
+        if (approveImmediately) {
+          const decided = await this.adminReviewOrder(
+            { orderId, decision: 'APPROVE', originHeaders: input?.originHeaders },
+            nowMs,
+          )
+          if (decided.ok) {
+            return { ok: true, approved: true, order: decided.order }
+          }
+          return {
+            ok: false,
+            status: decided.status || 409,
+            code: decided.code,
+            error: `Bukti tersimpan (Menunggu Verifikasi), namun persetujuan otomatis tertahan: ${decided.error}`,
+            order: mapDbRowToOrder(rpcRes.order),
+          }
+        }
+        const mapped = mapDbRowToOrder(rpcRes.order)
+        delete mapped.holdSecret
+        return { ok: true, approved: false, order: mapped }
+      }
+
+      // Memory mode
+      const attachOut = await withMutex(() => {
+        memSweepExpired(nowMs)
+        const row = mem.orders.find((o) => o.order_id === orderId)
+        if (!row) return { ok: false, status: 404, error: 'Pesanan tidak ditemukan.' }
+        if (row.payment_status === 'PAID') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah disetujui dan lunas.' }
+        }
+        if (row.payment_status === 'WAITING_VERIFICATION') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah memiliki bukti pembayaran.' }
+        }
+        if (row.payment_status === 'REJECTED' || row.payment_status === 'CANCELLED') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah ditolak atau dibatalkan.' }
+        }
+
+        for (const cat of mem.categories) {
+          const reqQty = cat.id === 'funrun' ? row.funrun_qty : row.kiddash_qty
+          if (reqQty <= 0) continue
+          let otherUsed = 0
+          for (const other of mem.orders) {
+            if (other.order_id === row.order_id) continue
+            const q = cat.id === 'funrun' ? other.funrun_qty : other.kiddash_qty
+            if (
+              other.payment_status === 'WAITING_VERIFICATION' ||
+              other.payment_status === 'PAID' ||
+              (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)
+            ) {
+              otherUsed += q
+            }
+          }
+          if (otherUsed + reqQty > cat.quota) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'QUOTA_EXCEEDED_MUST_INCREASE',
+              error: `Kuota ${cat.name} sudah penuh oleh peserta lain. Naikkan kuota kategori terlebih dahulu jika ingin menyetujui pesanan ini.`,
+            }
+          }
+        }
+
+        const resolvedPath = row.payment_unique_id
+          ? `${safeOrderSegment}-${String(row.payment_unique_id).replace(/[^A-Za-z0-9_-]/g, '')}-${nowMs}-${storageNonce}.${ext}`
+          : `${safeOrderSegment}-ADM-${nowMs}-${storageNonce}.${ext}`
+        mem.proofs.set(resolvedPath, { mimeType, data: Buffer.from(buf) })
+        row.payment_method = 'qris_statis'
+        row.payment_status = 'WAITING_VERIFICATION'
+        row.proof_storage_path = resolvedPath
+        row.proof_mime_type = mimeType
+        row.proof_hash = proofHash
+        row.proof_sender_name = senderName
+        row.proof_note = note
+        row.proof_uploaded_at = new Date(nowMs).toISOString()
+        row.updated_at = new Date(nowMs).toISOString()
+
+        const mapped = mapDbRowToOrder(row)
+        delete mapped.holdSecret
+        return { ok: true, order: mapped }
+      })
+
+      if (!attachOut.ok) return attachOut
+      if (approveImmediately) {
+        const decided = await this.adminReviewOrder(
+          { orderId, decision: 'APPROVE', originHeaders: input?.originHeaders },
+          nowMs,
+        )
+        if (decided.ok) {
+          return { ok: true, approved: true, order: decided.order }
+        }
+        return {
+          ok: false,
+          status: decided.status || 409,
+          code: decided.code,
+          error: decided.error,
+          order: attachOut.order,
+        }
+      }
+      return { ok: true, approved: false, order: attachOut.order }
     },
 
     async claimGiveawayCode(input, nowMs = Date.now()) {

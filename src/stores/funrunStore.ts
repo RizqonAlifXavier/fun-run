@@ -998,6 +998,56 @@ async function adminRejectOrder(
   }
 }
 
+async function adminAttachPaymentProof(params: {
+  orderId: string
+  fileBase64: string
+  senderName: string
+  note?: string
+  approveImmediately?: boolean
+}): Promise<{ ok: boolean; approved?: boolean; order?: RegistrationOrder; message: string }> {
+  try {
+    const res = await apiFetch('/api/admin-orders', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'attach_proof',
+        orderId: params.orderId,
+        fileBase64: params.fileBase64,
+        senderName: sanitizeText(params.senderName, 80),
+        note: sanitizeText(params.note ?? '', 160),
+        approveImmediately: Boolean(params.approveImmediately),
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      approved?: boolean
+      order?: RegistrationOrder
+      error?: string
+    }
+    if (data.order) {
+      upsertOrderInList(data.order)
+      await refreshPublicState()
+    }
+    if (res.ok && data.ok && data.order) {
+      return {
+        ok: true,
+        approved: Boolean(data.approved),
+        order: data.order,
+        message: data.approved
+          ? `Bukti dari WhatsApp tersimpan & pesanan ${data.order.bookingCode} disetujui LUNAS (${data.order.eticket?.lastNote ?? 'E-Ticket diterbitkan'}).`
+          : `Bukti transfer dari WhatsApp untuk ${data.order.bookingCode} tersimpan — siap disetujui di antrean Menunggu Verifikasi.`,
+      }
+    }
+    return {
+      ok: false,
+      order: data.order,
+      message: data.error || 'Gagal mengunggah bukti titipan ke server.',
+    }
+  } catch {
+    return { ok: false, message: 'Gagal terhubung ke server saat mengunggah bukti pesanan.' }
+  }
+}
+
 async function resendOrderETicketEmail(
   orderId: string,
   overrideEmail?: string,
@@ -1427,6 +1477,7 @@ export function useFunrunStore() {
     refreshAdminSnapshot,
     adminApproveOrder,
     adminRejectOrder,
+    adminAttachPaymentProof,
     resendOrderETicketEmail,
     updateCategoryQuota,
     updateCategorySchedule,
