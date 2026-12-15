@@ -132,6 +132,26 @@ function effectiveTierScheduleStatus(tier: PricingTier) {
   return status
 }
 
+function isWaveRowSoldOut(catId: RaceCategory['id'], tier: PricingTier): boolean {
+  const rawStatus = getTierStatus(
+    tier,
+    store.effectiveNowMs.value,
+    store.pricingState.value.manualOpenTierId,
+  )
+  if (rawStatus === 'ENDED' || rawStatus === 'DISABLED') return true
+  if (catId === 'funrun') {
+    return effectiveTierScheduleStatus(tier) === 'SOLD_OUT'
+  }
+  const kdCat = store.categories.value.find((c) => c.id === 'kiddash')
+  const kdFull = Boolean(
+    kdCat &&
+      typeof kdCat.availableCount === 'number' &&
+      kdCat.availableCount <= 0 &&
+      (kdCat.reservedCount ?? 0) <= 0,
+  )
+  return (rawStatus === 'ACTIVE' || rawStatus === 'MANUAL_OPEN') && kdFull
+}
+
 function tierStatusBadge(tier: PricingTier): { label: string; cls: string } {
   const status = effectiveTierScheduleStatus(tier)
   if (store.salesMode.value === 'closed' || status === 'DISABLED') {
@@ -684,11 +704,10 @@ function toggleFaq(idx: number): void {
                     class="cat-wave-row"
                     :class="{
                       'is-current-wave':
-                        tier.id === displayTier.id && store.getCategorySalesStatus(cat.id) !== 'CLOSED',
-                      'is-sold-wave':
-                        cat.id === 'funrun' &&
-                        getTierStatus(tier, store.effectiveNowMs.value, store.pricingState.value.manualOpenTierId) ===
-                          'SOLD_OUT',
+                        !isWaveRowSoldOut(cat.id, tier) &&
+                        tier.id === displayTier.id &&
+                        store.getCategorySalesStatus(cat.id) !== 'CLOSED',
+                      'is-sold-wave': isWaveRowSoldOut(cat.id, tier),
                     }"
                   >
                     <div class="cat-wave-left">
@@ -696,18 +715,26 @@ function toggleFaq(idx: number): void {
                       <small>{{ formatWaveShortPeriod(tier) }}</small>
                     </div>
                     <div class="cat-wave-right">
-                      <s
-                        v-if="
-                          shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id) &&
-                          getCategoryPrice(tier, cat.id) < getNormalPrice(store.tiers.value, 'funrun')
-                        "
-                        class="cat-wave-strike mono"
-                      >
-                        {{ formatIDR(getNormalPrice(store.tiers.value, 'funrun')) }}
-                      </s>
-                      <span class="cat-wave-price mono">
-                        {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
-                      </span>
+                      <template v-if="isWaveRowSoldOut(cat.id, tier)">
+                        <s class="cat-wave-strike mono">
+                          {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
+                        </s>
+                        <span class="cat-wave-sold-pill">SOLD OUT</span>
+                      </template>
+                      <template v-else>
+                        <s
+                          v-if="
+                            shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id) &&
+                            getCategoryPrice(tier, cat.id) < getNormalPrice(store.tiers.value, 'funrun')
+                          "
+                          class="cat-wave-strike mono"
+                        >
+                          {{ formatIDR(getNormalPrice(store.tiers.value, 'funrun')) }}
+                        </s>
+                        <span class="cat-wave-price mono">
+                          {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
+                        </span>
+                      </template>
                     </div>
                   </div>
                 </div>
@@ -1468,7 +1495,22 @@ function toggleFaq(idx: number): void {
 }
 
 .cat-wave-row.is-sold-wave {
-  opacity: 0.6;
+  opacity: 0.72;
+}
+
+.cat-wave-sold-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #b91c1c;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.3;
+  white-space: nowrap;
 }
 
 .cat-wave-left {

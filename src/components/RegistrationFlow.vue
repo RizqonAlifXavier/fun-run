@@ -2935,7 +2935,11 @@ async function submitWaitlist(): Promise<void> {
                         type="text"
                         class="input"
                         :class="{ 'has-error': fieldErrors[`p${idx}_emergencyName`] }"
-                        placeholder="Contoh: Deden"
+                        :placeholder="
+                          p.categoryId === 'kiddash'
+                            ? 'Masukkan nama orang tua / wali'
+                            : 'Masukkan nama kontak darurat'
+                        "
                         @input="idx > 0 && (syncEmergencyFromFirst = false)"
                       />
                       <span v-if="fieldErrors[`p${idx}_emergencyName`]" class="field-error">
