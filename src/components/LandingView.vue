@@ -132,15 +132,24 @@ function effectiveTierScheduleStatus(tier: PricingTier) {
   return status
 }
 
-function isWaveRowSoldOut(catId: RaceCategory['id'], tier: PricingTier): boolean {
+function getWaveRowClosedState(
+  catId: RaceCategory['id'],
+  tier: PricingTier,
+): 'SOLD_OUT' | 'CLOSED' | null {
   const rawStatus = getTierStatus(
     tier,
     store.effectiveNowMs.value,
     store.pricingState.value.manualOpenTierId,
   )
-  if (rawStatus === 'ENDED' || rawStatus === 'DISABLED') return true
   if (catId === 'funrun') {
-    return effectiveTierScheduleStatus(tier) === 'SOLD_OUT'
+    if (
+      rawStatus === 'ENDED' ||
+      rawStatus === 'DISABLED' ||
+      effectiveTierScheduleStatus(tier) === 'SOLD_OUT'
+    ) {
+      return 'SOLD_OUT'
+    }
+    return null
   }
   const kdCat = store.categories.value.find((c) => c.id === 'kiddash')
   const kdFull = Boolean(
@@ -149,7 +158,13 @@ function isWaveRowSoldOut(catId: RaceCategory['id'], tier: PricingTier): boolean
       kdCat.availableCount <= 0 &&
       (kdCat.reservedCount ?? 0) <= 0,
   )
-  return (rawStatus === 'ACTIVE' || rawStatus === 'MANUAL_OPEN') && kdFull
+  if ((rawStatus === 'ACTIVE' || rawStatus === 'MANUAL_OPEN') && kdFull) {
+    return 'SOLD_OUT'
+  }
+  if (rawStatus === 'ENDED' || rawStatus === 'DISABLED') {
+    return 'CLOSED'
+  }
+  return null
 }
 
 function tierStatusBadge(tier: PricingTier): { label: string; cls: string } {
@@ -704,10 +719,10 @@ function toggleFaq(idx: number): void {
                     class="cat-wave-row"
                     :class="{
                       'is-current-wave':
-                        !isWaveRowSoldOut(cat.id, tier) &&
+                        !getWaveRowClosedState(cat.id, tier) &&
                         tier.id === displayTier.id &&
                         store.getCategorySalesStatus(cat.id) !== 'CLOSED',
-                      'is-sold-wave': isWaveRowSoldOut(cat.id, tier),
+                      'is-sold-wave': Boolean(getWaveRowClosedState(cat.id, tier)),
                     }"
                   >
                     <div class="cat-wave-left">
@@ -715,11 +730,19 @@ function toggleFaq(idx: number): void {
                       <small>{{ formatWaveShortPeriod(tier) }}</small>
                     </div>
                     <div class="cat-wave-right">
-                      <template v-if="isWaveRowSoldOut(cat.id, tier)">
+                      <template v-if="getWaveRowClosedState(cat.id, tier)">
                         <s class="cat-wave-strike mono">
                           {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
                         </s>
-                        <span class="cat-wave-sold-pill">SOLD OUT</span>
+                        <span
+                          :class="
+                            getWaveRowClosedState(cat.id, tier) === 'CLOSED'
+                              ? 'cat-wave-closed-pill'
+                              : 'cat-wave-sold-pill'
+                          "
+                        >
+                          {{ getWaveRowClosedState(cat.id, tier) === 'CLOSED' ? 'CLOSED' : 'SOLD OUT' }}
+                        </span>
                       </template>
                       <template v-else>
                         <s
@@ -1498,19 +1521,29 @@ function toggleFaq(idx: number): void {
   opacity: 0.72;
 }
 
-.cat-wave-sold-pill {
+.cat-wave-sold-pill,
+.cat-wave-closed-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
   border-radius: 999px;
-  background: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  color: #b91c1c;
   font-size: 0.68rem;
   font-weight: 700;
   letter-spacing: 0.04em;
   line-height: 1.3;
   white-space: nowrap;
+}
+
+.cat-wave-sold-pill {
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.3);
+  color: #b91c1c;
+}
+
+.cat-wave-closed-pill {
+  background: rgba(100, 116, 139, 0.12);
+  border: 1px solid rgba(100, 116, 139, 0.3);
+  color: #475569;
 }
 
 .cat-wave-left {
