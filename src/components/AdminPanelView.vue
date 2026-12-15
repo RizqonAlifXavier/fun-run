@@ -716,7 +716,7 @@ function buildVoucherWaMessage(code: string): string {
     ``,
     `Cara pakai di website:`,
     `1. Pilih 1 tiket *Umum 5K* lalu isi biodata peserta dan klik *Lanjut ke Pembayaran*.`,
-    `2. Pada halaman pembayaran (atau Langkah 1), masukkan kode *${code}* pada kolom *Kode Voucher Early Bird I / Referal* lalu klik *Pakai Voucher*.`,
+    `2. Pada halaman pembayaran, masukkan kode *${code}* pada kolom *Kode Referal / Voucher Panitia* lalu klik *Gunakan Kode*.`,
     `3. Nominal langsung terpotong menjadi *Rp 135.000* (masuk Early Bird I), lalu selesaikan pembayaran via QRIS Statis JTOWN.`,
     ``,
     `Catatan: Kode hanya berlaku 1x pemakaian untuk 1 orang (1 tiket Umum 5K).`,
