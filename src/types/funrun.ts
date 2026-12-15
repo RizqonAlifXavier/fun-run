@@ -75,6 +75,14 @@ export interface GiveawayPublicInfo {
   activeUntil: string
 }
 
+export interface VoucherPublicInfo {
+  label: string
+  price: number
+  totalSlots: number
+  usedSlots: number
+  remainingSlots: number
+}
+
 export interface BuyerContact {
   fullName: string
   email: string

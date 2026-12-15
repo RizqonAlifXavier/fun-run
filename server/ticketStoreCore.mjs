@@ -23,12 +23,43 @@ export const GIVEAWAY_SERVER_CONFIG = {
   activeUntil: '2027-01-10T23:59',
 }
 
+export const EARLY_BIRD_1_VOUCHER_SERVER_CONFIG = {
+  label: 'Voucher Early Bird I (Rp 135.000)',
+  price: 135000,
+  totalSlots: 10,
+  codes: [
+    'EB1-7K4M',
+    'EB1-9P2X',
+    'EB1-3N8W',
+    'EB1-5H6Q',
+    'EB1-2R9T',
+    'EB1-8C4V',
+    'EB1-6D3Y',
+    'EB1-4F7Z',
+    'EB1-9W5N',
+    'EB1-2M8K',
+  ],
+}
+
 function normalizeReferralCode(value) {
   return cleanText(value, 24).toUpperCase()
 }
 
+export function normalizeEb1VoucherCode(value) {
+  const clean = cleanText(value, 24).toUpperCase().replace(/[^A-Z0-9-]/g, '')
+  const alnum = clean.replace(/-/g, '')
+  if (alnum.startsWith('EB1') && alnum.length === 7) {
+    return `EB1-${alnum.slice(3)}`
+  }
+  return clean
+}
+
 function isOfficialReferralCode(code) {
   return GIVEAWAY_SERVER_CONFIG.codes.includes(normalizeReferralCode(code))
+}
+
+export function isOfficialEb1VoucherCode(code) {
+  return EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.codes.includes(normalizeEb1VoucherCode(code))
 }
 
 function isReferralOrderRow(row) {
@@ -38,6 +69,15 @@ function isReferralOrderRow(row) {
       row.payment_method === 'giveaway_code' ||
       isOfficialReferralCode(row.promo_code),
   )
+}
+
+function isEb1VoucherOrderRow(row) {
+  if (!row) return false
+  return !isReferralOrderRow(row) && isOfficialEb1VoucherCode(row.promo_code)
+}
+
+function isSpecialPromoOrderRow(row) {
+  return isReferralOrderRow(row) || isEb1VoucherOrderRow(row)
 }
 
 /**
@@ -256,7 +296,7 @@ function isExpiredHoldBlockedBySchedule(row, state, nowMs) {
   }
 
   // Also ensure an ALREADY EXPIRED hold from a past wave (e.g. Early Bird I) cannot resurrect after that wave ended
-  if (row.funrun_qty > 0 && !isReferralOrderRow(row) && salesMode === 'auto') {
+  if (row.funrun_qty > 0 && !isSpecialPromoOrderRow(row) && salesMode === 'auto') {
     const orderWave = tiers.find((t) => t.id === row.tier_id)
     if (orderWave && getServerTierMode(orderWave) === 'auto') {
       const waveEndMs = parseTierDateMs(orderWave.endAt)
@@ -829,6 +869,27 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
     }
   }
 
+  const rawPromoCode = cleanText(input?.promoCode, 24)
+  const promoCode = rawPromoCode ? normalizeEb1VoucherCode(rawPromoCode) : ''
+  if (promoCode) {
+    if (!isOfficialEb1VoucherCode(promoCode)) {
+      return {
+        ok: false,
+        code: 'INVALID_VOUCHER',
+        status: 400,
+        error: 'Kode voucher tidak valid atau tidak terdaftar.',
+      }
+    }
+    if (rawPax.length !== 1 || rawPax[0]?.categoryId === 'kiddash') {
+      return {
+        ok: false,
+        code: 'INVALID_VOUCHER_ELIGIBILITY',
+        status: 400,
+        error: 'Voucher Early Bird I (Rp 135.000) hanya berlaku untuk pemesanan 1 tiket Umum 5K.',
+      }
+    }
+  }
+
   const stateCategories = Array.isArray(state.categories) ? state.categories : DEFAULT_SERVER_CATEGORIES
   const enrichedActiveTier =
     (Array.isArray(state.tiers) ? state.tiers.find((t) => t.id === pricing.activeTier.id) : null) ??
@@ -841,7 +902,8 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       state.salesMode,
       pricing.pricingPhase,
       nowMs,
-      enrichedActiveTier,
+      // Voucher EB1 draws from dedicated 10 slots inside global funrun quota, bypassing public wave exhaustion
+      promoCode && catId === 'funrun' ? null : enrichedActiveTier,
     )
     if (catStatus !== 'OPEN') {
       const catLabel = catId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K'
@@ -919,7 +981,9 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       }
     }
 
-    const unitPrice = Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
+    const unitPrice = promoCode
+      ? EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
+      : Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
     if (catId === 'kiddash') kiddashQty += 1
     else funrunQty += 1
     subtotal += unitPrice
@@ -942,13 +1006,24 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
     })
   }
 
+  const effectiveOrderTier = promoCode
+    ? (Array.isArray(state.tiers) ? state.tiers.find((t) => t.id === 'war-ticket') : null) ?? {
+        id: 'war-ticket',
+        name: 'Early Bird I',
+      }
+    : tier
+
   const expectedTierId = cleanText(input?.expectedTierId, 40)
   const hasExpectedAmount =
     input?.expectedTotalAmount !== undefined &&
     input?.expectedTotalAmount !== null &&
     Number.isFinite(Number(input.expectedTotalAmount))
+  const expectedTierMatches =
+    !expectedTierId ||
+    expectedTierId === tier.id ||
+    (Boolean(promoCode) && expectedTierId === 'war-ticket')
   if (
-    (expectedTierId && expectedTierId !== tier.id) ||
+    !expectedTierMatches ||
     (hasExpectedAmount && Math.round(Number(input.expectedTotalAmount)) !== subtotal)
   ) {
     return {
@@ -986,12 +1061,13 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       participants,
       categoryId: funrunQty >= kiddashQty ? 'funrun' : 'kiddash',
       categoryName: catSummaryParts.join(' + '),
-      tierId: tier.id,
-      tierName: tier.name,
+      tierId: effectiveOrderTier.id,
+      tierName: effectiveOrderTier.name,
       unitPrice: participants[0].unitPrice,
       quantity: participants.length,
       subtotal,
       totalAmount: subtotal, // Exact nominal: 0 adminFee, 0 unique code!
+      promoCode: promoCode || undefined,
       funrunQty,
       kiddashQty,
       paymentMethod,
@@ -1148,12 +1224,23 @@ export function createTicketStore(env = {}) {
       waveMap.set(t.id, { confirmedCount: 0, reservedCount: 0 })
     }
     let giveawayUsedSlots = 0
+    let voucherUsedSlots = 0
     for (const row of mem.orders) {
       const isGiveaway = isReferralOrderRow(row)
+      const isVoucher = isEb1VoucherOrderRow(row)
       const isConfirmed = row.payment_status === 'WAITING_VERIFICATION' || row.payment_status === 'PAID'
       const isActiveHold = row.payment_status === 'PENDING_PROOF' && Date.parse(row.expires_at) > nowMs
       if (isGiveaway) {
         if (isConfirmed) giveawayUsedSlots += Math.max(1, Number(row.funrun_qty) || 1)
+        continue
+      }
+      if (isVoucher) {
+        if (isConfirmed || isActiveHold) voucherUsedSlots += 1
+        if (Number(row.funrun_qty) > 0 && waveMap.has('war-ticket')) {
+          const eb1Entry = waveMap.get('war-ticket')
+          if (isConfirmed) eb1Entry.confirmedCount += Number(row.funrun_qty)
+          else if (isActiveHold) eb1Entry.reservedCount += Number(row.funrun_qty)
+        }
         continue
       }
       if (Number(row.funrun_qty) > 0 && waveMap.has(row.tier_id)) {
@@ -1186,7 +1273,15 @@ export function createTicketStore(env = {}) {
       activeUntil: GIVEAWAY_SERVER_CONFIG.activeUntil,
     }
 
-    return { tiers: enrichedTiers, giveaway }
+    const voucherProgram = {
+      label: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.label,
+      price: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price,
+      totalSlots: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots,
+      usedSlots: voucherUsedSlots,
+      remainingSlots: Math.max(0, EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots - voucherUsedSlots),
+    }
+
+    return { tiers: enrichedTiers, giveaway, voucherProgram }
   }
 
   function mergeSbWaveAndGiveaway(tiersInput, raw) {
@@ -1215,7 +1310,15 @@ export function createTicketStore(env = {}) {
       activeFrom: GIVEAWAY_SERVER_CONFIG.activeFrom,
       activeUntil: GIVEAWAY_SERVER_CONFIG.activeUntil,
     }
-    return { tiers, giveaway }
+    const vUsed = Math.max(0, Number(raw?.voucherProgram?.usedSlots) || 0)
+    const voucherProgram = {
+      label: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.label,
+      price: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price,
+      totalSlots: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots,
+      usedSlots: vUsed,
+      remainingSlots: Math.max(0, EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots - vUsed),
+    }
+    return { tiers, giveaway, voucherProgram }
   }
 
   return {
@@ -1233,13 +1336,14 @@ export function createTicketStore(env = {}) {
         const raw = await sbRpc('get_public_ticket_state', { p_now: new Date(nowMs).toISOString() })
         const baseTiers =
           normalizeOfficialTiers(raw?.tiers) ?? structuredClone(DEFAULT_SERVER_TIERS)
-        const { tiers, giveaway } = mergeSbWaveAndGiveaway(baseTiers, raw)
+        const { tiers, giveaway, voucherProgram } = mergeSbWaveAndGiveaway(baseTiers, raw)
         const result = {
           storageMode: 'supabase',
           salesMode: raw?.salesMode || 'auto',
           tiers,
           categories: raw?.categories || [],
           giveaway,
+          voucherProgram,
           paymentInfo,
         }
         cachedSupabasePublicState = {
@@ -1252,14 +1356,92 @@ export function createTicketStore(env = {}) {
 
       return withMutex(() => {
         memSweepExpired(nowMs)
-        const { tiers, giveaway } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
+        const { tiers, giveaway, voucherProgram } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
         return {
           storageMode: 'memory',
           salesMode: mem.salesMode,
           tiers,
           categories: memComputeCategories(nowMs),
           giveaway,
+          voucherProgram,
           paymentInfo,
+        }
+      })
+    },
+
+    async checkEb1VoucherCode(rawCode, nowMs = Date.now()) {
+      const code = normalizeEb1VoucherCode(rawCode)
+      if (!isOfficialEb1VoucherCode(code)) {
+        return { ok: false, status: 400, code: 'INVALID_VOUCHER', error: 'Kode voucher tidak valid atau tidak terdaftar.' }
+      }
+      const state = await this.getPublicState(nowMs, { bypassCache: true })
+      const pricing = resolveServerPricing(state.tiers, state.salesMode, nowMs)
+      const frCat = state.categories?.find((c) => c.id === 'funrun')
+      const frStatus = resolveServerCategoryStatus(frCat, state.salesMode, pricing.pricingPhase, nowMs, null)
+      if (frStatus !== 'OPEN') {
+        return {
+          ok: false,
+          status: 403,
+          code: 'SALES_CLOSED',
+          error:
+            frStatus === 'COMING_SOON'
+              ? 'Penjualan kategori Umum 5K belum dibuka.'
+              : 'Penjualan kategori Umum 5K sudah tutup atau kuota penuh.',
+        }
+      }
+      if ((frCat?.availableCount ?? 0) < 1) {
+        return { ok: false, status: 409, code: 'SOLD_OUT', error: 'Kuota tiket Umum 5K sudah habis.' }
+      }
+
+      if (useSupabase) {
+        const rows = await sbRest(
+          `orders?promo_code=ilike.${encodeURIComponent(code)}&select=order_id,payment_status,expires_at`,
+          { method: 'GET' },
+        )
+        const conflict = (rows || []).find(
+          (r) =>
+            r.payment_status === 'PAID' ||
+            r.payment_status === 'WAITING_VERIFICATION' ||
+            (r.payment_status === 'PENDING_PROOF' && Date.parse(r.expires_at) > nowMs),
+        )
+        if (conflict) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'VOUCHER_ALREADY_USED',
+            error: `Kode voucher ${code} sudah digunakan atau sedang dipakai pesanan lain.`,
+          }
+        }
+        return {
+          ok: true,
+          promoCode: code,
+          price: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price,
+          label: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.label,
+        }
+      }
+
+      return withMutex(() => {
+        memSweepExpired(nowMs)
+        const conflict = mem.orders.find(
+          (o) =>
+            normalizeEb1VoucherCode(o.promo_code) === code &&
+            (o.payment_status === 'PAID' ||
+              o.payment_status === 'WAITING_VERIFICATION' ||
+              (o.payment_status === 'PENDING_PROOF' && Date.parse(o.expires_at) > nowMs)),
+        )
+        if (conflict) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'VOUCHER_ALREADY_USED',
+            error: `Kode voucher ${code} sudah digunakan atau sedang dipakai pesanan lain.`,
+          }
+        }
+        return {
+          ok: true,
+          promoCode: code,
+          price: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price,
+          label: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.label,
         }
       })
     },
@@ -1338,6 +1520,12 @@ export function createTicketStore(env = {}) {
             res.matchedName || '',
           )
         }
+        if (res.status === 'VOUCHER_ALREADY_USED') {
+          return { ok: false, status: 409, code: 'VOUCHER_ALREADY_USED', error: res.error || 'Kode voucher sudah digunakan atau sedang dipakai pesanan lain.' }
+        }
+        if (res.status === 'INVALID_VOUCHER' || res.status === 'INVALID_VOUCHER_ELIGIBILITY') {
+          return { ok: false, status: 400, code: res.status, error: res.error || 'Kode voucher tidak valid.' }
+        }
         if (res.status === 'SOLD_OUT' || res.status === 'HELD_BY_OTHERS') {
           return buildContentionError(res.status, res.categoryId, res.earliestExpiryAt)
         }
@@ -1371,6 +1559,25 @@ export function createTicketStore(env = {}) {
             resumed: true,
             order: sanitizeOrderForPublic(mapDbRowToOrder(byIdemp), { maskPii: false }),
             holdSecret: byIdemp.hold_secret,
+          }
+        }
+
+        // 1b. Single-use EB1 voucher collision check under mutex
+        if (p.promoCode) {
+          const voucherUsedByOther = mem.orders.find(
+            (o) =>
+              normalizeEb1VoucherCode(o.promo_code) === p.promoCode &&
+              (o.payment_status === 'PAID' ||
+                o.payment_status === 'WAITING_VERIFICATION' ||
+                (o.payment_status === 'PENDING_PROOF' && Date.parse(o.expires_at) > nowMs)),
+          )
+          if (voucherUsedByOther) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'VOUCHER_ALREADY_USED',
+              error: `Kode voucher ${p.promoCode} sudah digunakan atau sedang dipakai pesanan lain.`,
+            }
           }
         }
 
@@ -1413,14 +1620,14 @@ export function createTicketStore(env = {}) {
 
         const activeWave = enrichedTiers.find((t) => t.id === p.tierId)
         const waveCap = Number(activeWave?.waveQuota) || 0
-        if (p.funrunQty > 0 && waveCap > 0) {
+        if (p.funrunQty > 0 && waveCap > 0 && !p.promoCode) {
           const waveAvail = Number(activeWave.waveAvailableCount ?? 0)
           if (p.funrunQty > waveAvail) {
             const confirmedFull = Number(activeWave.waveConfirmedCount ?? 0) + p.funrunQty > waveCap
             const earliestWave = mem.orders
               .filter(
                 (o) =>
-                  !isReferralOrderRow(o) &&
+                  !isSpecialPromoOrderRow(o) &&
                   o.tier_id === p.tierId &&
                   o.funrun_qty > 0 &&
                   o.payment_status === 'PENDING_PROOF' &&
@@ -1456,7 +1663,7 @@ export function createTicketStore(env = {}) {
           payment_unique_id: paymentUniqueId,
           total_amount: p.subtotal,
           is_giveaway: false,
-          promo_code: null,
+          promo_code: p.promoCode || null,
           funrun_qty: p.funrunQty,
           kiddash_qty: p.kiddashQty,
           payment_method: p.paymentMethod,
@@ -1623,6 +1830,9 @@ export function createTicketStore(env = {}) {
         if (rpcRes.status === 'SALES_CLOSED_EXPIRED') {
           return { ok: false, status: 409, code: 'SALES_CLOSED', error: 'Batas waktu 10 menit telah habis dan periode penjualan tiket sudah ditutup.' }
         }
+        if (rpcRes.status === 'VOUCHER_ALREADY_USED') {
+          return { ok: false, status: 409, code: 'VOUCHER_ALREADY_USED', error: 'Kode voucher pada pesanan kedaluwarsa ini sudah digunakan oleh pesanan lain.' }
+        }
         return { ok: false, status: 404, error: 'Pesanan tidak ditemukan atau sudah tidak berlaku.' }
       }
 
@@ -1696,13 +1906,27 @@ export function createTicketStore(env = {}) {
             row.payment_status = 'EXPIRED'
             return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota terakhir sudah diambil pembeli lain.' }
           }
-          if (row.funrun_qty > 0 && !isReferralOrderRow(row)) {
+          if (row.promo_code) {
+            const promoConflict = mem.orders.find(
+              (other) =>
+                other.order_id !== row.order_id &&
+                normalizeEb1VoucherCode(other.promo_code) === normalizeEb1VoucherCode(row.promo_code) &&
+                (other.payment_status === 'PAID' ||
+                  other.payment_status === 'WAITING_VERIFICATION' ||
+                  (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)),
+            )
+            if (promoConflict) {
+              row.payment_status = 'EXPIRED'
+              return { ok: false, status: 409, code: 'VOUCHER_ALREADY_USED', error: `Kode voucher ${row.promo_code} pada pesanan kedaluwarsa ini sudah digunakan oleh pesanan lain.` }
+            }
+          }
+          if (row.funrun_qty > 0 && !isSpecialPromoOrderRow(row)) {
             const targetWave = mem.tiers.find((t) => t.id === row.tier_id)
             const waveCap = Number(targetWave?.waveQuota) || 0
             if (waveCap > 0) {
               let waveUsedByOthers = 0
               for (const other of mem.orders) {
-                if (other.order_id === row.order_id || isReferralOrderRow(other)) continue
+                if (other.order_id === row.order_id || isSpecialPromoOrderRow(other)) continue
                 if (other.tier_id !== row.tier_id || !(other.funrun_qty > 0)) continue
                 if (
                   other.payment_status === 'WAITING_VERIFICATION' ||
@@ -1847,6 +2071,14 @@ export function createTicketStore(env = {}) {
               error: 'Periode gelombang pesanan sudah berakhir. Jalankan pembaruan supabase/schema.sql (admin_attach_order_proof) atau tingkatkan kuota jika ingin memulihkan pesanan lewat Admin.',
             }
           }
+          if (rpcRes.status === 'VOUCHER_ALREADY_USED') {
+            return {
+              ok: false,
+              status: 409,
+              code: 'VOUCHER_ALREADY_USED',
+              error: 'Kode voucher pada pesanan kedaluwarsa ini sudah digunakan oleh pesanan lain.',
+            }
+          }
           return { ok: false, status: 409, error: 'Pesanan tidak dapat diunggah buktinya pada status saat ini.' }
         }
 
@@ -1885,6 +2117,25 @@ export function createTicketStore(env = {}) {
         }
         if (row.payment_status === 'REJECTED' || row.payment_status === 'CANCELLED') {
           return { ok: false, status: 409, error: 'Pesanan ini sudah ditolak atau dibatalkan.' }
+        }
+
+        if (row.promo_code) {
+          const promoConflict = mem.orders.find(
+            (other) =>
+              other.order_id !== row.order_id &&
+              normalizeEb1VoucherCode(other.promo_code) === normalizeEb1VoucherCode(row.promo_code) &&
+              (other.payment_status === 'PAID' ||
+                other.payment_status === 'WAITING_VERIFICATION' ||
+                (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)),
+          )
+          if (promoConflict) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'VOUCHER_ALREADY_USED',
+              error: `Kode voucher ${row.promo_code} pada pesanan ini sudah dipakai pesanan aktif/lunas lainnya.`,
+            }
+          }
         }
 
         for (const cat of mem.categories) {
@@ -1949,6 +2200,91 @@ export function createTicketStore(env = {}) {
         }
       }
       return { ok: true, approved: false, order: attachOut.order }
+    },
+
+    async applyEb1VoucherToOrder(input, nowMs = Date.now()) {
+      const orderId = cleanText(input?.orderId, 40)
+      const bookingCode = cleanText(input?.bookingCode, 20).toUpperCase()
+      const promoCode = normalizeEb1VoucherCode(input?.promoCode)
+
+      if (!STRICT_ORDER_ID_REGEX.test(orderId) || bookingCode.length < 4) {
+        return { ok: false, status: 400, error: 'Order ID atau Kode Booking tidak valid.' }
+      }
+      if (!isOfficialEb1VoucherCode(promoCode)) {
+        return { ok: false, status: 400, code: 'INVALID_VOUCHER', error: 'Kode voucher tidak valid atau tidak terdaftar.' }
+      }
+
+      if (useSupabase) {
+        const res = await sbRpc('apply_eb1_voucher', {
+          p_order_id: orderId,
+          p_booking_code: bookingCode,
+          p_promo_code: promoCode,
+          p_now: new Date(nowMs).toISOString(),
+        })
+        if (res.status === 'OK') {
+          invalidatePublicStateCache()
+          return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(res.order), { maskPii: false }) }
+        }
+        if (res.status === 'VOUCHER_ALREADY_USED') {
+          return { ok: false, status: 409, code: 'VOUCHER_ALREADY_USED', error: `Kode voucher ${promoCode} sudah digunakan atau sedang dipakai pesanan lain.` }
+        }
+        if (res.status === 'INVALID_TICKET_ELIGIBILITY') {
+          return { ok: false, status: 400, error: 'Voucher Early Bird I (Rp 135.000) hanya berlaku untuk 1 tiket Umum 5K per pemesanan.' }
+        }
+        if (res.status === 'ALREADY_APPLIED') {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah menggunakan kode voucher/promo.' }
+        }
+        return { ok: false, status: 409, error: res.error || 'Voucher tidak dapat diterapkan pada status pesanan saat ini.' }
+      }
+
+      return withMutex(() => {
+        memSweepExpired(nowMs)
+        const row = mem.orders.find((o) => o.order_id === orderId && o.booking_code === bookingCode)
+        if (!row) return { ok: false, status: 404, error: 'Pesanan tidak ditemukan.' }
+        if (row.payment_status !== 'PENDING_PROOF' || Date.parse(row.expires_at) <= nowMs) {
+          return { ok: false, status: 409, error: 'Voucher hanya dapat diterapkan sebelum pembayaran diunggah dan sebelum batas waktu 10 menit berakhir.' }
+        }
+        if (row.is_giveaway || row.promo_code) {
+          return { ok: false, status: 409, error: 'Pesanan ini sudah menggunakan kode promo/voucher.' }
+        }
+        if (Number(row.funrun_qty) !== 1 || Number(row.kiddash_qty) !== 0 || Number(row.quantity) !== 1) {
+          return {
+            ok: false,
+            status: 400,
+            error: 'Voucher Early Bird I (Rp 135.000) hanya berlaku untuk 1 tiket Umum 5K per pemesanan.',
+          }
+        }
+        const conflict = mem.orders.find(
+          (o) =>
+            o.order_id !== row.order_id &&
+            normalizeEb1VoucherCode(o.promo_code) === promoCode &&
+            (o.payment_status === 'PAID' ||
+              o.payment_status === 'WAITING_VERIFICATION' ||
+              (o.payment_status === 'PENDING_PROOF' && Date.parse(o.expires_at) > nowMs)),
+        )
+        if (conflict) {
+          return {
+            ok: false,
+            status: 409,
+            code: 'VOUCHER_ALREADY_USED',
+            error: `Kode voucher ${promoCode} sudah digunakan atau sedang dipakai pesanan lain.`,
+          }
+        }
+
+        row.promo_code = promoCode
+        row.tier_id = 'war-ticket'
+        row.tier_name = 'Early Bird I'
+        row.unit_price = EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
+        row.subtotal = EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
+        row.total_amount = EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
+        row.participants = (Array.isArray(row.participants) ? row.participants : []).map((p) => ({
+          ...p,
+          unitPrice: EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price,
+        }))
+        row.updated_at = new Date(nowMs).toISOString()
+
+        return { ok: true, order: sanitizeOrderForPublic(mapDbRowToOrder(row), { maskPii: false }) }
+      })
     },
 
     async claimGiveawayCode(input, nowMs = Date.now()) {
@@ -2040,6 +2376,13 @@ export function createTicketStore(env = {}) {
         }
         if (row.payment_status === 'REJECTED' || row.payment_status === 'CANCELLED') {
           return { ok: false, status: 409, error: 'Pesanan ini sudah ditolak atau dibatalkan.' }
+        }
+        if (row.is_giveaway || (row.promo_code && String(row.promo_code).trim() !== '')) {
+          return {
+            ok: false,
+            status: 409,
+            error: 'Pesanan ini sudah menggunakan kode voucher/promo dan tidak dapat digabung.',
+          }
         }
         if (Number(row.funrun_qty) !== 1 || Number(row.kiddash_qty) !== 0 || Number(row.quantity) !== 1) {
           return {
@@ -2368,6 +2711,25 @@ export function createTicketStore(env = {}) {
         }
 
         // Strict quota check excluding this row itself
+        if (row.promo_code) {
+          const promoConflict = mem.orders.find(
+            (other) =>
+              other.order_id !== row.order_id &&
+              normalizeEb1VoucherCode(other.promo_code) === normalizeEb1VoucherCode(row.promo_code) &&
+              (other.payment_status === 'PAID' ||
+                other.payment_status === 'WAITING_VERIFICATION' ||
+                (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)),
+          )
+          if (promoConflict) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'VOUCHER_ALREADY_USED',
+              error: `Kode voucher ${row.promo_code} pada pesanan ini sudah dipakai pesanan aktif/lunas lainnya.`,
+            }
+          }
+        }
+
         for (const cat of mem.categories) {
           const reqQty = cat.id === 'funrun' ? row.funrun_qty : row.kiddash_qty
           if (reqQty <= 0) continue

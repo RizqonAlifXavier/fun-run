@@ -109,6 +109,28 @@ export const GIVEAWAY_PROGRAM = {
   activeUntil: '2027-01-10T23:59',
 }
 
+/**
+ * 10 single-use Early Bird I vouchers (1 voucher = 1 buyer = 1 tiket Umum 5K @ Rp 135.000).
+ * Non-sequential codes prevent guessing by holders of another code.
+ */
+export const EARLY_BIRD_1_VOUCHER_PROGRAM = {
+  label: 'Voucher Early Bird I (Rp 135.000)',
+  price: 135_000,
+  totalSlots: 10,
+  codes: [
+    'EB1-7K4M',
+    'EB1-9P2X',
+    'EB1-3N8W',
+    'EB1-5H6Q',
+    'EB1-2R9T',
+    'EB1-8C4V',
+    'EB1-6D3Y',
+    'EB1-4F7Z',
+    'EB1-9W5N',
+    'EB1-2M8K',
+  ] as readonly string[],
+}
+
 export const DEFAULT_CATEGORIES: RaceCategory[] = [
   {
     id: 'funrun',

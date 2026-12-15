@@ -1,6 +1,6 @@
 import { ADULT_JERSEY_CHART, DEFAULT_PAYMENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'
 import type { JerseySize, PricingTier, RaceCategory, RegistrationOrder } from '@/types/funrun'
-import { formatDateTimeID } from '@/utils/pricing'
+import { formatDateTimeID, splitOrderCategoryStats, summarizeWaveAndCategorySales } from '@/utils/pricing'
 
 export interface ExcelCell {
   value: string | number
@@ -1058,20 +1058,20 @@ export function buildExecutiveSummarySheet(
     { value: 'Pendapatan Lunas (Rp)', style: EXCEL_STYLE.HEADER },
   ])
 
+  const tierMap = new Map(tiers.map((t) => [t.id, t]))
   for (const cat of categories) {
     let paidQty = 0
     let heldQty = 0
     let revPaid = 0
     for (const o of orders) {
-      for (const p of o.participants) {
-        const cId = p.categoryId ?? o.categoryId
-        if (cId !== cat.id) continue
-        if (o.payment.status === 'PAID') {
-          paidQty += 1
-          revPaid += p.unitPrice ?? o.unitPrice ?? 0
-        } else if (o.payment.status === 'WAITING_VERIFICATION' || o.payment.status === 'PENDING_PROOF') {
-          heldQty += 1
-        }
+      const split = splitOrderCategoryStats(o, tierMap.get(o.tierId))
+      const qty = cat.id === 'kiddash' ? split.kidDashTickets : split.funrunTickets
+      if (qty <= 0) continue
+      if (o.payment.status === 'PAID') {
+        paidQty += qty
+        revPaid += cat.id === 'kiddash' ? split.kidDashPaidAmount : split.funrunPaidAmount
+      } else if (o.payment.status === 'WAITING_VERIFICATION' || o.payment.status === 'PENDING_PROOF') {
+        heldQty += qty
       }
     }
     rows.push([
@@ -1092,22 +1092,15 @@ export function buildExecutiveSummarySheet(
     { value: 'Pendapatan Lunas (Rp)', style: EXCEL_STYLE.HEADER },
   ])
 
-  for (const t of tiers) {
-    const matchedPaid = orders.filter((o) => o.tierId === t.id && o.payment.status === 'PAID')
-    const matchedHeld = orders.filter(
-      (o) =>
-        o.tierId === t.id &&
-        (o.payment.status === 'WAITING_VERIFICATION' || o.payment.status === 'PENDING_PROOF'),
-    )
-    const paidTickets = matchedPaid.reduce((acc, o) => acc + o.participants.length, 0)
-    const heldTickets = matchedHeld.reduce((acc, o) => acc + o.participants.length, 0)
-    const revPaid = matchedPaid.reduce((acc, o) => acc + o.totalAmount, 0)
+  const kdCat = categories.find((c) => c.id === 'kiddash')
+  const waveSummaryRows = summarizeWaveAndCategorySales(orders, tiers, kdCat?.quota ?? 150)
+  for (const row of waveSummaryRows.filter((r) => r.id !== 'kiddash')) {
     rows.push([
-      { value: t.name },
-      { value: t.waveQuota ?? 0, type: 'number', style: EXCEL_STYLE.INTEGER },
-      { value: paidTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
-      { value: heldTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
-      { value: revPaid, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: row.name },
+      { value: row.cap, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: row.paidTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: row.pendingTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: row.paidAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
     ])
   }
 

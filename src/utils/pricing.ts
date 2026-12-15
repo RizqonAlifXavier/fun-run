@@ -1,7 +1,9 @@
+import { EARLY_BIRD_1_VOUCHER_PROGRAM } from '@/data/defaultConfig'
 import type {
   EffectiveSalesStatus,
   PricingTier,
   RaceCategoryId,
+  RegistrationOrder,
   SalesMode,
   ScheduleControlMode,
 } from '@/types/funrun'
@@ -534,6 +536,173 @@ export function formatTimeOnlyID(value: string | number): string {
   if (!ms || Number.isNaN(ms)) return '--:--'
   const wib = toWibShiftedDate(ms)
   return `${pad2(wib.getUTCHours())}:${pad2(wib.getUTCMinutes())} WIB`
+}
+
+export function normalizeEb1VoucherCode(raw: unknown): string {
+  const clean = String(raw ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '')
+  const alnum = clean.replace(/-/g, '')
+  if (alnum.startsWith('EB1') && alnum.length === 7) {
+    return `EB1-${alnum.slice(3)}`
+  }
+  return clean.slice(0, 24)
+}
+
+export function isOfficialEb1VoucherCode(raw: unknown): boolean {
+  const code = normalizeEb1VoucherCode(raw)
+  return EARLY_BIRD_1_VOUCHER_PROGRAM.codes.includes(code)
+}
+
+export interface OrderCategorySplitStats {
+  funrunTickets: number
+  kidDashTickets: number
+  funrunPaidAmount: number
+  kidDashPaidAmount: number
+  isGiveaway: boolean
+  isEb1Voucher: boolean
+}
+
+export interface WaveCategoryRevenueSummary {
+  id: string
+  name: string
+  cap: number
+  paidTickets: number
+  pendingTickets: number
+  paidAmount: number
+  paidPct: number
+  pendingPct: number
+}
+
+/**
+ * Splits a single order's ticket counts and PAID revenue cleanly between Umum 5K (`funrun`)
+ * and Kids Dash 1K (`kiddash`) so mixed checkouts never double-count Kids Dash revenue inside
+ * Umum 5K wave charts or Excel recaps.
+ */
+export function splitOrderCategoryStats(
+  order: RegistrationOrder,
+  tier?: PricingTier,
+): OrderCategorySplitStats {
+  const isGiveaway = Boolean(order.isGiveaway || order.payment.channelId === 'giveaway_code')
+  const isEb1Voucher = !isGiveaway && isOfficialEb1VoucherCode(order.promoCode)
+  const frPax = order.participants.filter((p) => (p.categoryId ?? order.categoryId) !== 'kiddash')
+  const kdPax = order.participants.filter((p) => (p.categoryId ?? order.categoryId) === 'kiddash')
+
+  const funrunTickets = frPax.length
+  const kidDashTickets = kdPax.length
+  const orderTotal = Math.max(0, Number(order.totalAmount) || 0)
+
+  if (order.payment.status !== 'PAID' || isGiveaway || orderTotal <= 0) {
+    return {
+      funrunTickets,
+      kidDashTickets,
+      funrunPaidAmount: 0,
+      kidDashPaidAmount: 0,
+      isGiveaway,
+      isEb1Voucher,
+    }
+  }
+
+  let kidDashPaidAmount = 0
+  if (kdPax.length > 0) {
+    const allKdHavePrice = kdPax.every(
+      (p) => typeof p.unitPrice === 'number' && Number.isFinite(p.unitPrice),
+    )
+    if (allKdHavePrice) {
+      kidDashPaidAmount = kdPax.reduce((sum, p) => sum + Number(p.unitPrice), 0)
+    } else if (frPax.length === 0) {
+      kidDashPaidAmount = orderTotal
+    } else {
+      const fallbackKdPrice = Number(tier?.prices?.kiddash ?? 175_000)
+      kidDashPaidAmount = kdPax.length * fallbackKdPrice
+    }
+  }
+
+  let funrunPaidAmount = 0
+  if (frPax.length > 0) {
+    const allFrHavePrice = frPax.every(
+      (p) => typeof p.unitPrice === 'number' && Number.isFinite(p.unitPrice),
+    )
+    funrunPaidAmount = allFrHavePrice
+      ? frPax.reduce((sum, p) => sum + Number(p.unitPrice), 0)
+      : Math.max(0, orderTotal - kidDashPaidAmount)
+  }
+
+  return {
+    funrunTickets,
+    kidDashTickets,
+    funrunPaidAmount,
+    kidDashPaidAmount,
+    isGiveaway,
+    isEb1Voucher,
+  }
+}
+
+/**
+ * Summarizes paid/held tickets and paid IDR revenue per Umum 5K wave cleanly separated from Kids Dash 1K.
+ * Redeemed Early Bird I voucher orders (EB1-XXXX) are attributed directly to Early Bird I (`war-ticket`).
+ */
+export function summarizeWaveAndCategorySales(
+  orders: RegistrationOrder[],
+  tiers: PricingTier[],
+  kidDashQuota = 150,
+): WaveCategoryRevenueSummary[] {
+  const tierMap = new Map(tiers.map((t) => [t.id, t]))
+
+  const rows: WaveCategoryRevenueSummary[] = tiers.map((t) => {
+    let paidTickets = 0
+    let pendingTickets = 0
+    let paidAmount = 0
+    for (const ord of orders) {
+      const split = splitOrderCategoryStats(ord, tierMap.get(ord.tierId))
+      if (split.isGiveaway || split.funrunTickets <= 0) continue
+      const belongsToTier = split.isEb1Voucher ? t.id === 'war-ticket' : ord.tierId === t.id
+      if (!belongsToTier) continue
+      if (ord.payment.status === 'PAID') {
+        paidTickets += split.funrunTickets
+        paidAmount += split.funrunPaidAmount
+      } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
+        pendingTickets += split.funrunTickets
+      }
+    }
+    const rawCap = Number(t.waveQuota) || 0
+    const cap = Math.max(1, rawCap)
+    return {
+      id: t.id,
+      name: t.name,
+      cap: rawCap,
+      paidTickets,
+      pendingTickets,
+      paidAmount,
+      paidPct: Math.min(100, Math.round((paidTickets / cap) * 100)),
+      pendingPct: Math.min(100, Math.round(((paidTickets + pendingTickets) / cap) * 100)),
+    }
+  })
+
+  let kdPaid = 0
+  let kdPending = 0
+  let kdAmount = 0
+  for (const ord of orders) {
+    const split = splitOrderCategoryStats(ord, tierMap.get(ord.tierId))
+    if (split.kidDashTickets <= 0) continue
+    if (ord.payment.status === 'PAID') {
+      kdPaid += split.kidDashTickets
+      kdAmount += split.kidDashPaidAmount
+    } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
+      kdPending += split.kidDashTickets
+    }
+  }
+  const kdCap = Math.max(1, Number(kidDashQuota) || 150)
+  rows.push({
+    id: 'kiddash',
+    name: 'Kids Dash 1K',
+    cap: Number(kidDashQuota) || 150,
+    paidTickets: kdPaid,
+    pendingTickets: kdPending,
+    paidAmount: kdAmount,
+    paidPct: Math.min(100, Math.round((kdPaid / kdCap) * 100)),
+    pendingPct: Math.min(100, Math.round(((kdPaid + kdPending) / kdCap) * 100)),
+  })
+
+  return rows
 }
 
 export function escapeCsvCell(val: unknown): string {

@@ -6,6 +6,7 @@ import {
   BarChart3,
   Check,
   Clock,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -16,6 +17,7 @@ import {
   Mail,
   RefreshCw,
   ShieldCheck,
+  Ticket,
   Upload,
   X,
 } from '@lucide/vue'
@@ -23,6 +25,7 @@ import TimeSimulatorBar from '@/components/TimeSimulatorBar.vue'
 import {
   ADULT_JERSEY_CHART,
   DEFAULT_EVENT_INFO,
+  EARLY_BIRD_1_VOUCHER_PROGRAM,
   KIDS_JERSEY_CHART,
 } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
@@ -40,10 +43,12 @@ import {
   formatIDR,
   getTierControlMode,
   getTierStatus,
+  normalizeEb1VoucherCode,
+  summarizeWaveAndCategorySales,
 } from '@/utils/pricing'
 
 const store = useFunrunStore()
-const activeTab = ref<'orders' | 'tickets' | 'participants'>('orders')
+const activeTab = ref<'orders' | 'tickets' | 'vouchers' | 'participants'>('orders')
 const orderStatusFilter = ref<'WAITING_VERIFICATION' | 'PENDING_PROOF' | 'PAID' | 'CLOSED' | 'ALL'>(
   'WAITING_VERIFICATION',
 )
@@ -569,7 +574,7 @@ const filteredOrders = computed(() => {
     const payUniqueId = ord.paymentUniqueId ?? ord.payment.paymentUniqueId ?? ''
     const participantsStr = ord.participants.map((p) => `${p.fullName} ${p.bibName}`).join(' ')
     const hay =
-      `${ord.bookingCode} ${ord.orderId} ${payUniqueId} ${ord.totalAmount} ${ord.buyer.fullName} ${ord.buyer.email} ${ord.buyer.phone} ${ord.payment.proofSenderName ?? ''} ${participantsStr}`.toLowerCase()
+      `${ord.bookingCode} ${ord.orderId} ${payUniqueId} ${ord.promoCode ?? ''} ${ord.totalAmount} ${ord.buyer.fullName} ${ord.buyer.email} ${ord.buyer.phone} ${ord.payment.proofSenderName ?? ''} ${participantsStr}`.toLowerCase()
     if (hay.includes(q)) return true
     return Boolean(qDigits && String(ord.totalAmount).includes(qDigits))
   })
@@ -601,6 +606,144 @@ function getDuplicateProofSiblings(order: RegistrationOrder): RegistrationOrder[
 const modalDuplicateSiblings = computed(() =>
   proofModalOrder.value ? getDuplicateProofSiblings(proofModalOrder.value) : [],
 )
+
+type VoucherAuditRow = {
+  index: number
+  code: string
+  status: 'PAID' | 'WAITING_VERIFICATION' | 'PENDING_PROOF' | 'AVAILABLE'
+  statusLabel: string
+  badgeClass: string
+  order: RegistrationOrder | null
+}
+
+const copiedVoucherKey = ref('')
+
+const voucherAuditRows = computed<VoucherAuditRow[]>(() => {
+  const now = store.nowMs.value
+  return EARLY_BIRD_1_VOUCHER_PROGRAM.codes.map((code, idx) => {
+    const normalized = normalizeEb1VoucherCode(code)
+    const matching = store.orders.value.filter(
+      (o) => !o.isGiveaway && normalizeEb1VoucherCode(o.promoCode) === normalized,
+    )
+    const paidOrder = matching.find((o) => o.payment.status === 'PAID')
+    const waitingOrder = matching.find((o) => o.payment.status === 'WAITING_VERIFICATION')
+    const activeHoldOrder = matching.find(
+      (o) => o.payment.status === 'PENDING_PROOF' && Date.parse(o.payment.expiresAt) > now,
+    )
+
+    if (paidOrder) {
+      return {
+        index: idx + 1,
+        code,
+        status: 'PAID',
+        statusLabel: 'Lunas (Terpakai)',
+        badgeClass: 'badge-success',
+        order: paidOrder,
+      }
+    }
+    if (waitingOrder) {
+      return {
+        index: idx + 1,
+        code,
+        status: 'WAITING_VERIFICATION',
+        statusLabel: 'Menunggu Verifikasi',
+        badgeClass: 'badge-warning',
+        order: waitingOrder,
+      }
+    }
+    if (activeHoldOrder) {
+      return {
+        index: idx + 1,
+        code,
+        status: 'PENDING_PROOF',
+        statusLabel: 'Hold 10 Menit',
+        badgeClass: 'badge-coral',
+        order: activeHoldOrder,
+      }
+    }
+    return {
+      index: idx + 1,
+      code,
+      status: 'AVAILABLE',
+      statusLabel: 'Tersedia',
+      badgeClass: 'badge-lime',
+      order: null,
+    }
+  })
+})
+
+const voucherAuditSummary = computed(() => {
+  const rows = voucherAuditRows.value
+  return {
+    total: rows.length,
+    available: rows.filter((r) => r.status === 'AVAILABLE').length,
+    holding: rows.filter((r) => r.status === 'PENDING_PROOF').length,
+    waiting: rows.filter((r) => r.status === 'WAITING_VERIFICATION').length,
+    paid: rows.filter((r) => r.status === 'PAID').length,
+  }
+})
+
+async function copyVoucherText(key: string, text: string, noticeLabel: string): Promise<void> {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = text
+      ta.setAttribute('readonly', '')
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    copiedVoucherKey.value = key
+    showNotice(noticeLabel)
+    setTimeout(() => {
+      if (copiedVoucherKey.value === key) copiedVoucherKey.value = ''
+    }, 2000)
+  } catch {
+    showNotice('Gagal menyalin ke clipboard. Silakan salin kode secara manual.', true)
+  }
+}
+
+function buildVoucherWaMessage(code: string): string {
+  return [
+    `Halo! Ini kode *Voucher Early Bird I (Rp 135.000)* khusus untuk pendaftaran 1 tiket kategori *Umum 5K* — ${DEFAULT_EVENT_INFO.eventTitle}:`,
+    ``,
+    `Kode Voucher: *${code}*`,
+    ``,
+    `Cara pakai di website:`,
+    `1. Pilih 1 tiket *Umum 5K* lalu isi biodata peserta dan klik *Lanjut ke Pembayaran*.`,
+    `2. Pada halaman pembayaran (atau Langkah 1), masukkan kode *${code}* pada kolom *Kode Voucher Early Bird I / Referal* lalu klik *Pakai Voucher*.`,
+    `3. Nominal langsung terpotong menjadi *Rp 135.000* (masuk Early Bird I), lalu selesaikan pembayaran via QRIS Statis JTOWN.`,
+    ``,
+    `Catatan: Kode hanya berlaku 1x pemakaian untuk 1 orang (1 tiket Umum 5K).`,
+  ].join('\n')
+}
+
+function copyAllAvailableVouchers(): void {
+  const availableCodes = voucherAuditRows.value
+    .filter((r) => r.status === 'AVAILABLE')
+    .map((r, i) => `${i + 1}. ${r.code}`)
+  if (availableCodes.length === 0) {
+    showNotice('Semua 10 kode voucher sudah terpakai atau sedang dikunci.', true)
+    return
+  }
+  const text = [
+    `Daftar Kode Voucher Early Bird I (Rp 135.000) — ${DEFAULT_EVENT_INFO.eventTitle}:`,
+    ...availableCodes,
+    `Masing-masing kode berlaku untuk 1 orang (1 tiket Umum 5K).`,
+  ].join('\n')
+  void copyVoucherText('ALL_AVAILABLE', text, `${availableCodes.length} kode voucher tersedia berhasil disalin.`)
+}
+
+function openVoucherOrderCard(order: RegistrationOrder): void {
+  activeTab.value = 'orders'
+  orderStatusFilter.value = 'ALL'
+  orderSearch.value = order.bookingCode
+}
 
 const stats = computed(() => {
   let revenuePaid = 0
@@ -749,58 +892,8 @@ const paymentStatusChart = computed(() => {
 })
 
 const waveRevenueChart = computed(() => {
-  const rows = store.tiers.value.map((t) => {
-    let paidTickets = 0
-    let pendingTickets = 0
-    let paidAmount = 0
-    for (const ord of store.orders.value) {
-      if (ord.tierId !== t.id) continue
-      const frCount = ord.participants.filter((p) => (p.categoryId ?? ord.categoryId) !== 'kiddash').length
-      if (ord.payment.status === 'PAID') {
-        paidTickets += frCount
-        paidAmount += ord.totalAmount
-      } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
-        pendingTickets += frCount
-      }
-    }
-    const cap = Math.max(1, Number(t.waveQuota) || 1)
-    return {
-      id: t.id,
-      name: t.name,
-      cap: Number(t.waveQuota) || 0,
-      paidTickets,
-      pendingTickets,
-      paidAmount,
-      paidPct: Math.min(100, Math.round((paidTickets / cap) * 100)),
-      pendingPct: Math.min(100, Math.round(((paidTickets + pendingTickets) / cap) * 100)),
-    }
-  })
   const kdCat = store.categories.value.find((c) => c.id === 'kiddash')
-  let kdPaid = 0
-  let kdPending = 0
-  let kdAmount = 0
-  for (const ord of store.orders.value) {
-    const kdPax = ord.participants.filter((p) => (p.categoryId ?? ord.categoryId) === 'kiddash')
-    if (kdPax.length === 0) continue
-    if (ord.payment.status === 'PAID') {
-      kdPaid += kdPax.length
-      kdAmount += kdPax.reduce((s, p) => s + (p.unitPrice ?? 175000), 0)
-    } else if (ord.payment.status === 'WAITING_VERIFICATION' || ord.payment.status === 'PENDING_PROOF') {
-      kdPending += kdPax.length
-    }
-  }
-  const kdCap = Math.max(1, kdCat?.quota ?? 150)
-  rows.push({
-    id: 'kiddash',
-    name: 'Kids Dash 1K',
-    cap: kdCat?.quota ?? 150,
-    paidTickets: kdPaid,
-    pendingTickets: kdPending,
-    paidAmount: kdAmount,
-    paidPct: Math.min(100, Math.round((kdPaid / kdCap) * 100)),
-    pendingPct: Math.min(100, Math.round(((kdPaid + kdPending) / kdCap) * 100)),
-  })
-  return rows
+  return summarizeWaveAndCategorySales(store.orders.value, store.tiers.value, kdCat?.quota ?? 150)
 })
 
 const dailyTrendChart = computed(() => {
@@ -1296,6 +1389,14 @@ function downloadCsv(): void {
         <button
           type="button"
           class="btn btn-sm"
+          :class="activeTab === 'vouchers' ? 'btn-dark' : 'btn-outline'"
+          @click="activeTab = 'vouchers'"
+        >
+          Voucher 135rb ({{ voucherAuditSummary.available }}/{{ voucherAuditSummary.total }})
+        </button>
+        <button
+          type="button"
+          class="btn btn-sm"
           :class="activeTab === 'participants' ? 'btn-dark' : 'btn-outline'"
           @click="activeTab = 'participants'"
         >
@@ -1401,7 +1502,13 @@ function downloadCsv(): void {
                   REFERAL {{ ord.promoCode || 'JTOWNRUN' }}
                 </span>
                 <span
-                  v-else-if="ord.paymentUniqueId ?? ord.payment.paymentUniqueId"
+                  v-if="ord.promoCode && !ord.isGiveaway && ord.payment.channelId !== 'giveaway_code'"
+                  class="badge badge-lime mono"
+                >
+                  VOUCHER {{ ord.promoCode }}
+                </span>
+                <span
+                  v-if="!ord.isGiveaway && ord.payment.channelId !== 'giveaway_code' && (ord.paymentUniqueId ?? ord.payment.paymentUniqueId)"
                   class="badge badge-lime mono"
                 >
                   {{ ord.paymentUniqueId ?? ord.payment.paymentUniqueId }}
@@ -1850,7 +1957,7 @@ function downloadCsv(): void {
       </section>
 
       <!-- TAB 3: DATA PESERTA, REKAP JERSEY & WAITLIST -->
-      <section v-else class="tab-content">
+      <section v-else-if="activeTab === 'participants'" class="tab-content">
         <div class="card jersey-recap-bar">
           <strong>Rekap Ukuran Jersey Tiket Lunas:</strong>
           <div class="jersey-pills">
@@ -2015,6 +2122,132 @@ function downloadCsv(): void {
                     >
                       Kirim WA
                     </a>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: VOUCHER EARLY BIRD I (10 KODE @ Rp 135.000) -->
+      <section v-else-if="activeTab === 'vouchers'" class="tab-content">
+        <div class="card voucher-admin-hero">
+          <div class="voucher-admin-head">
+            <div>
+              <span class="badge badge-lime">
+                <Ticket :size="13" />
+                Kuota Khusus 10 Orang · Early Bird I (Rp 135.000)
+              </span>
+              <h3>Daftar 10 Kode Voucher Early Bird I</h3>
+              <p class="field-hint">
+                Bagikan <strong>1 kode unik</strong> kepada <strong>1 peserta</strong> untuk membeli
+                <strong>1 tiket Umum 5K</strong> seharga <strong>{{ formatIDR(EARLY_BIRD_1_VOUCHER_PROGRAM.price) }}</strong>.
+                Kode otomatis terbuka kembali jika hold 10 menit hangus atau pesanan dibatalkan/ditolak.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              :disabled="voucherAuditSummary.available === 0"
+              @click="copyAllAvailableVouchers"
+            >
+              <Copy :size="14" />
+              <span>
+                {{
+                  copiedVoucherKey === 'ALL_AVAILABLE'
+                    ? 'Tersalin!'
+                    : `Salin ${voucherAuditSummary.available} Kode Tersedia`
+                }}
+              </span>
+            </button>
+          </div>
+
+          <div class="voucher-kpi-strip">
+            <div class="vkpi-item">
+              <small>Tersedia</small>
+              <strong class="mono">{{ voucherAuditSummary.available }} / {{ voucherAuditSummary.total }}</strong>
+            </div>
+            <div class="vkpi-item">
+              <small>Sedang Hold 10m</small>
+              <strong class="mono">{{ voucherAuditSummary.holding }}</strong>
+            </div>
+            <div class="vkpi-item">
+              <small>Menunggu Verifikasi</small>
+              <strong class="mono">{{ voucherAuditSummary.waiting }}</strong>
+            </div>
+            <div class="vkpi-item">
+              <small>Lunas Terpakai</small>
+              <strong class="mono">{{ voucherAuditSummary.paid }}</strong>
+            </div>
+          </div>
+
+          <div class="table-wrap">
+            <table class="data-table voucher-table">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Kode Voucher</th>
+                  <th>Status</th>
+                  <th>Pemesan / Redeem</th>
+                  <th>Aksi Salin</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in voucherAuditRows" :key="row.code">
+                  <td class="mono">{{ row.index }}</td>
+                  <td>
+                    <code class="voucher-code-pill">{{ row.code }}</code>
+                  </td>
+                  <td>
+                    <span class="badge" :class="row.badgeClass">{{ row.statusLabel }}</span>
+                  </td>
+                  <td>
+                    <template v-if="row.order">
+                      <div>
+                        <strong>{{ row.order.buyer.fullName }}</strong>
+                        <span class="field-hint">
+                          &middot;
+                          <button
+                            type="button"
+                            class="btn-link-inline mono"
+                            @click="openVoucherOrderCard(row.order)"
+                          >
+                            {{ row.order.bookingCode }}
+                          </button>
+                        </span>
+                      </div>
+                      <div class="field-hint mono">
+                        {{ row.order.buyer.phone }} &middot; {{ formatIDR(row.order.totalAmount) }}
+                      </div>
+                    </template>
+                    <span v-else class="field-hint">Belum digunakan</span>
+                  </td>
+                  <td>
+                    <div class="voucher-row-actions">
+                      <button
+                        type="button"
+                        class="btn btn-outline btn-sm"
+                        @click="copyVoucherText(`code:${row.code}`, row.code, `Kode ${row.code} disalin.`)"
+                      >
+                        <Copy :size="13" />
+                        <span>{{ copiedVoucherKey === `code:${row.code}` ? 'Disalin!' : 'Salin Kode' }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        class="btn btn-lime btn-sm"
+                        @click="
+                          copyVoucherText(
+                            `wa:${row.code}`,
+                            buildVoucherWaMessage(row.code),
+                            `Pesan WA untuk voucher ${row.code} disalin.`,
+                          )
+                        "
+                      >
+                        <Copy :size="13" />
+                        <span>{{ copiedVoucherKey === `wa:${row.code}` ? 'Pesan Disalin!' : 'Salin Pesan WA' }}</span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               </tbody>
@@ -3460,5 +3693,74 @@ function downloadCsv(): void {
   flex-wrap: wrap;
   justify-content: center;
   gap: 8px;
+}
+
+.voucher-admin-hero {
+  display: grid;
+  gap: 16px;
+}
+
+.voucher-admin-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.voucher-admin-head h3 {
+  margin: 8px 0 4px;
+}
+
+.voucher-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.vkpi-item {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-soft, #f8fafc);
+  display: grid;
+  gap: 4px;
+}
+
+.vkpi-item small {
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.vkpi-item strong {
+  font-size: 1.15rem;
+}
+
+.voucher-code-pill {
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #d9f99d;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  font-size: 0.92rem;
+}
+
+.voucher-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-link-inline {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--brand-emerald, #047857);
+  font-weight: 700;
+  text-decoration: underline;
+  cursor: pointer;
 }
 </style>

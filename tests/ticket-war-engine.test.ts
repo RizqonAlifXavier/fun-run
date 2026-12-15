@@ -25,7 +25,7 @@ import {
   resolveServerCategoryStatus,
   resolveServerPricing,
 } from '../server/ticketStoreCore.mjs'
-import { createDefaultTiers, DEFAULT_CATEGORIES } from '@/data/defaultConfig'
+import { createDefaultTiers, DEFAULT_CATEGORIES, EARLY_BIRD_1_VOUCHER_PROGRAM } from '@/data/defaultConfig'
 import { setApiTransportForTests, stopStoreClock, useFunrunStore } from '@/stores/funrunStore'
 import {
   detectImageDimensions,
@@ -36,9 +36,13 @@ import {
 } from '@/utils/excelExport'
 import {
   getTierStatus,
+  isOfficialEb1VoucherCode,
+  normalizeEb1VoucherCode,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategorySalesStatus,
+  splitOrderCategoryStats,
+  summarizeWaveAndCategorySales,
 } from '@/utils/pricing'
 
 const VALID_PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
@@ -110,7 +114,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
 
   it('2. Rolls back mixed adult+child checkout when child quota is 0, stops 10m timer on proof upload, enforces 1 unverified order per buyer, and blocks over-quota expired approval', async () => {
     const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
-    const t0 = Date.parse('2026-12-12T10:00:00Z')
+    const t0 = Date.parse('2026-12-15T10:00:00+07:00')
     await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
     await store.adminUpdateConfig({ action: 'update_quota', categoryId: 'funrun', quota: 5 })
     await store.adminUpdateConfig({ action: 'update_quota', categoryId: 'kiddash', quota: 0 })
@@ -541,7 +545,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
 
   it('6. Enforces proof immutability, path-traversal guard, CANCELLED non-resurrection, +62/08 phone canonicalization, and anti-takeover PII masking', async () => {
     const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
-    const t0 = Date.parse('2026-12-12T10:00:00Z')
+    const t0 = Date.parse('2026-12-15T10:00:00+07:00')
     await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
 
     const first = await store.reserveOrder(
@@ -3827,5 +3831,444 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       setApiTransportForTests(null)
       stopStoreClock()
     }
+  })
+
+  it('20. Separates Umum 5K wave revenue and counts from Kids Dash 1K in mixed checkouts (chart + Excel Ringkasan)', async () => {
+    const tiers = createDefaultTiers()
+    const baseBuyer = { fullName: 'Sari Keluarga', email: 'sari@jtown.id', phone: '081277778888' }
+    const makePax = (id: string, cat: 'funrun' | 'kiddash', price: number) => ({
+      id,
+      categoryId: cat,
+      categoryName: cat === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K',
+      unitPrice: price,
+      fullName: `Runner ${id}`,
+      bibName: id.toUpperCase(),
+      email: '',
+      phone: '',
+      gender: 'Laki-laki' as const,
+      birthDate: cat === 'kiddash' ? '2018-04-04' : '1993-04-04',
+      bloodType: 'O' as const,
+      jerseySize: cat === 'kiddash' ? ('Kids M' as const) : ('M' as const),
+      emergencyName: 'Sari Keluarga',
+      emergencyPhone: '081277778888',
+    })
+    const makeOrder = (opts: {
+      orderId: string
+      tierId: string
+      tierName: string
+      status: 'PAID' | 'WAITING_VERIFICATION'
+      totalAmount: number
+      isGiveaway?: boolean
+      participants: ReturnType<typeof makePax>[]
+    }) => ({
+      orderId: opts.orderId,
+      bookingCode: opts.orderId.slice(-6),
+      buyer: baseBuyer,
+      createdAt: '2026-12-10T10:00:00.000Z',
+      categoryId: opts.participants[0]!.categoryId,
+      categoryName: opts.participants.map((p) => p.categoryName).join(' + '),
+      tierId: opts.tierId,
+      tierName: opts.tierName,
+      unitPrice: opts.participants[0]!.unitPrice,
+      quantity: opts.participants.length,
+      subtotal: opts.totalAmount,
+      adminFee: 0,
+      totalAmount: opts.totalAmount,
+      isGiveaway: opts.isGiveaway,
+      participants: opts.participants,
+      waiverAccepted: true,
+      payment: {
+        orderId: opts.orderId,
+        pgReference: opts.orderId.slice(-6),
+        channelId: (opts.isGiveaway ? 'giveaway_code' : 'qris_statis') as 'giveaway_code' | 'qris_statis',
+        channelName: opts.isGiveaway ? 'Kode Referal' : 'QRIS Statis Resmi JTOWN',
+        bankCode: 'QRIS' as const,
+        type: 'STATIC_QRIS' as const,
+        status: opts.status,
+        amount: opts.totalAmount,
+        adminFee: 0,
+        createdAt: '2026-12-10T10:00:00.000Z',
+        expiresAt: '2026-12-10T10:10:00.000Z',
+      },
+    })
+
+    const sampleOrders = [
+      // Mixed Early Bird II order: 1x Umum 5K (155k) + 1x Kids Dash (175k) = 330k total
+      makeOrder({
+        orderId: 'JTR-MIX-EB2',
+        tierId: 'early-bird',
+        tierName: 'Early Bird II',
+        status: 'PAID',
+        totalAmount: 330_000,
+        participants: [makePax('eb2fr', 'funrun', 155_000), makePax('eb2kd', 'kiddash', 175_000)],
+      }),
+      // Mixed Presales order matching reported bug: 1x Umum 5K (185k) + 2x Kids Dash (350k) = 535k total
+      makeOrder({
+        orderId: 'JTR-MIX-PRE',
+        tierId: 'presales',
+        tierName: 'Presales',
+        status: 'PAID',
+        totalAmount: 535_000,
+        participants: [
+          makePax('prefr', 'funrun', 185_000),
+          makePax('prekd1', 'kiddash', 175_000),
+          makePax('prekd2', 'kiddash', 175_000),
+        ],
+      }),
+      // Kids-Dash-only order created during Presales window (0x Umum 5K, 1x Kids Dash = 175k)
+      makeOrder({
+        orderId: 'JTR-PURE-KD',
+        tierId: 'presales',
+        tierName: 'Presales',
+        status: 'PAID',
+        totalAmount: 175_000,
+        participants: [makePax('purekd', 'kiddash', 175_000)],
+      }),
+      // Free referral order during Presales must contribute 0 revenue and 0 paid wave quota
+      makeOrder({
+        orderId: 'JTR-REF-PRE',
+        tierId: 'presales',
+        tierName: 'Presales',
+        status: 'PAID',
+        totalAmount: 0,
+        isGiveaway: true,
+        participants: [makePax('ref1', 'funrun', 0)],
+      }),
+      // Held mixed order in Presales (counts pendingTickets per category cleanly)
+      makeOrder({
+        orderId: 'JTR-WAIT-PRE',
+        tierId: 'presales',
+        tierName: 'Presales',
+        status: 'WAITING_VERIFICATION',
+        totalAmount: 360_000,
+        participants: [makePax('wfr', 'funrun', 185_000), makePax('wkd', 'kiddash', 175_000)],
+      }),
+    ]
+
+    const preSplit = splitOrderCategoryStats(sampleOrders[1]!, tiers.find((t) => t.id === 'presales'))
+    assert.deepEqual(preSplit, {
+      funrunTickets: 1,
+      kidDashTickets: 2,
+      funrunPaidAmount: 185_000,
+      kidDashPaidAmount: 350_000,
+      isGiveaway: false,
+      isEb1Voucher: false,
+    })
+
+    const summary = summarizeWaveAndCategorySales(sampleOrders, tiers, 150)
+    const eb2 = summary.find((r) => r.id === 'early-bird')!
+    const pre = summary.find((r) => r.id === 'presales')!
+    const kd = summary.find((r) => r.id === 'kiddash')!
+
+    assert.equal(eb2.paidTickets, 1)
+    assert.equal(eb2.paidAmount, 155_000)
+    assert.equal(pre.paidTickets, 1)
+    assert.equal(pre.pendingTickets, 1)
+    assert.equal(pre.paidAmount, 185_000) // strictly Umum 5K (excludes 350k + 175k Kids Dash!)
+    assert.equal(kd.paidTickets, 4)
+    assert.equal(kd.pendingTickets, 1)
+    assert.equal(kd.paidAmount, 700_000)
+
+    // Total across wave rows + Kids Dash must match true total PAID cash (330k + 535k + 175k = 1,040,000)
+    const sumAcrossRows = summary.reduce((s, r) => s + r.paidAmount, 0)
+    assert.equal(sumAcrossRows, 1_040_000)
+
+    // Excel Ringkasan (sheet1) Gelombang Tiket also avoids mixed 535000 / 330000 values
+    const xlsxBytes = exportFullReportXlsx(sampleOrders, DEFAULT_CATEGORIES, tiers)
+    const xlsxXml = Buffer.from(xlsxBytes).toString('latin1')
+    const sheet1Start = xlsxXml.indexOf('<sheetData>')
+    const sheet1End = xlsxXml.indexOf('</sheetData>', sheet1Start)
+    const sheet1Xml = xlsxXml.slice(sheet1Start, sheet1End)
+    assert.equal(sheet1Xml.includes('<v>155000</v>'), true)
+    assert.equal(sheet1Xml.includes('<v>185000</v>'), true)
+    assert.equal(sheet1Xml.includes('<v>700000</v>'), true)
+    assert.equal(sheet1Xml.includes('<v>330000</v>'), false)
+    assert.equal(sheet1Xml.includes('<v>535000</v>'), false)
+  })
+
+  it('21. Enforces 10 single-use Early Bird I vouchers (Rp 135k), Step 1 & Step 2 redemption, expiry release, wave bypass, and dashboard isolation', async () => {
+    assert.equal(EARLY_BIRD_1_VOUCHER_PROGRAM.codes.length, 10)
+    assert.equal(new Set(EARLY_BIRD_1_VOUCHER_PROGRAM.codes).size, 10)
+    assert.equal(EARLY_BIRD_1_VOUCHER_PROGRAM.price, 135_000)
+    assert.equal(normalizeEb1VoucherCode(' eb17k4m '), 'EB1-7K4M')
+    assert.equal(isOfficialEb1VoucherCode('eb17k4m'), true)
+    assert.equal(isOfficialEb1VoucherCode('EB1-0001'), false)
+
+    const t0 = Date.parse('2026-12-15T10:00:00+07:00')
+    const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    await store.adminUpdateConfig({ action: 'set_sales_mode', salesMode: 'open' })
+
+    const makeAdultPax = (name: string) => ({
+      fullName: name,
+      bibName: name.slice(0, 8).toUpperCase(),
+      categoryId: 'funrun' as const,
+      gender: 'Laki-laki' as const,
+      birthDate: '1994-05-12',
+      bloodType: 'O' as const,
+      jerseySize: 'L' as const,
+      emergencyName: 'Wali Uji',
+      emergencyPhone: '081300009999',
+    })
+
+    // 1) Public state exposes slot counters only, NEVER raw voucher codes list
+    const pub0 = await store.getPublicState(t0)
+    assert.deepEqual(pub0.voucherProgram, {
+      label: EARLY_BIRD_1_VOUCHER_PROGRAM.label,
+      price: 135_000,
+      totalSlots: 10,
+      usedSlots: 0,
+      remainingSlots: 10,
+    })
+    assert.equal('codes' in pub0.voucherProgram, false)
+
+    // 2) Voucher pre-check accepts lowercase/no-hyphen variant & rejects invalid codes
+    const checkOk = await store.checkEb1VoucherCode('eb17k4m', t0)
+    assert.equal(checkOk.ok, true)
+    assert.equal(checkOk.promoCode, 'EB1-7K4M')
+    assert.equal(checkOk.price, 135_000)
+
+    const checkBad = await store.checkEb1VoucherCode('EB1-9999', t0)
+    assert.equal(checkBad.ok, false)
+
+    // 3) Eligibility rule: rejects 2 tickets or Kids Dash
+    const twoTixErr = await store.reserveOrder(
+      {
+        idempotencyKey: 'VOUCHER-ERR-2TIX',
+        promoCode: 'EB1-7K4M',
+        buyer: { fullName: 'Duo Buyer', email: 'duo@test.id', phone: '081211110001' },
+        participants: [makeAdultPax('Duo One'), makeAdultPax('Duo Two')],
+      },
+      t0,
+    )
+    assert.equal(twoTixErr.ok, false)
+
+    const kidsErr = await store.reserveOrder(
+      {
+        idempotencyKey: 'VOUCHER-ERR-KIDS',
+        promoCode: 'EB1-7K4M',
+        buyer: { fullName: 'Kids Buyer', email: 'kid@test.id', phone: '081211110002' },
+        participants: [
+          {
+            ...makeAdultPax('Anak Satu'),
+            categoryId: 'kiddash',
+            birthDate: '2018-06-01',
+            jerseySize: 'Kids M',
+          },
+        ],
+      },
+      t0,
+    )
+    assert.equal(kidsErr.ok, false)
+
+    // 4) Step 1 redeem reserves 1x Umum 5K @ Rp 135.000 even when Presales/War wave quota is tight
+    const rHold1 = await store.reserveOrder(
+      {
+        idempotencyKey: 'VOUCHER-HOLD-1',
+        promoCode: 'eb17k4m',
+        buyer: { fullName: 'Voucher Buyer Satu', email: 'vb1@test.id', phone: '081211110010' },
+        participants: [makeAdultPax('Voucher Buyer Satu')],
+      },
+      t0,
+    )
+    assert.equal(rHold1.ok, true)
+    assert.equal(rHold1.order.totalAmount, 135_000)
+    assert.equal(rHold1.order.promoCode, 'EB1-7K4M')
+    assert.equal(rHold1.order.participants[0]?.unitPrice, 135_000)
+
+    // While hold is active, another buyer cannot reuse EB1-7K4M
+    const dupCheck = await store.checkEb1VoucherCode('EB1-7K4M', t0 + 60_000)
+    assert.equal(dupCheck.ok, false)
+    assert.equal(dupCheck.code, 'VOUCHER_ALREADY_USED')
+
+    // 5) After 10m hold expires, EB1-7K4M automatically releases for Buyer 2; Buyer 1 expired rescue is blocked cleanly
+    const tExpired = t0 + 11 * 60_000
+    const recheckAfterExpire = await store.checkEb1VoucherCode('EB1-7K4M', tExpired)
+    assert.equal(recheckAfterExpire.ok, true)
+
+    const rClaim2 = await store.reserveOrder(
+      {
+        idempotencyKey: 'VOUCHER-HOLD-2',
+        promoCode: 'EB1-7K4M',
+        buyer: { fullName: 'Voucher Buyer Dua', email: 'vb2@test.id', phone: '081211110011' },
+        participants: [makeAdultPax('Voucher Buyer Dua')],
+      },
+      tExpired,
+    )
+    assert.equal(rClaim2.ok, true)
+    assert.equal(rClaim2.order.totalAmount, 135_000)
+    assert.equal(rClaim2.order.tierId, 'war-ticket')
+    assert.equal(rClaim2.order.tierName, 'Early Bird I')
+
+    // Upload & Approve Buyer 2's order -> Lunas
+    const proof2 = await store.submitPaymentProof(
+      {
+        orderId: rClaim2.order.orderId,
+        bookingCode: rClaim2.order.bookingCode,
+        paymentMethod: 'qris_statis',
+        imageBuffer: VALID_PNG,
+        senderName: 'Voucher Buyer Dua',
+      },
+      tExpired + 10_000,
+    )
+    assert.equal(proof2.ok, true)
+    const approve2 = await store.adminReviewOrder(
+      { orderId: rClaim2.order.orderId, action: 'approve', adminActor: 'tester' },
+      tExpired + 20_000,
+    )
+    assert.equal(approve2.ok, true)
+
+    // Buyer 1 cannot submit late proof / steal back already-redeemed EB1-7K4M
+    const lateBuyer1Proof = await store.submitPaymentProof(
+      {
+        orderId: rHold1.order.orderId,
+        bookingCode: rHold1.order.bookingCode,
+        paymentMethod: 'qris_statis',
+        imageBuffer: VALID_PNG,
+        senderName: 'Voucher Buyer Satu',
+      },
+      tExpired + 25_000,
+    )
+    assert.equal(lateBuyer1Proof.ok, false)
+    assert.equal(lateBuyer1Proof.code, 'VOUCHER_ALREADY_USED')
+
+    // 5b) Wave-bypass test: fill active Presales waveQuota so normal buyer sees Sold Out,
+    //     while a voucher buyer with EB1-8C4V can STILL checkout @ Rp 135.000 inside global funrun quota
+    const pubBeforeBypass = await store.getPublicState(tExpired + 26_000)
+    const activeTierId = resolveActiveTier(pubBeforeBypass.tiers, tExpired + 26_000).activeTier.id
+    assert.equal(activeTierId, 'presales')
+    const patchedTiers = pubBeforeBypass.tiers.map((tier) =>
+      tier.id === activeTierId ? { ...tier, waveQuota: 1 } : tier,
+    )
+    await store.adminUpdateConfig({ action: 'save_tiers', tiers: patchedTiers })
+    const waveFiller = await store.reserveOrder(
+      {
+        idempotencyKey: 'WAVE-FILLER-1',
+        buyer: { fullName: 'Wave Filler', email: 'filler@test.id', phone: '081211110099' },
+        participants: [makeAdultPax('Wave Filler')],
+      },
+      tExpired + 27_000,
+    )
+    assert.equal(waveFiller.ok, true)
+    const waveBlockedNormal = await store.reserveOrder(
+      {
+        idempotencyKey: 'WAVE-BLOCKED-NORMAL',
+        buyer: { fullName: 'Normal Blocked', email: 'normblk@test.id', phone: '081211110098' },
+        participants: [makeAdultPax('Normal Blocked')],
+      },
+      tExpired + 28_000,
+    )
+    assert.equal(waveBlockedNormal.ok, false)
+    const waveBypassVoucher = await store.reserveOrder(
+      {
+        idempotencyKey: 'WAVE-BYPASS-VOUCHER',
+        promoCode: 'EB1-8C4V',
+        buyer: { fullName: 'Voucher Bypass', email: 'vbypass@test.id', phone: '081211110097' },
+        participants: [makeAdultPax('Voucher Bypass')],
+      },
+      tExpired + 29_000,
+    )
+    assert.equal(waveBypassVoucher.ok, true)
+    assert.equal(waveBypassVoucher.order.totalAmount, 135_000)
+
+    // Restore wave quota for clean step 2 order creation below
+    await store.adminUpdateConfig({ action: 'save_tiers', tiers: pubBeforeBypass.tiers })
+
+    // 6) Step 2 apply_voucher transforms an unpaid normal/presales PENDING_PROOF hold to Rp 135.000
+    const rNormal = await store.reserveOrder(
+      {
+        idempotencyKey: 'VOUCHER-STEP2-ORDER',
+        buyer: { fullName: 'Step Two User', email: 'step2@test.id', phone: '081211110012' },
+        participants: [makeAdultPax('Step Two User')],
+      },
+      tExpired + 30_000,
+    )
+    assert.equal(rNormal.ok, true)
+    assert.ok(rNormal.order.totalAmount > 135_000)
+
+    const appliedStep2 = await store.applyEb1VoucherToOrder(
+      {
+        orderId: rNormal.order.orderId,
+        bookingCode: rNormal.order.bookingCode,
+        promoCode: 'EB1-9P2X',
+      },
+      tExpired + 35_000,
+    )
+    assert.equal(appliedStep2.ok, true)
+    assert.equal(appliedStep2.order.totalAmount, 135_000)
+    assert.equal(appliedStep2.order.promoCode, 'EB1-9P2X')
+    assert.equal(appliedStep2.order.tierId, 'war-ticket')
+    assert.equal(appliedStep2.order.tierName, 'Early Bird I')
+
+    // Cannot stack free referral code on top of an order that already uses EB1-9P2X
+    const stackedReferral = await store.claimGiveawayCode(
+      {
+        orderId: rNormal.order.orderId,
+        bookingCode: rNormal.order.bookingCode,
+        promoCode: 'JTOWNRUN1',
+        senderName: 'Step Two User',
+      },
+      tExpired + 40_000,
+    )
+    assert.equal(stackedReferral.ok, false)
+
+    // 7) Wave summary & public state fold redeemed EB1 vouchers directly into Early Bird I (war-ticket)
+    const pubEnd = await store.getPublicState(tExpired + 45_000)
+    assert.equal(pubEnd.voucherProgram.usedSlots, 3)
+    assert.equal(pubEnd.voucherProgram.remainingSlots, 7)
+    const eb1PublicTier = pubEnd.tiers.find((t) => t.id === 'war-ticket')!
+    assert.equal(eb1PublicTier.waveConfirmedCount, 1)
+    assert.equal(eb1PublicTier.waveReservedCount, 2)
+    const adminSnap = await store.getAdminSnapshot(tExpired + 45_000)
+    const summary = summarizeWaveAndCategorySales(adminSnap.orders, createDefaultTiers(), 150)
+    assert.equal(summary.find((r) => r.id === 'voucher-eb1'), undefined)
+    const eb1Row = summary.find((r) => r.id === 'war-ticket')!
+    const preRow = summary.find((r) => r.id === 'presales')!
+    assert.equal(eb1Row.name, 'Early Bird I')
+    assert.equal(eb1Row.cap, 25)
+    assert.equal(eb1Row.paidTickets, 1)
+    assert.equal(eb1Row.pendingTickets, 2)
+    assert.equal(eb1Row.paidAmount, 135_000)
+    assert.equal(preRow.paidTickets, 0)
+    assert.equal(preRow.pendingTickets, 1) // strictly waveFiller; Step 2 order moved into Early Bird I!
+
+    // 8) HTTP handler /api/tickets check_voucher & apply_voucher smoke check + SQL schema parity
+    resetRateLimitsForTests()
+    const httpHeaders = {
+      origin: 'https://funrun.vercel.app',
+      host: 'funrun.vercel.app',
+      'content-type': 'application/json',
+    }
+    const checkHttpRes = await handleTicketsPost(
+      new Request('https://funrun.vercel.app/api/tickets', {
+        method: 'POST',
+        headers: httpHeaders,
+        body: JSON.stringify({ action: 'check_voucher', promoCode: 'EB1-3N8W' }),
+      }),
+      store,
+    )
+    assert.equal(checkHttpRes.status, 200)
+    const checkHttpBody = (await checkHttpRes.json()) as { ok?: boolean; price?: number; promoCode?: string }
+    assert.equal(checkHttpBody.ok, true)
+    assert.equal(checkHttpBody.price, 135_000)
+    assert.equal(checkHttpBody.promoCode, 'EB1-3N8W')
+
+    const badApplyHttpRes = await handleTicketsPost(
+      new Request('https://funrun.vercel.app/api/tickets', {
+        method: 'POST',
+        headers: httpHeaders,
+        body: JSON.stringify({
+          action: 'apply_voucher',
+          orderId: rNormal.order.orderId,
+          bookingCode: rNormal.order.bookingCode,
+          promoCode: 'EB1-INVALID',
+        }),
+      }),
+      store,
+    )
+    assert.equal(badApplyHttpRes.status, 400)
+
+    const schemaSql = fs.readFileSync(path.resolve('supabase/schema.sql'), 'utf8')
+    assert.equal(schemaSql.includes('create or replace function public.is_eb1_voucher_code'), true)
+    assert.equal(schemaSql.includes('create or replace function public.apply_eb1_voucher'), true)
   })
 })

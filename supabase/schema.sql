@@ -161,6 +161,25 @@ begin
 end;
 $$;
 
+create or replace function public.is_eb1_voucher_code(p_code text)
+returns boolean
+language sql
+immutable
+as $$
+  select upper(trim(coalesce(p_code, ''))) in (
+    'EB1-7K4M',
+    'EB1-9P2X',
+    'EB1-3N8W',
+    'EB1-5H6Q',
+    'EB1-2R9T',
+    'EB1-8C4V',
+    'EB1-6D3Y',
+    'EB1-4F7Z',
+    'EB1-9W5N',
+    'EB1-2M8K'
+  );
+$$;
+
 create or replace function public.get_public_ticket_state(p_now timestamptz default now())
 returns jsonb
 language plpgsql
@@ -174,6 +193,7 @@ declare
   v_cats jsonb;
   v_wave_stats jsonb := '{}'::jsonb;
   v_giveaway_used int := 0;
+  v_voucher_used int := 0;
 begin
   -- Pure read-only (tanpa UPDATE pada setiap hit halaman publik) agar kuat menahan lonjakan trafik Ticket War
   select * into v_settings from public.event_settings where id = 1;
@@ -205,19 +225,28 @@ begin
          and (coalesce(is_giveaway, false) = true or upper(coalesce(promo_code, '')) in ('JTOWNRUN1', 'JTOWNRUN2'))
         then greatest(1, funrun_qty)
         else 0
-      end), 0)::int as gw_used
+      end), 0)::int as gw_used,
+      coalesce(sum(case
+        when coalesce(is_giveaway, false) = false
+         and public.is_eb1_voucher_code(promo_code)
+        then 1
+        else 0
+      end), 0)::int as eb1_used
     from active_orders
   ),
   wave_totals as (
     select
-      tier_id,
+      case
+        when coalesce(is_giveaway, false) = false and public.is_eb1_voucher_code(promo_code) then 'war-ticket'
+        else tier_id
+      end as tier_id,
       coalesce(sum(case when payment_status in ('WAITING_VERIFICATION', 'PAID') then funrun_qty else 0 end), 0)::int as confirmed_cnt,
       coalesce(sum(case when payment_status = 'PENDING_PROOF' then funrun_qty else 0 end), 0)::int as reserved_cnt
     from active_orders
     where coalesce(is_giveaway, false) = false
       and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
       and funrun_qty > 0
-    group by tier_id
+    group by 1
   )
   select
     coalesce((
@@ -244,15 +273,17 @@ begin
       ))
       from wave_totals w
     ), '{}'::jsonb),
-    coalesce((select gw_used from cat_totals), 0)
-  into v_cats, v_wave_stats, v_giveaway_used;
+    coalesce((select gw_used from cat_totals), 0),
+    coalesce((select eb1_used from cat_totals), 0)
+  into v_cats, v_wave_stats, v_giveaway_used, v_voucher_used;
 
   return jsonb_build_object(
     'salesMode', v_sales_mode,
     'tiers', v_tiers,
     'categories', v_cats,
     'waveStats', v_wave_stats,
-    'giveaway', jsonb_build_object('usedSlots', v_giveaway_used)
+    'giveaway', jsonb_build_object('usedSlots', v_giveaway_used),
+    'voucherProgram', jsonb_build_object('usedSlots', v_voucher_used)
   );
 end;
 $$;
@@ -396,6 +427,7 @@ declare
   v_kd_conf int;
   v_kd_res int;
   v_tier_id text := coalesce(p_payload->>'tierId', '');
+  v_promo_code text := upper(trim(coalesce(p_payload->>'promoCode', '')));
   v_wave_quota int := 0;
   v_wave_conf int := 0;
   v_wave_res int := 0;
@@ -428,6 +460,27 @@ begin
   -- 2. Validate 1..4 tickets per booking
   if v_total_qty < 1 or v_total_qty > 4 then
     return jsonb_build_object('status', 'INVALID_QTY', 'error', 'Maksimal pembelian adalah 4 tiket per pemesanan.');
+  end if;
+
+  -- 2b. Validate optional Early Bird I voucher code (1x pakai, khusus 1 tiket Umum 5K)
+  if v_promo_code <> '' then
+    if not public.is_eb1_voucher_code(v_promo_code) then
+      return jsonb_build_object('status', 'INVALID_VOUCHER', 'error', 'Kode voucher tidak valid atau tidak terdaftar.');
+    end if;
+    if v_fr_needed <> 1 or v_kd_needed <> 0 then
+      return jsonb_build_object('status', 'INVALID_VOUCHER_ELIGIBILITY', 'error', 'Voucher Early Bird I (Rp 135.000) hanya berlaku untuk pemesanan 1 tiket Umum 5K.');
+    end if;
+    if exists (
+      select 1
+      from public.orders
+      where upper(coalesce(promo_code, '')) = v_promo_code
+        and (
+          payment_status in ('WAITING_VERIFICATION', 'PAID')
+          or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+        )
+    ) then
+      return jsonb_build_object('status', 'VOUCHER_ALREADY_USED', 'error', 'Kode voucher ' || v_promo_code || ' sudah digunakan atau sedang dipakai pesanan lain.');
+    end if;
   end if;
 
   -- 4. Guard against simultaneous UNPAID PENDING_PROOF hold hoarding by the same buyer contact
@@ -497,7 +550,7 @@ begin
   end if;
 
   -- 5b. Per-wave Umum 5K quota cap (e.g. Early Bird I 25, Early Bird II 100, Presales 100, Normal 150, Gel.2 50)
-  if v_fr_needed > 0 then
+  if v_fr_needed > 0 and v_promo_code = '' then
     select coalesce((t->>'waveQuota')::int, 0)
     into v_wave_quota
     from public.event_settings s,
@@ -525,6 +578,7 @@ begin
       where tier_id = v_tier_id
         and coalesce(is_giveaway, false) = false
         and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+        and not public.is_eb1_voucher_code(promo_code)
         and funrun_qty > 0;
 
       if v_wave_conf + v_wave_res + v_fr_needed > v_wave_quota then
@@ -533,6 +587,7 @@ begin
         where tier_id = v_tier_id
           and coalesce(is_giveaway, false) = false
           and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+          and not public.is_eb1_voucher_code(promo_code)
           and payment_status = 'PENDING_PROOF'
           and expires_at > p_now
           and funrun_qty > 0;
@@ -563,7 +618,7 @@ begin
       buyer_name, buyer_email, buyer_phone, buyer, participants,
       category_id, category_name, tier_id, tier_name,
       unit_price, quantity, subtotal, unique_code, payment_unique_id, total_amount,
-      funrun_qty, kiddash_qty, payment_method, payment_status,
+      funrun_qty, kiddash_qty, promo_code, payment_method, payment_status,
       expires_at, eticket, created_at, updated_at
     ) values (
       p_payload->>'orderId',
@@ -577,8 +632,8 @@ begin
       p_payload->'participants',
       p_payload->>'categoryId',
       p_payload->>'categoryName',
-      p_payload->>'tierId',
-      p_payload->>'tierName',
+      case when v_promo_code <> '' then 'war-ticket' else p_payload->>'tierId' end,
+      case when v_promo_code <> '' then 'Early Bird I' else p_payload->>'tierName' end,
       (p_payload->>'unitPrice')::int,
       v_total_qty,
       v_subtotal,
@@ -587,6 +642,7 @@ begin
       v_total_amount,
       v_fr_needed,
       v_kd_needed,
+      nullif(v_promo_code, ''),
       coalesce(p_payload->>'paymentMethod', 'qris_statis'),
       'PENDING_PROOF',
       (p_payload->>'expiresAt')::timestamptz,
@@ -739,9 +795,26 @@ begin
       return jsonb_build_object('status', 'EXPIRED_NO_QUOTA', 'order', to_jsonb(v_ord));
     end if;
 
+    if coalesce(trim(v_ord.promo_code), '') <> '' then
+      if exists (
+        select 1
+        from public.orders
+        where order_id <> v_ord.order_id
+          and upper(coalesce(promo_code, '')) = upper(trim(v_ord.promo_code))
+          and (
+            payment_status in ('WAITING_VERIFICATION', 'PAID')
+            or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+          )
+      ) then
+        update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+        return jsonb_build_object('status', 'VOUCHER_ALREADY_USED', 'order', to_jsonb(v_ord));
+      end if;
+    end if;
+
     if v_ord.funrun_qty > 0
        and coalesce(v_ord.is_giveaway, false) = false
-       and upper(coalesce(v_ord.promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2') then
+       and upper(coalesce(v_ord.promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+       and not public.is_eb1_voucher_code(v_ord.promo_code) then
       select coalesce((t->>'waveQuota')::int, 0),
              coalesce(t->>'mode', 'auto'),
              coalesce(t->>'endAt', '')
@@ -789,6 +862,7 @@ begin
           and tier_id = v_ord.tier_id
           and coalesce(is_giveaway, false) = false
           and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+          and not public.is_eb1_voucher_code(promo_code)
           and funrun_qty > 0
           and (payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now));
 
@@ -809,6 +883,80 @@ begin
       proof_sender_name = p_sender_name,
       proof_note = p_note,
       proof_uploaded_at = p_now,
+      updated_at = p_now
+  where order_id = v_ord.order_id
+  returning * into v_ord;
+
+  return jsonb_build_object('status', 'OK', 'order', to_jsonb(v_ord));
+end;
+$$;
+
+create or replace function public.apply_eb1_voucher(
+  p_order_id text,
+  p_booking_code text,
+  p_promo_code text,
+  p_now timestamptz default now()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_ord public.orders%rowtype;
+  v_code text := upper(trim(coalesce(p_promo_code, '')));
+  v_new_pax jsonb := '[]'::jsonb;
+  v_item jsonb;
+begin
+  if not public.is_eb1_voucher_code(v_code) then
+    return jsonb_build_object('status', 'INVALID_VOUCHER', 'error', 'Kode voucher tidak valid atau tidak terdaftar.');
+  end if;
+
+  perform 1 from public.race_categories order by id for update;
+
+  select * into v_ord
+  from public.orders
+  where order_id = p_order_id and booking_code = p_booking_code
+  for update;
+
+  if not found then
+    return jsonb_build_object('status', 'NOT_FOUND');
+  end if;
+  if v_ord.payment_status <> 'PENDING_PROOF' or v_ord.expires_at <= p_now then
+    return jsonb_build_object('status', 'INVALID_STATE', 'error', 'Voucher hanya dapat digunakan sebelum bukti diunggah dan sebelum timer 10 menit berakhir.');
+  end if;
+  if coalesce(v_ord.is_giveaway, false) or coalesce(trim(v_ord.promo_code), '') <> '' then
+    return jsonb_build_object('status', 'ALREADY_APPLIED');
+  end if;
+  if coalesce(v_ord.funrun_qty, 0) <> 1 or coalesce(v_ord.kiddash_qty, 0) <> 0 or coalesce(v_ord.quantity, 0) <> 1 then
+    return jsonb_build_object('status', 'INVALID_TICKET_ELIGIBILITY');
+  end if;
+
+  if exists (
+    select 1
+    from public.orders
+    where order_id <> v_ord.order_id
+      and upper(coalesce(promo_code, '')) = v_code
+      and (
+        payment_status in ('WAITING_VERIFICATION', 'PAID')
+        or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+      )
+  ) then
+    return jsonb_build_object('status', 'VOUCHER_ALREADY_USED');
+  end if;
+
+  for v_item in select * from jsonb_array_elements(coalesce(v_ord.participants, '[]'::jsonb)) loop
+    v_new_pax := v_new_pax || jsonb_build_array(v_item || jsonb_build_object('unitPrice', 135000));
+  end loop;
+
+  update public.orders
+  set promo_code = v_code,
+      tier_id = 'war-ticket',
+      tier_name = 'Early Bird I',
+      unit_price = 135000,
+      subtotal = 135000,
+      total_amount = 135000,
+      participants = v_new_pax,
       updated_at = p_now
   where order_id = v_ord.order_id
   returning * into v_ord;
@@ -867,6 +1015,9 @@ begin
   end if;
   if v_ord.payment_status in ('REJECTED', 'CANCELLED') then
     return jsonb_build_object('status', 'INVALID_STATE');
+  end if;
+  if coalesce(v_ord.is_giveaway, false) or coalesce(trim(v_ord.promo_code), '') <> '' then
+    return jsonb_build_object('status', 'ALREADY_APPLIED', 'error', 'Pesanan ini sudah menggunakan kode voucher/promo.');
   end if;
   if coalesce(v_ord.funrun_qty, 0) <> 1 or coalesce(v_ord.kiddash_qty, 0) <> 0 or coalesce(v_ord.quantity, 0) <> 1 then
     return jsonb_build_object('status', 'INVALID_TICKET_ELIGIBILITY');
@@ -1164,6 +1315,21 @@ begin
 
   if v_ord.payment_status in ('REJECTED', 'CANCELLED') then
     return jsonb_build_object('status', v_ord.payment_status, 'order', to_jsonb(v_ord));
+  end if;
+
+  if coalesce(trim(v_ord.promo_code), '') <> '' then
+    if exists (
+      select 1
+      from public.orders
+      where order_id <> v_ord.order_id
+        and upper(coalesce(promo_code, '')) = upper(trim(v_ord.promo_code))
+        and (
+          payment_status in ('WAITING_VERIFICATION', 'PAID')
+          or (payment_status = 'PENDING_PROOF' and expires_at > p_now)
+        )
+    ) then
+      return jsonb_build_object('status', 'VOUCHER_ALREADY_USED');
+    end if;
   end if;
 
   select quota into v_fr_quota from public.race_categories where id = 'funrun';

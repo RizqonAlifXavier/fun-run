@@ -30,7 +30,12 @@ import {
 import QrisCode from '@/components/QrisCode.vue'
 import VerifiedQrisCard from '@/components/VerifiedQrisCard.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
-import { ADULT_JERSEY_CHART, DEFAULT_EVENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'
+import {
+  ADULT_JERSEY_CHART,
+  DEFAULT_EVENT_INFO,
+  EARLY_BIRD_1_VOUCHER_PROGRAM,
+  KIDS_JERSEY_CHART,
+} from '@/data/defaultConfig'
 import { buildETicketEmailHtml } from '@/services/emailTicketService'
 import { MAX_TICKETS_PER_ORDER, useFunrunStore } from '@/stores/funrunStore'
 import type {
@@ -57,7 +62,9 @@ import {
   getNormalPrice,
   getPublicWaveQuotaDisplay,
   isAdditionalTierVisible,
+  isOfficialEb1VoucherCode,
   isWaveQuotaExhausted,
+  normalizeEb1VoucherCode,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
 } from '@/utils/pricing'
@@ -307,6 +314,11 @@ const isProofLockedForOrder = computed(() => {
 })
 const giveawayCodeInput = ref('')
 const giveawayError = ref('')
+const voucherCodeInput = ref('')
+const appliedVoucherCode = ref('')
+const voucherError = ref('')
+const voucherNotice = ref('')
+const isCheckingVoucher = ref(false)
 
 // E-Ticket Email Preview & Resend Controls (Step 2 PAID)
 const showEmailPreview = ref(false)
@@ -342,11 +354,30 @@ function categoryDisplayQuota(catId: RaceCategoryId) {
   )
 }
 
+const hasAppliedEb1Voucher = computed(
+  () => Boolean(appliedVoucherCode.value) && ticketCounts.funrun === 1 && ticketCounts.kiddash === 0,
+)
+
 const subtotal = computed(() => {
+  if (hasAppliedEb1Voucher.value) {
+    return EARLY_BIRD_1_VOUCHER_PROGRAM.price
+  }
   const frPrice = getCategoryPrice(activeTier.value, 'funrun') * ticketCounts.funrun
   const kdPrice = getCategoryPrice(activeTier.value, 'kiddash') * ticketCounts.kiddash
   return frPrice + kdPrice
 })
+
+watch(
+  () => `${ticketCounts.funrun}:${ticketCounts.kiddash}`,
+  () => {
+    if (appliedVoucherCode.value && (ticketCounts.funrun !== 1 || ticketCounts.kiddash !== 0)) {
+      appliedVoucherCode.value = ''
+      voucherNotice.value = ''
+      voucherError.value =
+        'Voucher Early Bird I dilepas karena voucher hanya berlaku untuk pemesanan 1 tiket Umum 5K.'
+    }
+  },
+)
 
 const bookingCategorySummary = computed(() => {
   const parts: string[] = []
@@ -733,6 +764,7 @@ async function submitAndLockSeats(): Promise<void> {
       idempotencyKey: checkoutIdempotencyKey.value,
       expectedTierId: activeTier.value.id,
       expectedTotalAmount: subtotal.value,
+      promoCode: hasAppliedEb1Voucher.value ? appliedVoucherCode.value : undefined,
     })
 
     activeOrderId.value = result.order.orderId
@@ -866,22 +898,61 @@ async function submitProofUpload(): Promise<void> {
   }
 }
 
+async function applyStep1Voucher(): Promise<void> {
+  if (isCheckingVoucher.value) return
+  voucherError.value = ''
+  voucherNotice.value = ''
+  if (ticketCounts.funrun !== 1 || ticketCounts.kiddash !== 0) {
+    appliedVoucherCode.value = ''
+    voucherError.value =
+      'Voucher Early Bird I (Rp 135.000) hanya berlaku untuk pemesanan 1 tiket Umum 5K.'
+    return
+  }
+  isCheckingVoucher.value = true
+  try {
+    const res = await store.checkEb1VoucherCode(voucherCodeInput.value)
+    if (res.ok && res.promoCode) {
+      appliedVoucherCode.value = res.promoCode
+      voucherCodeInput.value = res.promoCode
+      voucherNotice.value = res.message
+    } else {
+      appliedVoucherCode.value = ''
+      voucherError.value = res.message
+    }
+  } finally {
+    isCheckingVoucher.value = false
+  }
+}
+
+function removeStep1Voucher(): void {
+  appliedVoucherCode.value = ''
+  voucherNotice.value = ''
+  voucherError.value = ''
+}
+
 async function submitGiveawayClaim(): Promise<void> {
   const ord = createdOrder.value
   if (!ord || store.isUploadingProof.value) return
   const cleanCode = giveawayCodeInput.value.trim().toUpperCase()
   if (!cleanCode) {
-    giveawayError.value = 'Masukkan kode referal terlebih dahulu.'
+    giveawayError.value = 'Masukkan kode voucher atau referal terlebih dahulu.'
     return
   }
 
   giveawayError.value = ''
-  const res = await store.claimGiveawayCode({
-    orderId: ord.orderId,
-    bookingCode: ord.bookingCode,
-    promoCode: cleanCode,
-    senderName: buyerContact.fullName || ord.buyer.fullName,
-  })
+  const isVoucherAttempt = isOfficialEb1VoucherCode(cleanCode) || cleanCode.startsWith('EB1')
+  const res = isVoucherAttempt
+    ? await store.applyEb1VoucherToOrder({
+        orderId: ord.orderId,
+        bookingCode: ord.bookingCode,
+        promoCode: normalizeEb1VoucherCode(cleanCode),
+      })
+    : await store.claimGiveawayCode({
+        orderId: ord.orderId,
+        bookingCode: ord.bookingCode,
+        promoCode: cleanCode,
+        senderName: buyerContact.fullName || ord.buyer.fullName,
+      })
 
   if (!res.ok) {
     giveawayError.value = res.message
@@ -1081,6 +1152,10 @@ function startNewOrder(preferredCategory?: RaceCategoryId): void {
   proofError.value = ''
   giveawayCodeInput.value = ''
   giveawayError.value = ''
+  voucherCodeInput.value = ''
+  appliedVoucherCode.value = ''
+  voucherError.value = ''
+  voucherNotice.value = ''
   clearProofSelection()
   proofSenderName.value = ''
   proofNote.value = ''
@@ -1236,7 +1311,8 @@ async function submitWaitlist(): Promise<void> {
                 <h2>Selesaikan Pembayaran via QRIS</h2>
                 <p class="field-hint">
                   Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &middot;
-                  {{ createdOrder.participants.length }} tiket ({{ createdOrder.categoryName }})
+                  {{ createdOrder.participants.length }} tiket ({{ createdOrder.categoryName }} &middot;
+                  <strong>{{ createdOrder.tierName }}</strong>)
                 </p>
               </div>
               <div class="expiry-box">
@@ -1365,13 +1441,21 @@ async function submitWaitlist(): Promise<void> {
             </template>
 
             <template v-else>
-              <div class="giveaway-claim-box">
+              <div
+                v-if="createdOrder.promoCode && !createdOrder.isGiveaway"
+                class="voucher-applied-banner"
+              >
+                <span class="badge badge-lime">Voucher {{ createdOrder.promoCode }} · {{ createdOrder.tierName }} Aktif</span>
+                <p class="field-hint">
+                  Harga otomatis dipotong ke <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong> (tarif <strong>{{ createdOrder.tierName }}</strong>). Silakan transfer pas sesuai nominal di atas via QRIS lalu unggah bukti bayar.
+                </p>
+              </div>
+              <div v-else class="giveaway-claim-box">
                 <div class="giveaway-claim-head">
-                  <span class="badge badge-lime">Kode Referal Khusus &middot; Gratis</span>
+                  <span class="badge badge-lime">Kode Voucher Early Bird I / Referal</span>
                 </div>
                 <p class="field-hint">
-                  Punya kode referal panitia untuk 1 tiket Umum 5K? Masukkan kode referal pada
-                  kolom di bawah untuk klaim Rp 0 tanpa unggah bukti transfer:
+                  Punya kode <strong>Voucher Early Bird I (Rp 135.000)</strong> atau kode referal panitia untuk 1 tiket Umum 5K? Masukkan di sini untuk otomatis memotong total bayar ke <strong>Rp 135.000</strong>:
                 </p>
                 <div class="giveaway-input-row">
                   <input
@@ -1379,7 +1463,7 @@ async function submitWaitlist(): Promise<void> {
                     type="text"
                     class="input mono"
                     maxlength="24"
-                    placeholder="Masukkan kode referal"
+                    placeholder="Contoh: EB1-XXXX"
                     @keyup.enter="submitGiveawayClaim"
                   />
                   <button
@@ -1388,7 +1472,7 @@ async function submitWaitlist(): Promise<void> {
                     :disabled="store.isUploadingProof.value || !giveawayCodeInput.trim()"
                     @click="submitGiveawayClaim"
                   >
-                    {{ store.isUploadingProof.value ? 'Memproses...' : 'Gunakan Kode' }}
+                    {{ store.isUploadingProof.value ? 'Memproses...' : 'Pakai Voucher' }}
                   </button>
                 </div>
                 <p v-if="giveawayError" class="field-error">{{ giveawayError }}</p>
@@ -2943,6 +3027,55 @@ async function submitWaitlist(): Promise<void> {
               </div>
             </div>
 
+            <!-- VOUCHER EARLY BIRD I (1x PAKAI PER ORANG = RP 135.000) -->
+            <div class="card voucher-step1-card">
+              <div class="voucher-step1-head">
+                <div class="voucher-step1-title">
+                  <Ticket :size="16" />
+                  <strong>Punya Kode Voucher Early Bird I (Rp 135.000)?</strong>
+                </div>
+                <span class="badge badge-lime">1x Pakai · Umum 5K</span>
+              </div>
+              <p class="field-hint">
+                Khusus pemegang voucher: masukkan kode voucher Anda sebelum lanjut ke pembayaran untuk mendapatkan tarif Early Bird I seharga <strong>Rp 135.000</strong> (berlaku untuk 1 tiket Umum 5K).
+              </p>
+
+              <div v-if="hasAppliedEb1Voucher" class="voucher-applied-pill">
+                <div>
+                  <span class="badge badge-success">
+                    <Check :size="14" /> Voucher {{ appliedVoucherCode }} Aktif
+                  </span>
+                  <span class="field-hint">
+                    Harga disesuaikan menjadi <strong class="mono">{{ formatIDR(EARLY_BIRD_1_VOUCHER_PROGRAM.price) }}</strong>
+                  </span>
+                </div>
+                <button type="button" class="btn btn-outline btn-sm" @click="removeStep1Voucher">
+                  Lepas Voucher
+                </button>
+              </div>
+
+              <div v-else class="giveaway-input-row">
+                <input
+                  v-model="voucherCodeInput"
+                  type="text"
+                  class="input mono"
+                  maxlength="24"
+                  placeholder="Masukkan kode voucher (mis. EB1-XXXX)"
+                  @keyup.enter="applyStep1Voucher"
+                />
+                <button
+                  type="button"
+                  class="btn btn-lime btn-sm"
+                  :disabled="isCheckingVoucher || !voucherCodeInput.trim()"
+                  @click="applyStep1Voucher"
+                >
+                  {{ isCheckingVoucher ? 'Memeriksa...' : 'Pakai Voucher' }}
+                </button>
+              </div>
+              <p v-if="voucherError" class="field-error">{{ voucherError }}</p>
+              <p v-else-if="voucherNotice && !hasAppliedEb1Voucher" class="field-hint">{{ voucherNotice }}</p>
+            </div>
+
             <!-- WAIVER & INSTANT SEAT-LOCK CTA -->
             <div class="card waiver-submit-card">
               <div class="waiver-snk-panel">
@@ -3056,7 +3189,13 @@ async function submitWaitlist(): Promise<void> {
                       </small>
                     </div>
                     <span class="mono manifest-price">
-                      {{ formatIDR(getCategoryPrice(activeTier, p.categoryId ?? 'funrun')) }}
+                      <template v-if="hasAppliedEb1Voucher">
+                        <s class="strike-inline">{{ formatIDR(getCategoryPrice(activeTier, p.categoryId ?? 'funrun')) }}</s>
+                        {{ formatIDR(EARLY_BIRD_1_VOUCHER_PROGRAM.price) }}
+                      </template>
+                      <template v-else>
+                        {{ formatIDR(getCategoryPrice(activeTier, p.categoryId ?? 'funrun')) }}
+                      </template>
                     </span>
                   </div>
                 </div>
@@ -3065,7 +3204,10 @@ async function submitWaitlist(): Promise<void> {
 
                 <div class="ps-row">
                   <span>Gelombang Tarif</span>
-                  <span class="badge badge-coral">{{ activeTier.tag }}</span>
+                  <span v-if="hasAppliedEb1Voucher" class="badge badge-lime">
+                    VOUCHER {{ appliedVoucherCode }} (EB I)
+                  </span>
+                  <span v-else class="badge badge-coral">{{ activeTier.tag }}</span>
                 </div>
                 <div class="ps-row">
                   <span>Biaya Admin</span>
@@ -4803,6 +4945,59 @@ async function submitWaitlist(): Promise<void> {
   border-radius: 6px;
 }
 
+.voucher-step1-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.voucher-step1-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-step1-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #064e3b;
+}
+
+.voucher-applied-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #86efac;
+}
+
+.voucher-applied-pill > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-applied-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
 .bt-info-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -4907,7 +5102,60 @@ async function submitWaitlist(): Promise<void> {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .bt-info-grid {
+  .voucher-step1-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.voucher-step1-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-step1-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #064e3b;
+}
+
+.voucher-applied-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #86efac;
+}
+
+.voucher-applied-pill > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-applied-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bt-info-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
@@ -5083,7 +5331,60 @@ async function submitWaitlist(): Promise<void> {
     height: 420px;
   }
 
-  .bt-info-grid {
+  .voucher-step1-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-color: #86efac;
+  background: #f0fdf4;
+}
+
+.voucher-step1-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-step1-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: #064e3b;
+}
+
+.voucher-applied-pill {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #ffffff;
+  border: 1px solid #86efac;
+}
+
+.voucher-applied-pill > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.voucher-applied-banner {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #ecfdf5;
+  border: 1px solid #86efac;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bt-info-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 }

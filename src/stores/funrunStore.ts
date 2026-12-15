@@ -4,6 +4,7 @@ import {
   DEFAULT_CATEGORIES,
   DEFAULT_EVENT_INFO,
   DEFAULT_PAYMENT_INFO,
+  EARLY_BIRD_1_VOUCHER_PROGRAM,
   GIVEAWAY_PROGRAM,
   OFFICIAL_QRIS_IMAGE_URL,
   OFFICIAL_QRIS_MERCHANT,
@@ -32,6 +33,7 @@ import type {
   RegistrationOrder,
   SalesMode,
   ScheduleControlMode,
+  VoucherPublicInfo,
   WaitlistBroadcast,
   WaitlistEntry,
 } from '@/types/funrun'
@@ -172,6 +174,13 @@ const giveaway = ref<GiveawayPublicInfo>({
   remainingSlots: GIVEAWAY_PROGRAM.totalSlots,
   activeFrom: GIVEAWAY_PROGRAM.activeFrom,
   activeUntil: GIVEAWAY_PROGRAM.activeUntil,
+})
+const voucherProgram = ref<VoucherPublicInfo>({
+  label: EARLY_BIRD_1_VOUCHER_PROGRAM.label,
+  price: EARLY_BIRD_1_VOUCHER_PROGRAM.price,
+  totalSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
+  usedSlots: 0,
+  remainingSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
 })
 const salesMode = ref<SalesMode>('auto')
 const paymentInfo = ref<PaymentInfoConfig>({ ...DEFAULT_PAYMENT_INFO })
@@ -461,6 +470,7 @@ async function refreshPublicState(): Promise<void> {
       tiers?: PricingTier[]
       categories?: ServerCategorySummary[]
       giveaway?: GiveawayPublicInfo
+      voucherProgram?: VoucherPublicInfo
       paymentInfo?: PaymentInfoConfig
     }
     if (res.ok && data.ok) {
@@ -474,6 +484,7 @@ async function refreshPublicState(): Promise<void> {
       if (Array.isArray(data.tiers) && data.tiers.length > 0) tiers.value = data.tiers
       if (Array.isArray(data.categories)) mergeServerCategories(data.categories)
       if (data.giveaway) giveaway.value = { ...giveaway.value, ...data.giveaway }
+      if (data.voucherProgram) voucherProgram.value = { ...voucherProgram.value, ...data.voucherProgram }
       if (data.paymentInfo) applyLockedPaymentInfo(data.paymentInfo)
     }
   } catch {
@@ -545,6 +556,7 @@ async function checkoutAndLockSeats(params: {
   idempotencyKey: string
   expectedTierId?: string
   expectedTotalAmount?: number
+  promoCode?: string
 }): Promise<CreateOrderResult> {
   if (!params.waiverAccepted) {
     throw new Error('Pernyataan kesehatan dan ketentuan peserta wajib disetujui.')
@@ -564,6 +576,7 @@ async function checkoutAndLockSeats(params: {
         preferredMethod: 'qris_statis',
         expectedTierId: params.expectedTierId,
         expectedTotalAmount: params.expectedTotalAmount,
+        promoCode: params.promoCode ? sanitizeText(params.promoCode, 24).toUpperCase() : undefined,
         buyer: {
           fullName: sanitizeText(params.buyer.fullName, 80),
           email: sanitizeEmail(params.buyer.email),
@@ -658,6 +671,93 @@ async function uploadOrderPaymentProof(params: {
     return {
       ok: false,
       message: err instanceof Error ? err.message : 'Koneksi terputus saat mengunggah bukti.',
+    }
+  } finally {
+    isUploadingProof.value = false
+  }
+}
+
+async function checkEb1VoucherCode(promoCode: string): Promise<{
+  ok: boolean
+  promoCode?: string
+  price?: number
+  label?: string
+  message: string
+}> {
+  const clean = sanitizeText(promoCode, 24).toUpperCase()
+  if (!clean) {
+    return { ok: false, message: 'Masukkan kode voucher terlebih dahulu.' }
+  }
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'check_voucher', promoCode: clean }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      promoCode?: string
+      price?: number
+      label?: string
+      error?: string
+    }
+    if (res.ok && data.ok && data.promoCode) {
+      return {
+        ok: true,
+        promoCode: data.promoCode,
+        price: data.price ?? EARLY_BIRD_1_VOUCHER_PROGRAM.price,
+        label: data.label ?? EARLY_BIRD_1_VOUCHER_PROGRAM.label,
+        message: `Voucher ${data.promoCode} aktif! Harga tiket menjadi Rp ${(data.price ?? EARLY_BIRD_1_VOUCHER_PROGRAM.price).toLocaleString('id-ID')}.`,
+      }
+    }
+    return { ok: false, message: data.error || 'Kode voucher tidak valid atau sudah digunakan.' }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Gagal memeriksa kode voucher ke server.',
+    }
+  }
+}
+
+async function applyEb1VoucherToOrder(params: {
+  orderId: string
+  bookingCode: string
+  promoCode: string
+}): Promise<{ ok: boolean; order?: RegistrationOrder; message: string }> {
+  isUploadingProof.value = true
+  try {
+    const res = await apiFetch('/api/tickets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'apply_voucher',
+        orderId: params.orderId,
+        bookingCode: params.bookingCode,
+        promoCode: sanitizeText(params.promoCode, 24).toUpperCase(),
+      }),
+    })
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean
+      order?: RegistrationOrder
+      error?: string
+    }
+    await refreshPublicState()
+    if (res.ok && data.ok && data.order) {
+      saveActiveOrder(data.order)
+      return {
+        ok: true,
+        order: data.order,
+        message: `Voucher ${data.order.promoCode} aktif! Silakan bayar pas Rp ${data.order.totalAmount.toLocaleString('id-ID')} via QRIS lalu unggah bukti transfer.`,
+      }
+    }
+    return {
+      ok: false,
+      message: data.error || 'Gagal menerapkan kode voucher pada pesanan ini.',
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      message: err instanceof Error ? err.message : 'Koneksi terputus saat menerapkan kode voucher.',
     }
   } finally {
     isUploadingProof.value = false
@@ -1277,6 +1377,13 @@ async function resetDemoData(): Promise<void> {
     activeFrom: GIVEAWAY_PROGRAM.activeFrom,
     activeUntil: GIVEAWAY_PROGRAM.activeUntil,
   }
+  voucherProgram.value = {
+    label: EARLY_BIRD_1_VOUCHER_PROGRAM.label,
+    price: EARLY_BIRD_1_VOUCHER_PROGRAM.price,
+    totalSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
+    usedSlots: 0,
+    remainingSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
+  }
   salesMode.value = 'auto'
   orders.value = []
   waitlist.value = []
@@ -1431,6 +1538,7 @@ export function useFunrunStore() {
     categories,
     tiers,
     giveaway,
+    voucherProgram,
     paymentInfo,
     orders,
     salesMode,
@@ -1470,6 +1578,8 @@ export function useFunrunStore() {
     getActiveSessionOrder,
     canCancelHold,
     checkoutAndLockSeats,
+    checkEb1VoucherCode,
+    applyEb1VoucherToOrder,
     uploadOrderPaymentProof,
     claimGiveawayCode,
     cancelActiveHold,

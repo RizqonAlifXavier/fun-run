@@ -107,6 +107,16 @@ export async function handleTicketsPost(request, env = process.env) {
   const noStorage = await requirePersistentStorageOnVercel(store, env)
   if (noStorage) return noStorage
 
+  if (action === 'check_voucher') {
+    const limited = rateLimited('tickets-voucher-check', request, 25, 10 * 60 * 1000)
+    if (limited) return limited
+    const result = await store.checkEb1VoucherCode(body.promoCode)
+    if (result.ok) {
+      return json({ ok: true, promoCode: result.promoCode, price: result.price, label: result.label })
+    }
+    return json({ ok: false, code: result.code, error: result.error }, result.status)
+  }
+
   if (action === 'checkout') {
     const limited = rateLimited('tickets-checkout', request, 20, 10 * 60 * 1000)
     if (limited) return limited
@@ -116,6 +126,7 @@ export async function handleTicketsPost(request, env = process.env) {
       preferredMethod: body.preferredMethod,
       expectedTierId: body.expectedTierId,
       expectedTotalAmount: body.expectedTotalAmount,
+      promoCode: body.promoCode,
       buyer: body.buyer,
       participants: body.participants,
     })
@@ -137,6 +148,18 @@ export async function handleTicketsPost(request, env = process.env) {
       },
       result.status,
     )
+  }
+
+  if (action === 'apply_voucher') {
+    const limited = rateLimited('tickets-voucher-apply', request, 12, 10 * 60 * 1000)
+    if (limited) return limited
+    const result = await store.applyEb1VoucherToOrder({
+      orderId: body.orderId,
+      bookingCode: body.bookingCode,
+      promoCode: body.promoCode,
+    })
+    if (result.ok) return json({ ok: true, order: result.order })
+    return json({ ok: false, code: result.code, error: result.error }, result.status)
   }
 
   if (action === 'upload_proof') {
