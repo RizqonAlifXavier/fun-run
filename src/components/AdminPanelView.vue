@@ -728,7 +728,7 @@ function copyAllAvailableVouchers(): void {
     .filter((r) => r.status === 'AVAILABLE')
     .map((r, i) => `${i + 1}. ${r.code}`)
   if (availableCodes.length === 0) {
-    showNotice('Semua 10 kode voucher sudah terpakai atau sedang dikunci.', true)
+    showNotice(`Semua ${EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots} kode voucher sudah terpakai atau sedang dikunci.`, true)
     return
   }
   const text = [
@@ -2130,16 +2130,16 @@ function downloadCsv(): void {
         </div>
       </section>
 
-      <!-- TAB 4: VOUCHER EARLY BIRD I (10 KODE @ Rp 135.000) -->
+      <!-- TAB 4: VOUCHER EARLY BIRD I (13 KODE @ Rp 135.000) -->
       <section v-else-if="activeTab === 'vouchers'" class="tab-content">
         <div class="card voucher-admin-hero">
           <div class="voucher-admin-head">
             <div>
               <span class="badge badge-lime">
                 <Ticket :size="13" />
-                Kuota Khusus 10 Orang · Early Bird I (Rp 135.000)
+                Kuota Khusus {{ EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots }} Orang · Early Bird I (Rp 135.000)
               </span>
-              <h3>Daftar 10 Kode Voucher Early Bird I</h3>
+              <h3>Daftar {{ EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots }} Kode Voucher Early Bird I</h3>
               <p class="field-hint">
                 Bagikan <strong>1 kode unik</strong> kepada <strong>1 peserta</strong> untuk membeli
                 <strong>1 tiket Umum 5K</strong> seharga <strong>{{ formatIDR(EARLY_BIRD_1_VOUCHER_PROGRAM.price) }}</strong>.

@@ -3986,12 +3986,16 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(sheet1Xml.includes('<v>535000</v>'), false)
   })
 
-  it('21. Enforces 10 single-use Early Bird I vouchers (Rp 135k), Step 1 & Step 2 redemption, expiry release, wave bypass, and dashboard isolation', async () => {
-    assert.equal(EARLY_BIRD_1_VOUCHER_PROGRAM.codes.length, 10)
-    assert.equal(new Set(EARLY_BIRD_1_VOUCHER_PROGRAM.codes).size, 10)
+  it('21. Enforces 13 single-use Early Bird I vouchers (Rp 135k), Step 1 & Step 2 redemption, expiry release, wave bypass, and dashboard isolation', async () => {
+    assert.equal(EARLY_BIRD_1_VOUCHER_PROGRAM.codes.length, 13)
+    assert.equal(new Set(EARLY_BIRD_1_VOUCHER_PROGRAM.codes).size, 13)
     assert.equal(EARLY_BIRD_1_VOUCHER_PROGRAM.price, 135_000)
     assert.equal(normalizeEb1VoucherCode(' eb17k4m '), 'EB1-7K4M')
+    assert.equal(normalizeEb1VoucherCode(' eb15t3g '), 'EB1-5T3G')
     assert.equal(isOfficialEb1VoucherCode('eb17k4m'), true)
+    assert.equal(isOfficialEb1VoucherCode('EB1-5T3G'), true)
+    assert.equal(isOfficialEb1VoucherCode('EB1-7B9P'), true)
+    assert.equal(isOfficialEb1VoucherCode('EB1-4X6J'), true)
     assert.equal(isOfficialEb1VoucherCode('EB1-0001'), false)
 
     const t0 = Date.parse('2026-12-15T10:00:00+07:00')
@@ -4015,9 +4019,9 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.deepEqual(pub0.voucherProgram, {
       label: EARLY_BIRD_1_VOUCHER_PROGRAM.label,
       price: 135_000,
-      totalSlots: 10,
+      totalSlots: 13,
       usedSlots: 0,
-      remainingSlots: 10,
+      remainingSlots: 13,
     })
     assert.equal('codes' in pub0.voucherProgram, false)
 
@@ -4214,7 +4218,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     // 7) Wave summary & public state fold redeemed EB1 vouchers directly into Early Bird I (war-ticket)
     const pubEnd = await store.getPublicState(tExpired + 45_000)
     assert.equal(pubEnd.voucherProgram.usedSlots, 3)
-    assert.equal(pubEnd.voucherProgram.remainingSlots, 7)
+    assert.equal(pubEnd.voucherProgram.remainingSlots, 10)
     const eb1PublicTier = pubEnd.tiers.find((t) => t.id === 'war-ticket')!
     assert.equal(eb1PublicTier.waveConfirmedCount, 1)
     assert.equal(eb1PublicTier.waveReservedCount, 2)

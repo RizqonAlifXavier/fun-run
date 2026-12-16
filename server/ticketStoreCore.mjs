@@ -26,7 +26,7 @@ export const GIVEAWAY_SERVER_CONFIG = {
 export const EARLY_BIRD_1_VOUCHER_SERVER_CONFIG = {
   label: 'Voucher Early Bird I (Rp 135.000)',
   price: 135000,
-  totalSlots: 10,
+  totalSlots: 13,
   codes: [
     'EB1-7K4M',
     'EB1-9P2X',
@@ -38,6 +38,9 @@ export const EARLY_BIRD_1_VOUCHER_SERVER_CONFIG = {
     'EB1-4F7Z',
     'EB1-9W5N',
     'EB1-2M8K',
+    'EB1-5T3G',
+    'EB1-7B9P',
+    'EB1-4X6J',
   ],
 }
 

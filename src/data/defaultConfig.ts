@@ -110,13 +110,13 @@ export const GIVEAWAY_PROGRAM = {
 }
 
 /**
- * 10 single-use Early Bird I vouchers (1 voucher = 1 buyer = 1 tiket Umum 5K @ Rp 135.000).
+ * 13 single-use Early Bird I vouchers (1 voucher = 1 buyer = 1 tiket Umum 5K @ Rp 135.000).
  * Non-sequential codes prevent guessing by holders of another code.
  */
 export const EARLY_BIRD_1_VOUCHER_PROGRAM = {
   label: 'Voucher Early Bird I (Rp 135.000)',
   price: 135_000,
-  totalSlots: 10,
+  totalSlots: 13,
   codes: [
     'EB1-7K4M',
     'EB1-9P2X',
@@ -128,6 +128,9 @@ export const EARLY_BIRD_1_VOUCHER_PROGRAM = {
     'EB1-4F7Z',
     'EB1-9W5N',
     'EB1-2M8K',
+    'EB1-5T3G',
+    'EB1-7B9P',
+    'EB1-4X6J',
   ] as readonly string[],
 }
 
