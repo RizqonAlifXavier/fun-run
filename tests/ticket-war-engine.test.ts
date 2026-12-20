@@ -865,7 +865,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(schemaSql.includes('PAYMENT_ID_MISMATCH'), true)
     assert.equal(schemaSql.includes('file_size_limit = 524288'), true)
     assert.equal(schemaSql.includes('idx_orders_active_stats'), true)
-    assert.equal(schemaSql.includes('delete from public.orders'), true)
+    assert.equal(schemaSql.includes('delete from public.orders'), false)
     const getPubStart = schemaSql.indexOf('create or replace function public.get_public_ticket_state')
     const getPubEnd = schemaSql.indexOf('$$;', getPubStart)
     const getPubBody = schemaSql.slice(getPubStart, getPubEnd)

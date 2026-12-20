@@ -151,12 +151,8 @@ begin
     and expires_at <= p_now;
   get diagnostics v_count = row_count;
 
-  -- Bersihkan baris hold kadaluwarsa/batal yang tidak memiliki bukti bayar setelah > 24 jam agar DB tetap ringan
-  delete from public.orders
-  where payment_status in ('EXPIRED', 'CANCELLED')
-    and coalesce(proof_storage_path, '') = ''
-    and updated_at < p_now - interval '24 hours';
-
+  -- Pesanan EXPIRED/CANCELLED tanpa bukti bayar tetap disimpan permanen agar pembeli atau Admin
+  -- masih dapat memulihkan bukti pembayaran susulan kapan saja (kuota tetap dilepas sejak EXPIRED).
   return v_count;
 end;
 $$;
