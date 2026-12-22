@@ -985,7 +985,7 @@ const jerseyChartBars = computed(() => {
   }))
 })
 
-async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promise<void> {
+async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata' | 'daily'): Promise<void> {
   if (isExportingExcel.value) return
   isExportingExcel.value = true
   excelProgressLabel.value = 'Menyiapkan Excel...'
@@ -996,11 +996,13 @@ async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promi
         total > 0 ? `Memuat Bukti (${done}/${total})...` : 'Menyusun File Excel...'
     }
     const bytes =
-      kind === 'biodata'
-        ? store.exportParticipantsXlsx()
-        : kind === 'payments'
-          ? await store.exportPaymentsWithProofsXlsx(updateProgress)
-          : await store.exportFullWorkbookWithProofsXlsx(updateProgress)
+      kind === 'daily'
+        ? store.exportDailyRecapXlsx(purchaseDateFilter.value || undefined)
+        : kind === 'biodata'
+          ? store.exportParticipantsXlsx()
+          : kind === 'payments'
+            ? await store.exportPaymentsWithProofsXlsx(updateProgress)
+            : await store.exportFullWorkbookWithProofsXlsx(updateProgress)
     const arrayBuf = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
     const blob = new Blob([arrayBuf], {
       type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -1009,17 +1011,19 @@ async function downloadExcelReport(kind: 'full' | 'payments' | 'biodata'): Promi
     const link = document.createElement('a')
     const dateSlug = new Date().toISOString().slice(0, 10)
     const fileLabel =
-      kind === 'biodata'
-        ? `biodata-peserta-jtown-${dateSlug}.xlsx`
-        : kind === 'payments'
-          ? `rekap-bukti-nominal-jtown-${dateSlug}.xlsx`
-          : `laporan-lengkap-jtown-${dateSlug}.xlsx`
+      kind === 'daily'
+        ? `rekap-harian-jtown-${purchaseDateFilter.value || dateSlug}.xlsx`
+        : kind === 'biodata'
+          ? `biodata-peserta-jtown-${dateSlug}.xlsx`
+          : kind === 'payments'
+            ? `rekap-bukti-nominal-jtown-${dateSlug}.xlsx`
+            : `laporan-lengkap-jtown-${dateSlug}.xlsx`
     link.href = url
     link.download = fileLabel
     link.click()
     URL.revokeObjectURL(url)
     showNotice(
-      kind === 'biodata'
+      kind === 'daily' || kind === 'biodata'
         ? `Berhasil mengunduh ${fileLabel} dari database terbaru.`
         : `Berhasil mengunduh ${fileLabel} beserta foto bukti pembayaran.`,
     )
@@ -1443,6 +1447,23 @@ function downloadCsv(): void {
                 @click="purchaseDateFilter = ''"
               >
                 Semua Tanggal
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="isExportingExcel || dailyRecapFilteredRows.length === 0"
+                @click="downloadExcelReport('daily')"
+              >
+                <FileSpreadsheet :size="14" />
+                <span>
+                  {{
+                    isExportingExcel
+                      ? 'Menyiapkan Excel...'
+                      : purchaseDateFilter
+                        ? `Download Excel (${purchaseDateFilter})`
+                        : 'Download Excel Harian (.XLSX)'
+                  }}
+                </span>
               </button>
             </div>
           </div>
@@ -2197,6 +2218,23 @@ function downloadCsv(): void {
                 @click="purchaseDateFilter = ''"
               >
                 Semua Tanggal
+              </button>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="isExportingExcel || dailyRecapFilteredRows.length === 0"
+                @click="downloadExcelReport('daily')"
+              >
+                <FileSpreadsheet :size="14" />
+                <span>
+                  {{
+                    isExportingExcel
+                      ? 'Menyiapkan Excel...'
+                      : purchaseDateFilter
+                        ? `Download Excel (${purchaseDateFilter})`
+                        : 'Download Excel Harian (.XLSX)'
+                  }}
+                </span>
               </button>
             </div>
           </div>

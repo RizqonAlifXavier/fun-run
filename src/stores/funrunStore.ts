@@ -11,6 +11,7 @@ import {
   OFFICIAL_QRIS_SHA256,
 } from '@/data/defaultConfig'
 import {
+  exportDailyPurchaseRecapXlsx,
   exportFullReportXlsx,
   exportParticipantsBiodataXlsx,
   exportPaymentsRecapXlsx,
@@ -1601,6 +1602,8 @@ export function useFunrunStore() {
       exportFullReportXlsx(orders.value, categories.value, tiers.value),
     exportFullWorkbookWithProofsXlsx,
     exportParticipantsXlsx: () => exportParticipantsBiodataXlsx(orders.value),
+    exportDailyRecapXlsx: (filterDateKey?: string) =>
+      exportDailyPurchaseRecapXlsx(orders.value, tiers.value, filterDateKey),
     exportPaymentsXlsx: () => exportPaymentsRecapXlsx(orders.value),
     exportPaymentsWithProofsXlsx,
   }

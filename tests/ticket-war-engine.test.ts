@@ -29,6 +29,7 @@ import { createDefaultTiers, DEFAULT_CATEGORIES, EARLY_BIRD_1_VOUCHER_PROGRAM } 
 import { setApiTransportForTests, stopStoreClock, useFunrunStore } from '@/stores/funrunStore'
 import {
   detectImageDimensions,
+  exportDailyPurchaseRecapXlsx,
   exportFullReportXlsx,
   exportParticipantsBiodataXlsx,
   exportPaymentsRecapXlsx,
@@ -4398,5 +4399,21 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(rows[1]!.paidKidDashTickets, 2)
     assert.equal(rows[1]!.paidAmount, 535_000)
     assert.equal(rows[1]!.closedTickets, 1)
+
+    // Daily recap Excel workbook (.xlsx) exports both summary sheet and itemized transactions (full & filtered date)
+    const dailyAllXlsx = exportDailyPurchaseRecapXlsx(orders, tiers)
+    const dailyAllXml = Buffer.from(dailyAllXlsx).toString('latin1')
+    assert.equal(dailyAllXml.slice(0, 2), 'PK')
+    assert.equal(dailyAllXml.includes('Rekap Per Tanggal'), true)
+    assert.equal(dailyAllXml.includes('Rincian Transaksi'), true)
+    assert.equal(dailyAllXml.includes('<v>535000</v>'), true)
+    assert.equal(dailyAllXml.includes('<v>175000</v>'), true)
+    assert.equal(dailyAllXml.includes('<v>710000</v>'), true) // Total PAID: 535k + 175k = 710k
+
+    const dailyDec19Xlsx = exportDailyPurchaseRecapXlsx(orders, tiers, '2026-12-19')
+    const dailyDec19Xml = Buffer.from(dailyDec19Xlsx).toString('latin1')
+    assert.equal(dailyDec19Xml.includes('2026-12-19'), true)
+    assert.equal(dailyDec19Xml.includes('JTR-D19P'), true)
+    assert.equal(dailyDec19Xml.includes('JTR-D20P'), false)
   })
 })

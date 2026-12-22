@@ -1,6 +1,12 @@
 import { ADULT_JERSEY_CHART, DEFAULT_PAYMENT_INFO, KIDS_JERSEY_CHART } from '@/data/defaultConfig'
 import type { JerseySize, PricingTier, RaceCategory, RegistrationOrder } from '@/types/funrun'
-import { formatDateTimeID, splitOrderCategoryStats, summarizeWaveAndCategorySales } from '@/utils/pricing'
+import {
+  formatDateTimeID,
+  getWibDateKey,
+  splitOrderCategoryStats,
+  summarizeDailyPurchaseStats,
+  summarizeWaveAndCategorySales,
+} from '@/utils/pricing'
 
 export interface ExcelCell {
   value: string | number
@@ -1168,4 +1174,224 @@ export function exportPaymentsRecapXlsx(
   proofImagesByOrderId?: ReadonlyMap<string, NormalizedExcelImage>,
 ): Uint8Array {
   return buildWorkbookXlsx([buildPaymentsRecapSheet(orders, proofImagesByOrderId)])
+}
+
+/**
+ * Generates a 2-sheet Excel workbook grouping incoming money and ticket counts by buyer purchase input date (WIB).
+ */
+export function exportDailyPurchaseRecapXlsx(
+  orders: RegistrationOrder[],
+  tiers: PricingTier[],
+  filterDateKey?: string,
+): Uint8Array {
+  const cleanFilter = String(filterDateKey ?? '').trim()
+  const allDays = summarizeDailyPurchaseStats(orders, tiers)
+  const dailyRows = cleanFilter ? allDays.filter((r) => r.dateKey === cleanFilter) : allDays
+
+  const summaryRows: ExcelCell[][] = [
+    [
+      {
+        value: 'REKAP UANG & TIKET MASUK PER TANGGAL INPUT PEMBELIAN USER (WIB)',
+        style: EXCEL_STYLE.SECTION_TITLE,
+      },
+      ...Array.from({ length: 14 }, () => ({ value: '', style: EXCEL_STYLE.SECTION_TITLE })),
+    ],
+    [
+      {
+        value: `Periode: ${cleanFilter ? `Khusus Tanggal ${cleanFilter}` : 'Semua Tanggal'} · Waktu Tarik: ${formatDateTimeID(new Date().toISOString())} WIB`,
+      },
+    ],
+    [],
+    [
+      { value: 'No', style: EXCEL_STYLE.HEADER },
+      { value: 'Tanggal Beli (WIB)', style: EXCEL_STYLE.HEADER },
+      { value: 'Kode Tanggal', style: EXCEL_STYLE.HEADER },
+      { value: 'Total Input Order', style: EXCEL_STYLE.HEADER },
+      { value: 'Total Input Tiket', style: EXCEL_STYLE.HEADER },
+      { value: 'Order Lunas (PAID)', style: EXCEL_STYLE.HEADER },
+      { value: 'Tiket Lunas Total', style: EXCEL_STYLE.HEADER },
+      { value: 'Umum 5K Lunas', style: EXCEL_STYLE.HEADER },
+      { value: 'Kids Dash 1K Lunas', style: EXCEL_STYLE.HEADER },
+      { value: 'Uang Lunas (Rp)', style: EXCEL_STYLE.HEADER },
+      { value: 'Tiket Antre Verifikasi', style: EXCEL_STYLE.HEADER },
+      { value: 'Uang Antre Verifikasi (Rp)', style: EXCEL_STYLE.HEADER },
+      { value: 'Total Potensi Masuk (Rp)', style: EXCEL_STYLE.HEADER },
+      { value: 'Hold 10 Menit (Tiket)', style: EXCEL_STYLE.HEADER },
+      { value: 'Ditolak / Expired / Batal (Tiket)', style: EXCEL_STYLE.HEADER },
+    ],
+  ]
+
+  const tot = {
+    totalOrders: 0,
+    totalTickets: 0,
+    paidOrders: 0,
+    paidTickets: 0,
+    paidFr: 0,
+    paidKd: 0,
+    paidAmt: 0,
+    waitTix: 0,
+    waitAmt: 0,
+    incAmt: 0,
+    holdTix: 0,
+    closedTix: 0,
+  }
+
+  dailyRows.forEach((r, idx) => {
+    tot.totalOrders += r.totalOrders
+    tot.totalTickets += r.totalTickets
+    tot.paidOrders += r.paidOrders
+    tot.paidTickets += r.paidTickets
+    tot.paidFr += r.paidFunrunTickets
+    tot.paidKd += r.paidKidDashTickets
+    tot.paidAmt += r.paidAmount
+    tot.waitTix += r.waitingTickets
+    tot.waitAmt += r.waitingAmount
+    tot.incAmt += r.incomingAmount
+    tot.holdTix += r.pendingHoldTickets
+    tot.closedTix += r.closedTickets
+
+    summaryRows.push([
+      { value: idx + 1, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.dateLabel },
+      { value: r.dateKey },
+      { value: r.totalOrders, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.totalTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.paidOrders, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.paidTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.paidFunrunTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.paidKidDashTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.paidAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: r.waitingTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.waitingAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: r.incomingAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: r.pendingHoldTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: r.closedTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+    ])
+  })
+
+  summaryRows.push([
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: `TOTAL (${dailyRows.length} HARI)`, style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: cleanFilter || 'SEMUA', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.totalOrders, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.totalTickets, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.paidOrders, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.paidTickets, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.paidFr, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.paidKd, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.paidAmt, type: 'number', style: EXCEL_STYLE.TOTAL_CURRENCY },
+    { value: tot.waitTix, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.waitAmt, type: 'number', style: EXCEL_STYLE.TOTAL_CURRENCY },
+    { value: tot.incAmt, type: 'number', style: EXCEL_STYLE.TOTAL_CURRENCY },
+    { value: tot.holdTix, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: tot.closedTix, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+  ])
+
+  const dailySummarySheet: ExcelSheetInput = {
+    name: 'Rekap Per Tanggal',
+    columns: [6, 18, 14, 16, 16, 16, 16, 16, 18, 22, 20, 24, 24, 16, 26],
+    freezeTopRow: false,
+    autoFilterLastCol: 0,
+    rows: summaryRows,
+  }
+
+  const tierMap = new Map(tiers.map((t) => [t.id, t]))
+  const matchedOrders = (cleanFilter
+    ? orders.filter((o) => getWibDateKey(o.createdAt) === cleanFilter)
+    : [...orders]
+  ).sort((a, b) => {
+    const dkA = getWibDateKey(a.createdAt)
+    const dkB = getWibDateKey(b.createdAt)
+    if (dkA !== dkB) return dkB.localeCompare(dkA)
+    return Date.parse(a.createdAt) - Date.parse(b.createdAt)
+  })
+
+  const detailRows: ExcelCell[][] = [
+    [
+      'No',
+      'Tanggal Beli (WIB)',
+      'Waktu Input (WIB)',
+      'Kode Booking',
+      'Nama Pemesan',
+      'No. WA',
+      'Gelombang',
+      'Tiket Umum 5K',
+      'Tiket Kids Dash 1K',
+      'Total Tiket',
+      'Nominal Tagihan (Rp)',
+      'Nominal Lunas (Rp)',
+      'Status Pembayaran',
+      'Nama Pengirim Bukti',
+      'Waktu Upload Bukti',
+      'Waktu Disetujui Admin',
+      'Kode Voucher / Promo',
+    ].map((h) => ({ value: h, style: EXCEL_STYLE.HEADER })),
+  ]
+
+  let sumFr = 0
+  let sumKd = 0
+  let sumQty = 0
+  let sumBill = 0
+  let sumPaid = 0
+
+  matchedOrders.forEach((ord, idx) => {
+    const split = splitOrderCategoryStats(ord, tierMap.get(ord.tierId))
+    const totalQty = split.funrunTickets + split.kidDashTickets || ord.participants.length
+    const paidVal = ord.payment.status === 'PAID' ? ord.totalAmount : 0
+    sumFr += split.funrunTickets
+    sumKd += split.kidDashTickets
+    sumQty += totalQty
+    sumBill += ord.totalAmount
+    sumPaid += paidVal
+
+    detailRows.push([
+      { value: idx + 1, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: getWibDateKey(ord.createdAt) || '-' },
+      { value: formatDateTimeID(ord.createdAt) },
+      { value: ord.bookingCode },
+      { value: ord.buyer.fullName },
+      { value: ord.buyer.phone },
+      { value: ord.tierName },
+      { value: split.funrunTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: split.kidDashTickets, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: totalQty, type: 'number', style: EXCEL_STYLE.INTEGER },
+      { value: ord.totalAmount, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: paidVal, type: 'number', style: EXCEL_STYLE.CURRENCY },
+      { value: paymentStatusLabel(ord.payment.status), style: statusStyleFor(ord.payment.status) },
+      { value: ord.payment.proofSenderName ?? '-' },
+      { value: ord.payment.proofUploadedAt ? formatDateTimeID(ord.payment.proofUploadedAt) : '-' },
+      { value: ord.payment.paidAt ? formatDateTimeID(ord.payment.paidAt) : '-' },
+      { value: ord.promoCode ?? '-' },
+    ])
+  })
+
+  detailRows.push([
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: 'TOTAL TRANSAKSI', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: `${matchedOrders.length} pesanan`, style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: sumFr, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: sumKd, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: sumQty, type: 'number', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: sumBill, type: 'number', style: EXCEL_STYLE.TOTAL_CURRENCY },
+    { value: sumPaid, type: 'number', style: EXCEL_STYLE.TOTAL_CURRENCY },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+    { value: '', style: EXCEL_STYLE.TOTAL_LABEL },
+  ])
+
+  const detailSheet: ExcelSheetInput = {
+    name: 'Rincian Transaksi',
+    columns: [6, 15, 22, 16, 26, 18, 16, 14, 16, 13, 22, 22, 24, 24, 22, 22, 16],
+    freezeTopRow: true,
+    autoFilterLastCol: 16,
+    rows: detailRows,
+  }
+
+  return buildWorkbookXlsx([dailySummarySheet, detailSheet])
 }
