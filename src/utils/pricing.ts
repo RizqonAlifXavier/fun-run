@@ -705,6 +705,134 @@ export function summarizeWaveAndCategorySales(
   return rows
 }
 
+export interface DailyPurchaseSummaryRow {
+  dateKey: string
+  dateLabel: string
+  shortLabel: string
+  totalOrders: number
+  totalTickets: number
+  paidOrders: number
+  paidTickets: number
+  paidFunrunTickets: number
+  paidKidDashTickets: number
+  paidAmount: number
+  waitingOrders: number
+  waitingTickets: number
+  waitingFunrunTickets: number
+  waitingKidDashTickets: number
+  waitingAmount: number
+  pendingHoldOrders: number
+  pendingHoldTickets: number
+  closedOrders: number
+  closedTickets: number
+  incomingTickets: number
+  incomingAmount: number
+}
+
+const wibDateKeyFmt = new Intl.DateTimeFormat('en-CA', {
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  timeZone: 'Asia/Jakarta',
+})
+
+const wibShortDateFmt = new Intl.DateTimeFormat('id-ID', {
+  day: '2-digit',
+  month: 'short',
+  timeZone: 'Asia/Jakarta',
+})
+
+const wibFullDateFmt = new Intl.DateTimeFormat('id-ID', {
+  day: '2-digit',
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'Asia/Jakarta',
+})
+
+/** Returns the calendar date string `YYYY-MM-DD` in Asia/Jakarta (WIB) for an ISO timestamp or ms epoch. */
+export function getWibDateKey(value: string | number | Date): string {
+  const d = value instanceof Date ? value : new Date(value)
+  if (Number.isNaN(d.getTime())) return ''
+  return wibDateKeyFmt.format(d)
+}
+
+/**
+ * Aggregates incoming money and ticket counts grouped by the buyer's purchase submission date (`createdAt` in WIB).
+ * Results are ordered newest date first (`dateKey` descending).
+ */
+export function summarizeDailyPurchaseStats(
+  orders: RegistrationOrder[],
+  tiers: PricingTier[],
+): DailyPurchaseSummaryRow[] {
+  const tierMap = new Map(tiers.map((t) => [t.id, t]))
+  const byDay = new Map<string, DailyPurchaseSummaryRow>()
+
+  for (const ord of orders) {
+    const d = new Date(ord.createdAt)
+    if (Number.isNaN(d.getTime())) continue
+    const dateKey = wibDateKeyFmt.format(d)
+    let row = byDay.get(dateKey)
+    if (!row) {
+      row = {
+        dateKey,
+        dateLabel: wibFullDateFmt.format(d),
+        shortLabel: wibShortDateFmt.format(d),
+        totalOrders: 0,
+        totalTickets: 0,
+        paidOrders: 0,
+        paidTickets: 0,
+        paidFunrunTickets: 0,
+        paidKidDashTickets: 0,
+        paidAmount: 0,
+        waitingOrders: 0,
+        waitingTickets: 0,
+        waitingFunrunTickets: 0,
+        waitingKidDashTickets: 0,
+        waitingAmount: 0,
+        pendingHoldOrders: 0,
+        pendingHoldTickets: 0,
+        closedOrders: 0,
+        closedTickets: 0,
+        incomingTickets: 0,
+        incomingAmount: 0,
+      }
+      byDay.set(dateKey, row)
+    }
+
+    const split = splitOrderCategoryStats(ord, tierMap.get(ord.tierId))
+    const ticketCount = split.funrunTickets + split.kidDashTickets || ord.participants.length
+    const amount = Math.max(0, Number(ord.totalAmount) || 0)
+
+    row.totalOrders += 1
+    row.totalTickets += ticketCount
+
+    if (ord.payment.status === 'PAID') {
+      row.paidOrders += 1
+      row.paidTickets += ticketCount
+      row.paidFunrunTickets += split.funrunTickets
+      row.paidKidDashTickets += split.kidDashTickets
+      row.paidAmount += amount
+    } else if (ord.payment.status === 'WAITING_VERIFICATION') {
+      row.waitingOrders += 1
+      row.waitingTickets += ticketCount
+      row.waitingFunrunTickets += split.funrunTickets
+      row.waitingKidDashTickets += split.kidDashTickets
+      row.waitingAmount += amount
+    } else if (ord.payment.status === 'PENDING_PROOF') {
+      row.pendingHoldOrders += 1
+      row.pendingHoldTickets += ticketCount
+    } else {
+      row.closedOrders += 1
+      row.closedTickets += ticketCount
+    }
+
+    row.incomingTickets = row.paidTickets + row.waitingTickets
+    row.incomingAmount = row.paidAmount + row.waitingAmount
+  }
+
+  return Array.from(byDay.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey))
+}
+
 export function escapeCsvCell(val: unknown): string {
   const str = sanitizeCsvValue(val)
   if (/[",\n\r]/.test(str)) {

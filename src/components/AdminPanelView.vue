@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   BarChart3,
+  Calendar,
   Check,
   Clock,
   Copy,
@@ -43,7 +44,9 @@ import {
   formatIDR,
   getTierControlMode,
   getTierStatus,
+  getWibDateKey,
   normalizeEb1VoucherCode,
+  summarizeDailyPurchaseStats,
   summarizeWaveAndCategorySales,
 } from '@/utils/pricing'
 
@@ -53,6 +56,8 @@ const orderStatusFilter = ref<'WAITING_VERIFICATION' | 'PENDING_PROOF' | 'PAID' 
   'WAITING_VERIFICATION',
 )
 const orderSearch = ref('')
+const orderDateFilter = ref('')
+const purchaseDateFilter = ref('')
 const participantSearch = ref('')
 const savedNotice = ref('')
 const errorNotice = ref('')
@@ -568,6 +573,8 @@ const filteredOrders = computed(() => {
     if (orderStatusFilter.value === 'PAID' && st !== 'PAID') return false
     if (orderStatusFilter.value === 'CLOSED' && st !== 'REJECTED' && st !== 'EXPIRED' && st !== 'CANCELLED')
       return false
+    if (orderDateFilter.value && getWibDateKey(ord.createdAt) !== orderDateFilter.value)
+      return false
 
     if (!q) return true
     const qDigits = q.replace(/\D/g, '')
@@ -742,6 +749,7 @@ function copyAllAvailableVouchers(): void {
 function openVoucherOrderCard(order: RegistrationOrder): void {
   activeTab.value = 'orders'
   orderStatusFilter.value = 'ALL'
+  orderDateFilter.value = ''
   orderSearch.value = order.bookingCode
 }
 
@@ -896,41 +904,74 @@ const waveRevenueChart = computed(() => {
   return summarizeWaveAndCategorySales(store.orders.value, store.tiers.value, kdCat?.quota ?? 150)
 })
 
-const dailyTrendChart = computed(() => {
-  const byDay = new Map<string, { label: string; sortKey: string; totalRev: number; paidRev: number; orderCount: number }>()
-  const fmt = new Intl.DateTimeFormat('id-ID', {
-    day: '2-digit',
-    month: 'short',
-    timeZone: 'Asia/Jakarta',
-  })
-  const keyFmt = new Intl.DateTimeFormat('en-CA', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    timeZone: 'Asia/Jakarta',
-  })
-  for (const ord of store.orders.value) {
-    const d = new Date(ord.createdAt)
-    if (Number.isNaN(d.getTime())) continue
-    const sortKey = keyFmt.format(d)
-    const label = fmt.format(d)
-    const cur = byDay.get(sortKey) ?? { label, sortKey, totalRev: 0, paidRev: 0, orderCount: 0 }
-    if (ord.payment.status === 'PAID' || ord.payment.status === 'WAITING_VERIFICATION') {
-      cur.totalRev += ord.totalAmount
-      cur.orderCount += 1
-    }
-    if (ord.payment.status === 'PAID') {
-      cur.paidRev += ord.totalAmount
-    }
-    byDay.set(sortKey, cur)
+const dailyPurchaseRows = computed(() =>
+  summarizeDailyPurchaseStats(store.orders.value, store.tiers.value),
+)
+
+const todayWibKey = computed(() => getWibDateKey(store.nowMs.value))
+
+const dailyRecapFilteredRows = computed(() => {
+  if (!purchaseDateFilter.value) return dailyPurchaseRows.value
+  return dailyPurchaseRows.value.filter((r) => r.dateKey === purchaseDateFilter.value)
+})
+
+const dailyRecapTotals = computed(() => {
+  const acc = {
+    totalOrders: 0,
+    totalTickets: 0,
+    paidOrders: 0,
+    paidTickets: 0,
+    paidFunrunTickets: 0,
+    paidKidDashTickets: 0,
+    paidAmount: 0,
+    waitingOrders: 0,
+    waitingTickets: 0,
+    waitingAmount: 0,
+    pendingHoldTickets: 0,
+    closedTickets: 0,
+    incomingTickets: 0,
+    incomingAmount: 0,
   }
-  const items = Array.from(byDay.values())
-    .sort((a, b) => a.sortKey.localeCompare(b.sortKey))
-    .slice(-10)
+  for (const r of dailyRecapFilteredRows.value) {
+    acc.totalOrders += r.totalOrders
+    acc.totalTickets += r.totalTickets
+    acc.paidOrders += r.paidOrders
+    acc.paidTickets += r.paidTickets
+    acc.paidFunrunTickets += r.paidFunrunTickets
+    acc.paidKidDashTickets += r.paidKidDashTickets
+    acc.paidAmount += r.paidAmount
+    acc.waitingOrders += r.waitingOrders
+    acc.waitingTickets += r.waitingTickets
+    acc.waitingAmount += r.waitingAmount
+    acc.pendingHoldTickets += r.pendingHoldTickets
+    acc.closedTickets += r.closedTickets
+    acc.incomingTickets += r.incomingTickets
+    acc.incomingAmount += r.incomingAmount
+  }
+  return acc
+})
+
+function filterOrdersByPurchaseDate(dateKey: string): void {
+  orderDateFilter.value = dateKey
+  activeTab.value = 'orders'
+  orderStatusFilter.value = 'ALL'
+}
+
+const dailyTrendChart = computed(() => {
+  const items = dailyPurchaseRows.value
+    .slice(0, 10)
+    .reverse()
+    .map((r) => ({
+      sortKey: r.dateKey,
+      label: r.shortLabel,
+      totalRev: r.incomingAmount,
+      paidRev: r.paidAmount,
+      orderCount: r.incomingTickets,
+    }))
   const maxRev = Math.max(1, ...items.map((x) => x.totalRev))
   return items.map((x) => ({
     ...x,
-    totalHeightPct: Math.max(6, Math.round((x.totalRev / maxRev) * 100)),
+    totalHeightPct: x.totalRev > 0 ? Math.max(6, Math.round((x.totalRev / maxRev) * 100)) : 0,
     paidHeightPct: x.paidRev > 0 ? Math.max(6, Math.round((x.paidRev / maxRev) * 100)) : 0,
   }))
 })
@@ -1331,7 +1372,7 @@ function downloadCsv(): void {
             </p>
             <div v-else class="trend-bars-grid">
               <div v-for="d in dailyTrendChart" :key="d.sortKey" class="trend-col">
-                <span class="trend-top-label mono">{{ d.orderCount }}</span>
+                <span class="trend-top-label mono" :title="`${d.orderCount} tiket masuk (${formatIDR(d.totalRev)})`">{{ d.orderCount }}</span>
                 <div class="trend-bar-rail">
                   <div
                     class="trend-bar-total"
@@ -1364,6 +1405,162 @@ function downloadCsv(): void {
                 <strong class="mono jersey-count-label">{{ j.count }}</strong>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Tabel Perhitungan Uang & Tiket Masuk per Tanggal Input Pembelian User -->
+        <div class="card daily-recap-card">
+          <div class="daily-recap-head">
+            <div>
+              <span class="badge badge-neutral">
+                <Calendar :size="13" />
+                Tanggal Input Pembelian User (WIB)
+              </span>
+              <h3>Rekap Uang &amp; Tiket Masuk Harian</h3>
+              <p class="field-hint">
+                Dihitung otomatis berdasarkan tanggal user mengirimkan form pendaftaran (waktu checkout WIB).
+              </p>
+            </div>
+            <div class="daily-filter-controls">
+              <input
+                v-model="purchaseDateFilter"
+                type="date"
+                class="input date-filter-input"
+                aria-label="Filter tanggal pembelian"
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="purchaseDateFilter === todayWibKey ? 'btn-dark' : 'btn-outline'"
+                @click="purchaseDateFilter = todayWibKey"
+              >
+                Hari Ini
+              </button>
+              <button
+                v-if="purchaseDateFilter"
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="purchaseDateFilter = ''"
+              >
+                Semua Tanggal
+              </button>
+            </div>
+          </div>
+
+          <div class="voucher-kpi-strip">
+            <div class="vkpi-item">
+              <small>Uang Masuk Lunas (PAID)</small>
+              <strong class="mono">{{ formatIDR(dailyRecapTotals.paidAmount) }}</strong>
+              <span class="field-hint">{{ dailyRecapTotals.paidOrders }} pesanan disetujui</span>
+            </div>
+            <div class="vkpi-item">
+              <small>Tiket Masuk Lunas (PAID)</small>
+              <strong class="mono">{{ dailyRecapTotals.paidTickets }} tiket</strong>
+              <span class="field-hint">
+                {{ dailyRecapTotals.paidFunrunTickets }} Umum 5K &middot;
+                {{ dailyRecapTotals.paidKidDashTickets }} Kids Dash
+              </span>
+            </div>
+            <div class="vkpi-item">
+              <small>Menunggu Verifikasi (Bukti Masuk)</small>
+              <strong class="mono">
+                {{ dailyRecapTotals.waitingTickets }} tiket &middot; {{ formatIDR(dailyRecapTotals.waitingAmount) }}
+              </strong>
+              <span class="field-hint">
+                Total Potensi Masuk: {{ dailyRecapTotals.incomingTickets }} tiket &middot;
+                {{ formatIDR(dailyRecapTotals.incomingAmount) }}
+              </span>
+            </div>
+            <div class="vkpi-item">
+              <small>Total Input Checkout User</small>
+              <strong class="mono">
+                {{ dailyRecapTotals.totalOrders }} order ({{ dailyRecapTotals.totalTickets }} tiket)
+              </strong>
+              <span class="field-hint">
+                Hold 10m: {{ dailyRecapTotals.pendingHoldTickets }} &middot; Batal/Expired: {{ dailyRecapTotals.closedTickets }}
+              </span>
+            </div>
+          </div>
+
+          <p v-if="dailyRecapFilteredRows.length === 0" class="field-hint">
+            Belum ada pembelian masuk{{ purchaseDateFilter ? ` pada tanggal ${purchaseDateFilter}` : '' }}.
+          </p>
+          <div v-else class="table-wrap">
+            <table class="data-table daily-recap-table">
+              <thead>
+                <tr>
+                  <th>Tanggal Beli (WIB)</th>
+                  <th>Input User</th>
+                  <th>Tiket Lunas</th>
+                  <th>Uang Lunas (QRIS)</th>
+                  <th>Antre Verifikasi</th>
+                  <th>Hold / Hangus</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in dailyRecapFilteredRows" :key="row.dateKey">
+                  <td>
+                    <strong class="mono">{{ row.dateLabel }}</strong>
+                  </td>
+                  <td class="mono">
+                    {{ row.totalOrders }} order ({{ row.totalTickets }} tiket)
+                  </td>
+                  <td>
+                    <strong class="mono">{{ row.paidTickets }} tiket</strong>
+                    <div class="field-hint mono">
+                      {{ row.paidFunrunTickets }} Umum 5K &middot; {{ row.paidKidDashTickets }} Kids
+                    </div>
+                  </td>
+                  <td>
+                    <strong class="mono daily-paid-amount">{{ formatIDR(row.paidAmount) }}</strong>
+                    <div class="field-hint mono">{{ row.paidOrders }} order lunas</div>
+                  </td>
+                  <td>
+                    <span class="mono">{{ row.waitingTickets }} tiket</span>
+                    <div class="field-hint mono">{{ formatIDR(row.waitingAmount) }}</div>
+                  </td>
+                  <td class="mono">
+                    <span class="field-hint">
+                      {{ row.pendingHoldTickets }} hold &middot; {{ row.closedTickets }} closed
+                    </span>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      @click="filterOrdersByPurchaseDate(row.dateKey)"
+                    >
+                      Lihat Order
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot v-if="dailyRecapFilteredRows.length > 1">
+                <tr>
+                  <td><strong>Total ({{ dailyRecapFilteredRows.length }} hari)</strong></td>
+                  <td class="mono">
+                    <strong>{{ dailyRecapTotals.totalOrders }} order ({{ dailyRecapTotals.totalTickets }} tiket)</strong>
+                  </td>
+                  <td>
+                    <strong class="mono">{{ dailyRecapTotals.paidTickets }} tiket</strong>
+                    <div class="field-hint mono">
+                      {{ dailyRecapTotals.paidFunrunTickets }} Umum &middot; {{ dailyRecapTotals.paidKidDashTickets }} Kids
+                    </div>
+                  </td>
+                  <td>
+                    <strong class="mono daily-paid-amount">{{ formatIDR(dailyRecapTotals.paidAmount) }}</strong>
+                  </td>
+                  <td class="mono">
+                    <strong>{{ dailyRecapTotals.waitingTickets }} tiket &middot; {{ formatIDR(dailyRecapTotals.waitingAmount) }}</strong>
+                  </td>
+                  <td class="mono">
+                    {{ dailyRecapTotals.pendingHoldTickets }} hold &middot; {{ dailyRecapTotals.closedTickets }} closed
+                  </td>
+                  <td>-</td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
         </div>
       </section>
@@ -1450,12 +1647,22 @@ function downloadCsv(): void {
             </button>
           </div>
 
-          <input
-            v-model="orderSearch"
-            type="search"
-            class="input order-search-input"
-            placeholder="Cari Kode Booking, ID Bayar, nominal, atau nama"
-          />
+          <div class="order-search-wrap">
+            <button
+              v-if="orderDateFilter"
+              type="button"
+              class="btn btn-lime btn-sm"
+              @click="orderDateFilter = ''"
+            >
+              Tanggal Beli: {{ orderDateFilter }} &times;
+            </button>
+            <input
+              v-model="orderSearch"
+              type="search"
+              class="input order-search-input"
+              placeholder="Cari Kode Booking, ID Bayar, nominal, atau nama"
+            />
+          </div>
         </div>
 
         <div v-if="filteredOrders.length === 0" class="card empty-queue-card">
@@ -1952,6 +2159,162 @@ function downloadCsv(): void {
                 </small>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Tabel Perhitungan Uang & Tiket Masuk per Tanggal Input Pembelian User -->
+        <div class="card daily-recap-card">
+          <div class="daily-recap-head">
+            <div>
+              <span class="badge badge-neutral">
+                <Calendar :size="13" />
+                Tanggal Input Pembelian User (WIB)
+              </span>
+              <h3>Rekap Uang &amp; Tiket Masuk Harian</h3>
+              <p class="field-hint">
+                Dihitung otomatis berdasarkan tanggal user mengirimkan form pendaftaran (waktu checkout WIB).
+              </p>
+            </div>
+            <div class="daily-filter-controls">
+              <input
+                v-model="purchaseDateFilter"
+                type="date"
+                class="input date-filter-input"
+                aria-label="Filter tanggal pembelian"
+              />
+              <button
+                type="button"
+                class="btn btn-sm"
+                :class="purchaseDateFilter === todayWibKey ? 'btn-dark' : 'btn-outline'"
+                @click="purchaseDateFilter = todayWibKey"
+              >
+                Hari Ini
+              </button>
+              <button
+                v-if="purchaseDateFilter"
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="purchaseDateFilter = ''"
+              >
+                Semua Tanggal
+              </button>
+            </div>
+          </div>
+
+          <div class="voucher-kpi-strip">
+            <div class="vkpi-item">
+              <small>Uang Masuk Lunas (PAID)</small>
+              <strong class="mono">{{ formatIDR(dailyRecapTotals.paidAmount) }}</strong>
+              <span class="field-hint">{{ dailyRecapTotals.paidOrders }} pesanan disetujui</span>
+            </div>
+            <div class="vkpi-item">
+              <small>Tiket Masuk Lunas (PAID)</small>
+              <strong class="mono">{{ dailyRecapTotals.paidTickets }} tiket</strong>
+              <span class="field-hint">
+                {{ dailyRecapTotals.paidFunrunTickets }} Umum 5K &middot;
+                {{ dailyRecapTotals.paidKidDashTickets }} Kids Dash
+              </span>
+            </div>
+            <div class="vkpi-item">
+              <small>Menunggu Verifikasi (Bukti Masuk)</small>
+              <strong class="mono">
+                {{ dailyRecapTotals.waitingTickets }} tiket &middot; {{ formatIDR(dailyRecapTotals.waitingAmount) }}
+              </strong>
+              <span class="field-hint">
+                Total Potensi Masuk: {{ dailyRecapTotals.incomingTickets }} tiket &middot;
+                {{ formatIDR(dailyRecapTotals.incomingAmount) }}
+              </span>
+            </div>
+            <div class="vkpi-item">
+              <small>Total Input Checkout User</small>
+              <strong class="mono">
+                {{ dailyRecapTotals.totalOrders }} order ({{ dailyRecapTotals.totalTickets }} tiket)
+              </strong>
+              <span class="field-hint">
+                Hold 10m: {{ dailyRecapTotals.pendingHoldTickets }} &middot; Batal/Expired: {{ dailyRecapTotals.closedTickets }}
+              </span>
+            </div>
+          </div>
+
+          <p v-if="dailyRecapFilteredRows.length === 0" class="field-hint">
+            Belum ada pembelian masuk{{ purchaseDateFilter ? ` pada tanggal ${purchaseDateFilter}` : '' }}.
+          </p>
+          <div v-else class="table-wrap">
+            <table class="data-table daily-recap-table">
+              <thead>
+                <tr>
+                  <th>Tanggal Beli (WIB)</th>
+                  <th>Input User</th>
+                  <th>Tiket Lunas</th>
+                  <th>Uang Lunas (QRIS)</th>
+                  <th>Antre Verifikasi</th>
+                  <th>Hold / Hangus</th>
+                  <th>Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="row in dailyRecapFilteredRows" :key="row.dateKey">
+                  <td>
+                    <strong class="mono">{{ row.dateLabel }}</strong>
+                  </td>
+                  <td class="mono">
+                    {{ row.totalOrders }} order ({{ row.totalTickets }} tiket)
+                  </td>
+                  <td>
+                    <strong class="mono">{{ row.paidTickets }} tiket</strong>
+                    <div class="field-hint mono">
+                      {{ row.paidFunrunTickets }} Umum 5K &middot; {{ row.paidKidDashTickets }} Kids
+                    </div>
+                  </td>
+                  <td>
+                    <strong class="mono daily-paid-amount">{{ formatIDR(row.paidAmount) }}</strong>
+                    <div class="field-hint mono">{{ row.paidOrders }} order lunas</div>
+                  </td>
+                  <td>
+                    <span class="mono">{{ row.waitingTickets }} tiket</span>
+                    <div class="field-hint mono">{{ formatIDR(row.waitingAmount) }}</div>
+                  </td>
+                  <td class="mono">
+                    <span class="field-hint">
+                      {{ row.pendingHoldTickets }} hold &middot; {{ row.closedTickets }} closed
+                    </span>
+                  </td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      @click="filterOrdersByPurchaseDate(row.dateKey)"
+                    >
+                      Lihat Order
+                    </button>
+                  </td>
+                </tr>
+              </tbody>
+              <tfoot v-if="dailyRecapFilteredRows.length > 1">
+                <tr>
+                  <td><strong>Total ({{ dailyRecapFilteredRows.length }} hari)</strong></td>
+                  <td class="mono">
+                    <strong>{{ dailyRecapTotals.totalOrders }} order ({{ dailyRecapTotals.totalTickets }} tiket)</strong>
+                  </td>
+                  <td>
+                    <strong class="mono">{{ dailyRecapTotals.paidTickets }} tiket</strong>
+                    <div class="field-hint mono">
+                      {{ dailyRecapTotals.paidFunrunTickets }} Umum &middot; {{ dailyRecapTotals.paidKidDashTickets }} Kids
+                    </div>
+                  </td>
+                  <td>
+                    <strong class="mono daily-paid-amount">{{ formatIDR(dailyRecapTotals.paidAmount) }}</strong>
+                  </td>
+                  <td class="mono">
+                    <strong>{{ dailyRecapTotals.waitingTickets }} tiket &middot; {{ formatIDR(dailyRecapTotals.waitingAmount) }}</strong>
+                  </td>
+                  <td class="mono">
+                    {{ dailyRecapTotals.pendingHoldTickets }} hold &middot; {{ dailyRecapTotals.closedTickets }} closed
+                  </td>
+                  <td>-</td>
+                </tr>
+              </tfoot>
+            </table>
           </div>
         </div>
       </section>
@@ -3762,5 +4125,55 @@ function downloadCsv(): void {
   font-weight: 700;
   text-decoration: underline;
   cursor: pointer;
+}
+
+.daily-recap-card {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.daily-recap-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.daily-recap-head h3 {
+  margin: 8px 0 4px;
+}
+
+.daily-filter-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.date-filter-input {
+  width: auto;
+  min-width: 155px;
+}
+
+.daily-paid-amount {
+  color: #0d6e42;
+}
+
+.daily-recap-table tfoot td {
+  background: var(--bg-muted);
+  border-top: 2px solid var(--border-color);
+  border-bottom: none;
+}
+
+.order-search-wrap {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 1;
+  gap: 8px;
 }
 </style>

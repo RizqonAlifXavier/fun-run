@@ -36,12 +36,14 @@ import {
 } from '@/utils/excelExport'
 import {
   getTierStatus,
+  getWibDateKey,
   isOfficialEb1VoucherCode,
   normalizeEb1VoucherCode,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategorySalesStatus,
   splitOrderCategoryStats,
+  summarizeDailyPurchaseStats,
   summarizeWaveAndCategorySales,
 } from '@/utils/pricing'
 
@@ -4274,5 +4276,127 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const schemaSql = fs.readFileSync(path.resolve('supabase/schema.sql'), 'utf8')
     assert.equal(schemaSql.includes('create or replace function public.is_eb1_voucher_code'), true)
     assert.equal(schemaSql.includes('create or replace function public.apply_eb1_voucher'), true)
+  })
+
+  it('22. Summarizes incoming money and ticket counts grouped by buyer purchase input date in WIB', () => {
+    const tiers = createDefaultTiers()
+    const makePax = (id: string, categoryId: 'funrun' | 'kiddash', unitPrice: number) => ({
+      id,
+      categoryId,
+      categoryName: categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K',
+      fullName: `Peserta ${id}`,
+      bibName: id.toUpperCase(),
+      email: `${id}@test.id`,
+      phone: '081200001111',
+      gender: 'Laki-laki' as const,
+      birthDate: categoryId === 'kiddash' ? '2018-05-05' : '1994-05-05',
+      bloodType: 'O' as const,
+      jerseySize: (categoryId === 'kiddash' ? 'Kids M' : 'L') as 'Kids M' | 'L',
+      emergencyName: 'Wali',
+      emergencyPhone: '081299998888',
+      unitPrice,
+    })
+    const makeOrd = (opts: {
+      orderId: string
+      createdAt: string
+      status: 'PAID' | 'WAITING_VERIFICATION' | 'PENDING_PROOF' | 'EXPIRED'
+      totalAmount: number
+      participants: ReturnType<typeof makePax>[]
+    }) => ({
+      orderId: opts.orderId,
+      bookingCode: `JTR-${opts.orderId}`,
+      createdAt: opts.createdAt,
+      buyer: { fullName: 'Pemesan', email: 'p@test.id', phone: '081200001111' },
+      categoryId: opts.participants[0]!.categoryId,
+      categoryName: opts.participants[0]!.categoryName,
+      tierId: 'presales',
+      tierName: 'Presales',
+      unitPrice: opts.participants[0]!.unitPrice,
+      subtotal: opts.totalAmount,
+      totalAmount: opts.totalAmount,
+      participants: opts.participants,
+      waiverAccepted: true,
+      payment: {
+        channelId: 'qris_statis' as const,
+        channelName: 'QRIS Statis JTOWN',
+        status: opts.status,
+        amount: opts.totalAmount,
+        adminFee: 0,
+        createdAt: opts.createdAt,
+        expiresAt: opts.createdAt,
+      },
+    })
+
+    // Midnight WIB boundary check: 16:55 UTC = 23:55 WIB (Dec 19), 17:05 UTC = 00:05 WIB (Dec 20)
+    assert.equal(getWibDateKey('2026-12-19T16:55:00.000Z'), '2026-12-19')
+    assert.equal(getWibDateKey('2026-12-19T17:05:00.000Z'), '2026-12-20')
+
+    const orders = [
+      // Dec 19 WIB: 1 PAID mixed order (1x Umum 5K + 2x Kids = 535k) + 1 EXPIRED (should NOT count as money/paid tickets)
+      makeOrd({
+        orderId: 'D19P',
+        createdAt: '2026-12-19T16:55:00.000Z',
+        status: 'PAID',
+        totalAmount: 535_000,
+        participants: [
+          makePax('19a', 'funrun', 185_000),
+          makePax('19b', 'kiddash', 175_000),
+          makePax('19c', 'kiddash', 175_000),
+        ],
+      }),
+      makeOrd({
+        orderId: 'D19E',
+        createdAt: '2026-12-19T08:00:00.000Z',
+        status: 'EXPIRED',
+        totalAmount: 185_000,
+        participants: [makePax('19e', 'funrun', 185_000)],
+      }),
+      // Dec 20 WIB: 1 WAITING_VERIFICATION (1x Umum 5K = 185k) + 1 PAID (1x Kids = 175k) + 1 PENDING_PROOF hold (185k)
+      makeOrd({
+        orderId: 'D20W',
+        createdAt: '2026-12-19T17:05:00.000Z',
+        status: 'WAITING_VERIFICATION',
+        totalAmount: 185_000,
+        participants: [makePax('20w', 'funrun', 185_000)],
+      }),
+      makeOrd({
+        orderId: 'D20P',
+        createdAt: '2026-12-20T05:00:00.000Z',
+        status: 'PAID',
+        totalAmount: 175_000,
+        participants: [makePax('20p', 'kiddash', 175_000)],
+      }),
+      makeOrd({
+        orderId: 'D20H',
+        createdAt: '2026-12-20T06:00:00.000Z',
+        status: 'PENDING_PROOF',
+        totalAmount: 185_000,
+        participants: [makePax('20h', 'funrun', 185_000)],
+      }),
+    ]
+
+    const rows = summarizeDailyPurchaseStats(orders, tiers)
+    assert.equal(rows.length, 2)
+    // Sorted newest date first: Dec 20 then Dec 19
+    assert.equal(rows[0]!.dateKey, '2026-12-20')
+    assert.equal(rows[0]!.totalOrders, 3)
+    assert.equal(rows[0]!.totalTickets, 3)
+    assert.equal(rows[0]!.paidTickets, 1)
+    assert.equal(rows[0]!.paidKidDashTickets, 1)
+    assert.equal(rows[0]!.paidAmount, 175_000)
+    assert.equal(rows[0]!.waitingTickets, 1)
+    assert.equal(rows[0]!.waitingAmount, 185_000)
+    assert.equal(rows[0]!.pendingHoldTickets, 1)
+    assert.equal(rows[0]!.incomingTickets, 2)
+    assert.equal(rows[0]!.incomingAmount, 360_000)
+
+    assert.equal(rows[1]!.dateKey, '2026-12-19')
+    assert.equal(rows[1]!.totalOrders, 2)
+    assert.equal(rows[1]!.totalTickets, 4)
+    assert.equal(rows[1]!.paidTickets, 3)
+    assert.equal(rows[1]!.paidFunrunTickets, 1)
+    assert.equal(rows[1]!.paidKidDashTickets, 2)
+    assert.equal(rows[1]!.paidAmount, 535_000)
+    assert.equal(rows[1]!.closedTickets, 1)
   })
 })
