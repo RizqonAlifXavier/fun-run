@@ -833,6 +833,17 @@ export function summarizeDailyPurchaseStats(
   return Array.from(byDay.values()).sort((a, b) => b.dateKey.localeCompare(a.dateKey))
 }
 
+/**
+ * Seasonal Christmas theme window in WIB (Asia/Jakarta, UTC+7):
+ * Automatically active from December 1 (00:00:00 WIB) through December 31 (23:59:59 WIB),
+ * and automatically turns off starting January 1 (00:00:00 WIB) every year.
+ */
+export function isChristmasSeasonWib(nowMs: number = Date.now()): boolean {
+  const safeMs = Number.isFinite(nowMs) ? nowMs : Date.now()
+  const wibDate = new Date(safeMs + WIB_OFFSET_MS)
+  return wibDate.getUTCMonth() === 11
+}
+
 export function escapeCsvCell(val: unknown): string {
   const str = sanitizeCsvValue(val)
   if (/[",\n\r]/.test(str)) {

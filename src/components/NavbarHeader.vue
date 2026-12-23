@@ -10,6 +10,7 @@ import {
   type CSSProperties,
 } from 'vue'
 import { Bell, Clock } from '@lucide/vue'
+import XmasPropSvg from '@/components/christmas/XmasPropSvg.vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import { formatCountdown } from '@/utils/pricing'
@@ -17,6 +18,7 @@ import { formatCountdown } from '@/utils/pricing'
 type NavTabKey = 'home' | 'register'
 
 const store = useFunrunStore()
+const isChristmasSeason = store.isChristmasSeason
 
 const countdownLabel = computed(() => formatCountdown(store.pricingState.value.msUntilChange))
 const hasSaleCountdown = computed(() => store.pricingState.value.msUntilChange > 0)
@@ -121,7 +123,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <header ref="headerEl" class="navbar no-print">
+  <header ref="headerEl" class="navbar no-print" :class="{ 'is-xmas': isChristmasSeason }">
     <div class="container navbar-inner">
       <button type="button" class="brand" @click="goHome">
         <span class="brand-mark">
@@ -184,6 +186,7 @@ onBeforeUnmount(() => {
           :class="salesStatus === 'OPEN' ? 'btn-primary' : 'btn-lime'"
           @click="store.startRegistration('funrun')"
         >
+          <XmasPropSvg v-if="isChristmasSeason" name="santa-peek" class="nav-cta-santa" />
           <Bell v-if="salesStatus === 'COMING_SOON'" :size="14" />
           <span>
             {{
@@ -208,6 +211,11 @@ onBeforeUnmount(() => {
   background: rgba(242, 247, 244, 0.94);
   backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--border-color);
+}
+
+.navbar.is-xmas {
+  background: rgba(248, 247, 244, 0.94);
+  border-bottom-color: rgba(184, 141, 62, 0.24);
 }
 
 .navbar-inner {
@@ -284,6 +292,11 @@ onBeforeUnmount(() => {
   border-radius: 12px;
 }
 
+.navbar.is-xmas .nav-links {
+  background: rgba(13, 66, 44, 0.05);
+  border-color: rgba(184, 141, 62, 0.22);
+}
+
 .nav-indicator {
   position: absolute;
   top: 4px;
@@ -298,6 +311,11 @@ onBeforeUnmount(() => {
     transform 0.22s var(--ease-out),
     width 0.22s var(--ease-out),
     opacity 0.16s var(--ease-out);
+}
+
+.navbar.is-xmas .nav-indicator {
+  background: rgba(155, 34, 38, 0.09);
+  border: 1px solid rgba(155, 34, 38, 0.16);
 }
 
 .nav-btn {
@@ -327,11 +345,29 @@ onBeforeUnmount(() => {
   font-weight: 600;
 }
 
+.navbar.is-xmas .nav-btn.active {
+  color: #9b2226;
+}
+
 .nav-status {
   display: flex;
   align-items: center;
   gap: 10px;
   flex-shrink: 0;
+}
+
+.nav-cta {
+  position: relative;
+  overflow: visible;
+}
+
+.nav-cta-santa {
+  position: absolute;
+  top: -12px;
+  right: 6px;
+  width: 28px;
+  height: auto;
+  pointer-events: none;
 }
 
 .tier-pill {
@@ -344,6 +380,10 @@ onBeforeUnmount(() => {
   color: #ffffff;
   font-size: 0.75rem;
   font-weight: 600;
+}
+
+.navbar.is-xmas .tier-pill {
+  border: 1px solid rgba(231, 203, 143, 0.28);
 }
 
 .tier-pill-name {

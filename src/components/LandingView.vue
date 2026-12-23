@@ -11,6 +11,8 @@ import {
 } from '@lucide/vue'
 import RunnerBackdrop from '@/components/RunnerBackdrop.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
+import XmasPropSvg from '@/components/christmas/XmasPropSvg.vue'
+import XmasSectionGarnish from '@/components/christmas/XmasSectionGarnish.vue'
 import { DEFAULT_EVENT_INFO, EVENT_GALLERY, FAQ_ITEMS } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import type { PricingTier, RaceCategory } from '@/types/funrun'
@@ -33,6 +35,7 @@ import {
 } from '@/utils/pricing'
 
 const store = useFunrunStore()
+const isChristmasSeason = store.isChristmasSeason
 const openFaqIdx = ref<number | null>(0)
 
 const activeTier = computed(() => store.pricingState.value.activeTier)
@@ -242,10 +245,15 @@ function toggleFaq(idx: number): void {
 </script>
 
 <template>
-  <div class="landing">
-    <!-- DEEP EMERALD HERO WITH RUNNING SILHOUETTES (BERANDA AWAL SAJA) -->
+  <div class="landing" :class="{ 'is-xmas': isChristmasSeason }">
+    <!-- DEEP EMERALD HERO WITH JTOWN CHRISTMAS THEME & SNOW BANK MOCKUPS -->
     <section class="hero track-surface">
       <RunnerBackdrop />
+      <XmasSectionGarnish
+        v-if="isChristmasSeason"
+        variant="hero-chrome"
+        snow-surface-color="#f8f7f4"
+      />
 
       <div class="container hero-grid">
         <div class="hero-copy">
@@ -268,6 +276,10 @@ function toggleFaq(idx: number): void {
                       ? 'Penjualan Ditutup'
                       : 'Pendaftaran Resmi Dibuka'
                 }}
+              </span>
+              <span v-if="isChristmasSeason" class="eyebrow-season-cheer">
+                <XmasPropSvg name="santa-hat" class="eyebrow-santa-hat" />
+                <span>Christmas Cheers Edition</span>
               </span>
               <span class="eyebrow-date">
                 <Calendar :size="14" />
@@ -350,6 +362,7 @@ function toggleFaq(idx: number): void {
 
         <!-- UNIFIED EDITORIAL SHOWCASE CARD (NO BOX-INSIDE-BOX) -->
         <div class="hero-showcase card-elevated">
+          <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="showcase-holly" />
           <div class="showcase-media">
             <img :src="heroMockup.imageUrl" :alt="heroMockup.title" loading="eager" />
             <div class="showcase-media-caption">
@@ -433,11 +446,19 @@ function toggleFaq(idx: number): void {
     </section>
 
     <!-- CONNECTED PRICING SCHEDULE MATRIX (BEFORE KATEGORI LOMBA) -->
-    <section class="section">
-      <div class="container">
+    <section class="section" :class="{ 'xmas-decorated-section': isChristmasSeason }">
+      <template v-if="isChristmasSeason">
+        <XmasSectionGarnish variant="bauble-corners" />
+        <XmasPropSvg name="gift-red" class="section-side-prop section-side-prop--left" />
+        <XmasPropSvg name="candy-cane" class="section-side-prop section-side-prop--right" />
+      </template>
+      <div class="container" :class="{ 'xmas-section-container': isChristmasSeason }">
+        <XmasSectionGarnish v-if="isChristmasSeason" variant="section-divider" />
         <div class="section-head-split">
           <div>
-            <span class="section-kicker">Tahapan Pendaftaran</span>
+            <span class="section-kicker" :class="{ 'xmas-eyebrow-kicker': isChristmasSeason }">
+              Tahapan Pendaftaran
+            </span>
             <h2>Skema Gelombang Tiket &amp; Tarif</h2>
           </div>
           <p class="section-sub">
@@ -557,9 +578,14 @@ function toggleFaq(idx: number): void {
     </section>
 
     <!-- VENUE & REGISTRATION FLOW PANEL (BEFORE KATEGORI LOMBA) -->
-    <section class="section section-sage">
-      <div class="container">
+    <section class="section section-sage" :class="{ 'xmas-decorated-section': isChristmasSeason }">
+      <XmasSectionGarnish v-if="isChristmasSeason" variant="bauble-corners" />
+      <div class="container" :class="{ 'xmas-section-container': isChristmasSeason }">
         <div class="venue-panel track-surface">
+          <template v-if="isChristmasSeason">
+            <XmasSectionGarnish variant="string-lights" />
+            <XmasPropSvg name="star-ornament" class="venue-panel-star" />
+          </template>
           <div class="venue-steps-col">
             <span class="venue-kicker">Panduan Peserta</span>
             <h2>Alur Pendaftaran hingga Hari Lomba</h2>
@@ -594,6 +620,7 @@ function toggleFaq(idx: number): void {
           </div>
 
           <div class="venue-info-card card">
+            <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="card-corner-holly" />
             <span class="venue-badge">
               <MapPin :size="14" />
               Pusat Kegiatan &amp; Race Pack
@@ -631,11 +658,18 @@ function toggleFaq(idx: number): void {
     </section>
 
     <!-- 2 TICKET CATEGORIES (EDITORIAL SPLIT HEADER + CLEAN CARDS) -->
-    <section class="section">
-      <div class="container">
+    <section class="section" :class="{ 'xmas-decorated-section': isChristmasSeason }">
+      <template v-if="isChristmasSeason">
+        <XmasPropSvg name="bell" class="section-side-prop section-side-prop--left" />
+        <XmasPropSvg name="tree" class="section-side-prop section-side-prop--right section-side-prop--tall" />
+      </template>
+      <div class="container" :class="{ 'xmas-section-container': isChristmasSeason }">
+        <XmasSectionGarnish v-if="isChristmasSeason" variant="section-divider" />
         <div class="section-head-split">
           <div>
-            <span class="section-kicker">Kategori Lomba</span>
+            <span class="section-kicker" :class="{ 'xmas-eyebrow-kicker': isChristmasSeason }">
+              Kategori Lomba
+            </span>
             <h2>Dua Kategori Lari untuk Dewasa &amp; Anak</h2>
           </div>
           <p class="section-sub">
@@ -652,6 +686,11 @@ function toggleFaq(idx: number): void {
           >
             <div class="cat-mockup-img">
               <img :src="cat.imageUrl" :alt="cat.name" loading="lazy" />
+              <XmasPropSvg
+                v-if="isChristmasSeason"
+                :name="cat.id === 'funrun' ? 'star-ornament' : 'snowflake-ornament'"
+                class="cat-xmas-ornament"
+              />
               <div class="cat-img-overlay">
                 <span class="cat-img-pill mono">{{ cat.distanceLabel }}</span>
                 <span class="cat-img-time">Flag Off {{ cat.flagOffTime }}</span>
@@ -857,11 +896,19 @@ function toggleFaq(idx: number): void {
     </section>
 
     <!-- EDITORIAL ASYMMETRIC GALLERY SECTION -->
-    <section class="section section-sage">
-      <div class="container">
+    <section class="section section-sage" :class="{ 'xmas-decorated-section': isChristmasSeason }">
+      <template v-if="isChristmasSeason">
+        <XmasSectionGarnish variant="bauble-corners" />
+        <XmasPropSvg name="wreath" class="section-side-prop section-side-prop--left" />
+        <XmasPropSvg name="gift-gold" class="section-side-prop section-side-prop--right" />
+      </template>
+      <div class="container" :class="{ 'xmas-section-container': isChristmasSeason }">
+        <XmasSectionGarnish v-if="isChristmasSeason" variant="section-divider" />
         <div class="section-head-split">
           <div>
-            <span class="section-kicker">Pengalaman Acara</span>
+            <span class="section-kicker" :class="{ 'xmas-eyebrow-kicker': isChristmasSeason }">
+              Pengalaman Acara
+            </span>
             <h2>Atmosfer Superhero Tanpa Ribet Kostum</h2>
           </div>
           <p class="section-sub">
@@ -909,10 +956,13 @@ function toggleFaq(idx: number): void {
     </section>
 
     <!-- CORPORATE 2-COLUMN SPLIT FAQ -->
-    <section class="section">
+    <section class="section" :class="{ 'xmas-decorated-section': isChristmasSeason }">
       <div class="container faq-split-grid">
         <div class="faq-intro">
-          <span class="section-kicker">Informasi &amp; Bantuan</span>
+          <span class="section-kicker" :class="{ 'faq-kicker-row': isChristmasSeason }">
+            <span>Informasi &amp; Bantuan</span>
+            <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="faq-mini-hat" />
+          </span>
           <h2>Pertanyaan yang Sering Diajukan</h2>
           <p>
             Ringkasan ketentuan lomba, pengambilan perlengkapan lari, dan mekanisme pemberitahuan
@@ -923,7 +973,12 @@ function toggleFaq(idx: number): void {
           </div>
         </div>
 
-        <div class="faq-list">
+        <div class="faq-right-col">
+          <div v-if="isChristmasSeason" class="faq-xmas-props" aria-hidden="true">
+            <XmasPropSvg name="stocking" class="faq-prop-stocking" />
+            <XmasPropSvg name="gingerbread" class="faq-prop-ginger" />
+          </div>
+          <div class="faq-list">
           <div
             v-for="(item, idx) in FAQ_ITEMS"
             :key="item.q"
@@ -936,6 +991,7 @@ function toggleFaq(idx: number): void {
             </button>
             <p v-if="openFaqIdx === idx" class="faq-a">{{ item.a }}</p>
           </div>
+        </div>
         </div>
       </div>
     </section>
@@ -950,9 +1006,13 @@ function toggleFaq(idx: number): void {
   padding: 56px 0 64px;
 }
 
+.landing.is-xmas .hero {
+  padding: 42px 0 90px;
+}
+
 .hero-grid {
   position: relative;
-  z-index: 1;
+  z-index: 4;
   display: grid;
   grid-template-columns: 1.08fr 0.92fr;
   gap: 48px;
@@ -1005,6 +1065,20 @@ function toggleFaq(idx: number): void {
   color: #86efac;
 }
 
+.eyebrow-season-cheer {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #e7cb8f;
+}
+
+.eyebrow-santa-hat {
+  width: 22px;
+  height: auto;
+}
+
 .status-dot {
   width: 8px;
   height: 8px;
@@ -1030,10 +1104,10 @@ function toggleFaq(idx: number): void {
 
 .hero-desc {
   font-size: 1rem;
-  line-height: 1.68;
+  line-height: 1.65;
   color: rgba(226, 248, 236, 0.88);
   max-width: 54ch;
-  margin-bottom: 28px;
+  margin-bottom: 22px;
 }
 
 .hero-desc strong {
@@ -1045,7 +1119,7 @@ function toggleFaq(idx: number): void {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-bottom: 32px;
+  margin-bottom: 24px;
 }
 
 .btn-hero-ghost {
@@ -1088,11 +1162,25 @@ function toggleFaq(idx: number): void {
 
 /* Unified Right Showcase Card */
 .hero-showcase {
+  position: relative;
   overflow: hidden;
   border-radius: var(--radius-xl);
   background: #ffffff;
   color: var(--text-primary);
   border: 1px solid rgba(167, 243, 208, 0.28);
+}
+
+.landing.is-xmas .hero-showcase {
+  border-color: rgba(231, 203, 143, 0.44);
+}
+
+.showcase-holly {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 66px;
+  height: auto;
+  z-index: 4;
 }
 
 .showcase-media {
@@ -1281,6 +1369,60 @@ function toggleFaq(idx: number): void {
 .section {
   position: relative;
   padding: 72px 0;
+}
+
+.xmas-decorated-section {
+  overflow: hidden;
+}
+
+.xmas-section-container {
+  position: relative;
+  z-index: 2;
+}
+
+.section-side-prop {
+  position: absolute;
+  top: 108px;
+  width: 48px;
+  height: auto;
+  z-index: 1;
+  opacity: 0.92;
+}
+
+.section-side-prop--tall {
+  width: 68px;
+}
+
+.section-side-prop--left {
+  left: max(14px, calc(50% - 660px));
+}
+
+.section-side-prop--right {
+  right: max(14px, calc(50% - 660px));
+}
+
+@media (max-width: 1320px) {
+  .section-side-prop {
+    display: none;
+  }
+}
+
+.cat-xmas-ornament {
+  position: absolute;
+  top: 0;
+  right: 14px;
+  width: 42px;
+  height: auto;
+  z-index: 3;
+}
+
+.card-corner-holly {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 62px;
+  height: auto;
+  z-index: 2;
 }
 
 .section-sage {
@@ -1854,6 +1996,11 @@ function toggleFaq(idx: number): void {
   background: #f5fbf7;
 }
 
+.landing.is-xmas .tier-col-active {
+  background: linear-gradient(180deg, rgba(184, 141, 62, 0.08) 0%, #f5fbf7 100%);
+  box-shadow: inset 0 3px 0 #9b2226;
+}
+
 .tier-col-head {
   display: flex;
   align-items: center;
@@ -2026,6 +2173,7 @@ function toggleFaq(idx: number): void {
 
 /* Venue & Registration Flow Panel */
 .venue-panel {
+  position: relative;
   border-radius: var(--radius-xl);
   padding: 32px;
   display: grid;
@@ -2036,12 +2184,43 @@ function toggleFaq(idx: number): void {
   box-shadow: var(--shadow-lg);
 }
 
+.landing.is-xmas .venue-panel {
+  padding: 48px 32px 32px;
+  border: 1px solid rgba(231, 203, 143, 0.34);
+}
+
+.venue-panel-star {
+  position: absolute;
+  top: 6px;
+  left: 55.5%;
+  width: 38px;
+  height: auto;
+  z-index: 2;
+  opacity: 0.92;
+}
+
+@media (max-width: 980px) {
+  .venue-panel-star {
+    display: none;
+  }
+}
+
+.venue-steps-col,
+.venue-info-card {
+  position: relative;
+  z-index: 2;
+}
+
 .venue-kicker {
   display: inline-block;
   font-size: 0.78rem;
   font-weight: 600;
   color: #86efac;
   margin-bottom: 6px;
+}
+
+.landing.is-xmas .venue-kicker {
+  color: #e7cb8f;
 }
 
 .venue-steps-col h2 {
@@ -2191,6 +2370,38 @@ function toggleFaq(idx: number): void {
   margin-top: 16px;
 }
 
+.faq-kicker-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--season-crimson, #9b2226);
+}
+
+.faq-mini-hat {
+  width: 24px;
+  height: auto;
+}
+
+.faq-right-col {
+  position: relative;
+}
+
+.faq-xmas-props {
+  display: flex;
+  justify-content: flex-end;
+  align-items: flex-end;
+  gap: 6px;
+  padding-right: 6px;
+  margin-bottom: -4px;
+  pointer-events: none;
+}
+
+.faq-prop-stocking,
+.faq-prop-ginger {
+  width: 28px;
+  height: auto;
+}
+
 .faq-list {
   border-top: 1px solid var(--border-color);
 }
@@ -2264,6 +2475,10 @@ function toggleFaq(idx: number): void {
 @media (max-width: 640px) {
   .hero {
     padding: 32px 0 40px;
+  }
+
+  .landing.is-xmas .hero {
+    padding: 46px 0 84px;
   }
 
   .hero-brand-row {

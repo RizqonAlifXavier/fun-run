@@ -38,6 +38,7 @@ import {
 import {
   getTierStatus,
   getWibDateKey,
+  isChristmasSeasonWib,
   isOfficialEb1VoucherCode,
   normalizeEb1VoucherCode,
   parseLocalDateTime,
@@ -4415,5 +4416,25 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(dailyDec19Xml.includes('2026-12-19'), true)
     assert.equal(dailyDec19Xml.includes('JTR-D19P'), true)
     assert.equal(dailyDec19Xml.includes('JTR-D20P'), false)
+  })
+
+  it('23. Automatically enables Christmas theme on Dec 1 00:00 WIB and disables it on Jan 1 00:00 WIB every year', () => {
+    // 2026 boundaries (WIB = UTC+7)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-11-30T23:59:59+07:00')), false)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-12-01T00:00:00+07:00')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-12-23T16:30:00+07:00')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T23:59:59+07:00')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2027-01-01T00:00:00+07:00')), false)
+
+    // Next year automatic re-activation on Dec 1 and turn-off on Jan 1
+    assert.equal(isChristmasSeasonWib(Date.parse('2027-11-30T23:59:59+07:00')), false)
+    assert.equal(isChristmasSeasonWib(Date.parse('2027-12-01T00:00:00+07:00')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2028-01-01T00:00:00+07:00')), false)
+
+    // Verify UTC conversion accuracy (Nov 30 17:00 UTC === Dec 1 00:00 WIB; Dec 31 17:00 UTC === Jan 1 00:00 WIB)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-11-30T16:59:59Z')), false)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-11-30T17:00:00Z')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T16:59:59Z')), true)
+    assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T17:00:00Z')), false)
   })
 })

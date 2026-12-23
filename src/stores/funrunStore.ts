@@ -41,6 +41,7 @@ import type {
 import {
   escapeCsvCell,
   getTierControlMode,
+  isChristmasSeasonWib,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategorySalesStatus,
@@ -320,6 +321,7 @@ export function stopStoreClock(): void {
 }
 
 const effectiveNowMs = computed<number>(() => simulatedNowMs.value ?? nowMs.value)
+const isChristmasSeason = computed<boolean>(() => isChristmasSeasonWib(effectiveNowMs.value))
 const pricingState = computed(() => resolveActiveTier(tiers.value, effectiveNowMs.value))
 
 function getCategorySalesStatus(categoryId: RaceCategoryId): EffectiveSalesStatus {
@@ -1555,6 +1557,7 @@ export function useFunrunStore() {
     nowMs,
     simulatedNowMs,
     effectiveNowMs,
+    isChristmasSeason,
     pricingState,
     getCategorySalesStatus,
     getCategoryQuotaCap,

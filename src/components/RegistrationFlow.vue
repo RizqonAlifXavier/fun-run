@@ -29,6 +29,8 @@ import {
 import QrisCode from '@/components/QrisCode.vue'
 import VerifiedQrisCard from '@/components/VerifiedQrisCard.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
+import XmasPropSvg from '@/components/christmas/XmasPropSvg.vue'
+import XmasSectionGarnish from '@/components/christmas/XmasSectionGarnish.vue'
 import {
   ADULT_JERSEY_CHART,
   DEFAULT_EVENT_INFO,
@@ -75,6 +77,7 @@ import {
 } from '@/utils/security'
 
 const store = useFunrunStore()
+const isChristmasSeason = store.isChristmasSeason
 
 // Streamlined 2-step flow:
 // Step 1: Pilih Tiket (max 4) + Data Pemesan & Peserta -> klik "Lanjut ke Pembayaran" langsung kunci kuota 10 menit
@@ -1149,15 +1152,26 @@ async function submitWaitlist(): Promise<void> {
 </script>
 
 <template>
-  <div class="container reg-page">
-    <!-- ALWAYS ACCESSIBLE: 1-BOX ORDER LOOKUP WHEN VIEWING STEP 1 (EVEN AFTER SALES CLOSE!) -->
-    <form
-      v-if="step === 1"
-      class="card lookup-bar no-print"
-      @submit.prevent="lookupExistingOrder"
-    >
-      <div class="lookup-copy">
-        <strong>Sudah memesan tiket? Cek Status Bayar &amp; Download E-Ticket</strong>
+  <div :class="{ 'reg-xmas-shell': isChristmasSeason, 'is-xmas': isChristmasSeason }">
+    <XmasSectionGarnish v-if="isChristmasSeason" variant="bauble-corners" class="no-print" />
+    <div class="container reg-page">
+      <!-- FESTIVE HEADER STRIP (DEC 1–31 WIB) -->
+      <div v-if="isChristmasSeason" class="reg-xmas-header no-print" aria-hidden="true">
+        <XmasSectionGarnish variant="section-divider" />
+      </div>
+
+      <!-- ALWAYS ACCESSIBLE: 1-BOX ORDER LOOKUP WHEN VIEWING STEP 1 (EVEN AFTER SALES CLOSE!) -->
+      <form
+        v-if="step === 1"
+        class="card lookup-bar no-print"
+        @submit.prevent="lookupExistingOrder"
+      >
+        <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
+        <div class="lookup-copy">
+          <strong class="lookup-title-row">
+            <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
+            <span>Sudah memesan tiket? Cek Status Bayar &amp; Download E-Ticket</span>
+          </strong>
         <span class="field-hint">
           Masukkan Kode Booking (contoh: JTR-XXXXXX), email pemesan, atau No. WA.
         </span>
@@ -1239,11 +1253,13 @@ async function submitWaitlist(): Promise<void> {
         <!-- STATE A: PENDING_PROOF (10-MINUTE LOCKED SLOT — QRIS STATIS JTOWN + 1x UPLOAD BUKTI) -->
         <div v-if="createdOrder.payment.status === 'PENDING_PROOF'" class="pending-grid">
           <div class="card checkout-main">
+            <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
             <div class="checkout-head">
               <div>
                 <span class="badge badge-lime">
                   <Lock :size="14" />
                   Slot Tiket Terkunci
+                  <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
                 </span>
                 <h2>Selesaikan Pembayaran via QRIS</h2>
                 <p class="field-hint">
@@ -1362,6 +1378,7 @@ async function submitWaitlist(): Promise<void> {
 
           <!-- RIGHT COLUMN: 1-TAP UPLOAD BUKTI PEMBAYARAN -->
           <aside class="card upload-proof-card">
+            <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
             <span class="badge badge-bank">Langkah Terakhir</span>
             <h3>Kirim Bukti Pembayaran</h3>
 
@@ -1390,6 +1407,7 @@ async function submitWaitlist(): Promise<void> {
               <div v-else class="giveaway-claim-box">
                 <div class="giveaway-claim-head">
                   <span class="badge badge-lime">Voucher / Kode Khusus</span>
+                  <XmasPropSvg v-if="isChristmasSeason" name="gift-gold" class="voucher-xmas-gift" />
                 </div>
                 <p class="field-hint">
                   Punya kode voucher khusus? Silakan redeem pada bagian ini:
@@ -1551,15 +1569,19 @@ async function submitWaitlist(): Promise<void> {
           v-else-if="createdOrder.payment.status === 'WAITING_VERIFICATION'"
           class="waiting-verification-card card-elevated"
         >
+          <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
           <div class="wv-head">
-            <span class="badge badge-success">
-              <ShieldCheck :size="14" />
-              {{
-                createdOrder.isGiveaway || createdOrder.payment.channelId === 'giveaway_code'
-                  ? 'Kode Referal Diterima · Kuota Terkunci'
-                  : 'Bukti Diterima · Kuota Terkunci'
-              }}
-            </span>
+            <div class="wv-badge-row">
+              <span class="badge badge-success">
+                <ShieldCheck :size="14" />
+                {{
+                  createdOrder.isGiveaway || createdOrder.payment.channelId === 'giveaway_code'
+                    ? 'Kode Referal Diterima · Kuota Terkunci'
+                    : 'Bukti Diterima · Kuota Terkunci'
+                }}
+              </span>
+              <XmasPropSvg v-if="isChristmasSeason" name="bell" class="wv-xmas-bell" />
+            </div>
             <h2>
               {{
                 createdOrder.isGiveaway || createdOrder.payment.channelId === 'giveaway_code'
@@ -1674,6 +1696,7 @@ async function submitWaitlist(): Promise<void> {
         <!-- STATE C: PAID (BOARDING-PASS E-TICKETS) -->
         <div v-else-if="createdOrder.payment.status === 'PAID'" class="paid-view">
           <div class="email-dispatched-banner card-elevated no-print">
+            <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
             <div class="edb-main">
               <div class="edb-badges">
                 <span
@@ -1695,6 +1718,7 @@ async function submitWaitlist(): Promise<void> {
                         : 'E-Ticket Siap Diunduh / Dicetak'
                   }}
                 </span>
+                <XmasPropSvg v-if="isChristmasSeason" name="wreath" class="paid-xmas-wreath" />
               </div>
 
               <h2>
@@ -1948,8 +1972,12 @@ async function submitWaitlist(): Promise<void> {
             "
             class="expired-late-upload-box"
           >
+            <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
             <div class="expired-late-head">
-              <span class="badge badge-lime">Pemulihan Bukti Susulan</span>
+              <span class="badge badge-lime">
+                <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
+                Pemulihan Bukti Susulan
+              </span>
               <h3>Sudah Terlanjur Transfer QRIS? Unggah Bukti di Sini</h3>
               <p class="field-hint">
                 Tidak perlu mengisi biodata ulang. Pastikan screenshot bukti bayar ke merchant
@@ -2094,6 +2122,11 @@ async function submitWaitlist(): Promise<void> {
     <!-- COMING SOON / CLOSED GATE (WHEN ON STEP 1 AND SALES ARE NOT OPEN) -->
     <section v-else-if="!store.isSalesOpen.value" class="coming-soon-gate">
       <div class="gate-hero track-surface">
+        <template v-if="isChristmasSeason">
+          <XmasSectionGarnish variant="string-lights" />
+          <XmasPropSvg name="tree" class="gate-xmas-tree" />
+          <XmasPropSvg name="santa-wave" class="gate-xmas-santa" />
+        </template>
         <div class="gate-inner">
           <span
             class="badge"
@@ -2346,7 +2379,10 @@ async function submitWaitlist(): Promise<void> {
         <!-- ACTIVE TIER BANNER -->
         <div class="tier-banner card">
           <div>
-            <span class="badge badge-lime">{{ activeTier.tag }} Aktif</span>
+            <span class="badge badge-lime">
+              <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
+              {{ activeTier.tag }} Aktif
+            </span>
             <h2>Pilih Tiket &amp; Lengkapi Data Peserta</h2>
             <p class="field-hint">
               Maksimal <strong>{{ MAX_TICKETS_PER_ORDER }} tiket</strong> per pemesanan (boleh
@@ -2355,9 +2391,12 @@ async function submitWaitlist(): Promise<void> {
             </p>
           </div>
 
-          <div class="tier-window-pill">
-            <small>Gelombang Aktif {{ activeTier.name }}</small>
-            <strong class="mono">s/d {{ formatTierEndID(activeTier.endAt) }} WIB</strong>
+          <div class="tier-banner-right">
+            <XmasPropSvg v-if="isChristmasSeason" name="gift-red" class="tier-banner-gift" />
+            <div class="tier-window-pill">
+              <small>Gelombang Aktif {{ activeTier.name }}</small>
+              <strong class="mono">s/d {{ formatTierEndID(activeTier.endAt) }} WIB</strong>
+            </div>
           </div>
         </div>
 
@@ -2376,6 +2415,11 @@ async function submitWaitlist(): Promise<void> {
           >
             <div class="cat-select-thumb">
               <img :src="cat.imageUrl" :alt="cat.name" loading="lazy" />
+              <XmasPropSvg
+                v-if="isChristmasSeason"
+                :name="cat.id === 'funrun' ? 'star-ornament' : 'snowflake-ornament'"
+                class="reg-cat-ornament"
+              />
             </div>
 
             <div class="cat-select-body">
@@ -2518,6 +2562,7 @@ async function submitWaitlist(): Promise<void> {
           <div class="passenger-stack">
             <!-- CARD A: DATA PEMESAN -->
             <div class="card buyer-contact-card">
+              <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
               <div class="card-section-head">
                 <div class="head-icon-wrap">
                   <Mail :size="18" />
@@ -3048,10 +3093,12 @@ async function submitWaitlist(): Promise<void> {
           <aside class="bib-preview-col">
             <div class="sticky-preview">
               <div class="preview-summary card-elevated">
+                <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="reg-corner-holly" />
                 <div class="preview-caption">
                   <div class="manifest-title">
                     <Users :size="16" />
                     <strong>Ringkasan Pemesanan</strong>
+                    <XmasPropSvg v-if="isChristmasSeason" name="candy-cane" class="preview-xmas-prop" />
                   </div>
                   <span>Bayar via QRIS Statis Resmi JTOWN</span>
                 </div>
@@ -3117,6 +3164,7 @@ async function submitWaitlist(): Promise<void> {
         </div>
       </section>
     </template>
+    </div>
   </div>
 </template>
 
@@ -3136,6 +3184,43 @@ async function submitWaitlist(): Promise<void> {
   box-shadow: var(--shadow-md);
   color: #ffffff;
   padding: 32px;
+}
+
+.is-xmas .gate-hero {
+  border-color: rgba(231, 203, 143, 0.34);
+  padding-top: 52px;
+}
+
+.gate-xmas-tree {
+  position: absolute;
+  top: 40px;
+  right: 84px;
+  width: 82px;
+  height: 82px;
+  opacity: 0.94;
+  z-index: 1;
+}
+
+.gate-xmas-santa {
+  position: absolute;
+  top: 48px;
+  right: 22px;
+  width: 58px;
+  height: auto;
+  opacity: 0.96;
+  z-index: 1;
+}
+
+.gate-inner {
+  position: relative;
+  z-index: 3;
+}
+
+@media (max-width: 860px) {
+  .gate-xmas-tree,
+  .gate-xmas-santa {
+    display: none;
+  }
 }
 
 .gate-inner {
@@ -3316,11 +3401,27 @@ async function submitWaitlist(): Promise<void> {
   gap: 12px;
 }
 
+.reg-xmas-shell {
+  position: relative;
+  overflow-x: clip;
+  padding-top: 6px;
+}
+
+.reg-xmas-header {
+  margin-bottom: -4px;
+}
+
 .reg-page {
+  position: relative;
+  z-index: 2;
   padding: 32px 20px 76px;
   display: flex;
   flex-direction: column;
   gap: 20px;
+}
+
+.is-xmas .reg-page {
+  padding-top: 28px;
 }
 
 /* 2-Step Stepper */
@@ -3329,6 +3430,10 @@ async function submitWaitlist(): Promise<void> {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
   padding: 16px 20px;
+}
+
+.is-xmas .stepper {
+  border-color: rgba(184, 141, 62, 0.3);
 }
 
 .step-item {
@@ -3368,6 +3473,10 @@ async function submitWaitlist(): Promise<void> {
   color: #ffffff;
 }
 
+.is-xmas .step-item.active .step-circle {
+  background: var(--season-crimson, #9b2226);
+}
+
 .step-item.done {
   color: var(--status-success);
 }
@@ -3384,12 +3493,30 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .tier-banner {
+  position: relative;
+  overflow: hidden;
   padding: 20px 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 16px;
+}
+
+.is-xmas .tier-banner {
+  border-color: rgba(184, 141, 62, 0.32);
+  background: linear-gradient(135deg, #ffffff 0%, #fbf8f1 100%);
+}
+
+.tier-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.tier-banner-gift {
+  width: 44px;
+  height: 44px;
 }
 
 .tier-banner h2 {
@@ -3431,14 +3558,28 @@ async function submitWaitlist(): Promise<void> {
   box-shadow: var(--shadow-md);
 }
 
+.is-xmas .cat-select-card.selected {
+  border-color: var(--season-gold, #b88d3e);
+}
+
 .cat-select-card.soldout {
   opacity: 0.82;
 }
 
 .cat-select-thumb {
+  position: relative;
   aspect-ratio: 16 / 8;
   background: var(--bg-dark);
   overflow: hidden;
+}
+
+.reg-cat-ornament {
+  position: absolute;
+  top: 0;
+  right: 12px;
+  width: 38px;
+  height: auto;
+  z-index: 2;
 }
 
 .cat-select-thumb img {
@@ -3686,6 +3827,8 @@ async function submitWaitlist(): Promise<void> {
 .buyer-contact-card,
 .passenger-card,
 .waiver-submit-card {
+  position: relative;
+  overflow: hidden;
   padding: 24px;
   display: flex;
   flex-direction: column;
@@ -4092,11 +4235,22 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .preview-summary {
+  position: relative;
+  overflow: hidden;
   padding: 20px;
   display: flex;
   flex-direction: column;
   gap: 10px;
   font-size: 0.86rem;
+}
+
+.is-xmas .preview-summary {
+  border: 1px solid rgba(184, 141, 62, 0.32);
+}
+
+.preview-xmas-prop {
+  width: 24px;
+  height: auto;
 }
 
 .manifest-title {
@@ -4244,6 +4398,8 @@ async function submitWaitlist(): Promise<void> {
 
 .checkout-main,
 .upload-proof-card {
+  position: relative;
+  overflow: hidden;
   padding: 24px;
   display: flex;
   flex-direction: column;
@@ -4269,6 +4425,12 @@ async function submitWaitlist(): Promise<void> {
   border-radius: 10px;
   text-align: right;
   border: 1px solid #fcd34d;
+}
+
+.is-xmas .expiry-box {
+  background: linear-gradient(135deg, #fff8eb 0%, #fef2f2 100%);
+  color: #9b2226;
+  border-color: rgba(184, 141, 62, 0.45);
 }
 
 .expiry-box small {
@@ -4570,7 +4732,14 @@ async function submitWaitlist(): Promise<void> {
 }
 
 /* Waiting Verification & Rejected/Expired Card */
+.voucher-xmas-gift {
+  width: 26px;
+  height: 26px;
+}
+
 .waiting-verification-card {
+  position: relative;
+  overflow: hidden;
   padding: 28px;
   display: flex;
   flex-direction: column;
@@ -4578,6 +4747,17 @@ async function submitWaitlist(): Promise<void> {
   max-width: 820px;
   margin: 0 auto;
   width: 100%;
+}
+
+.wv-badge-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wv-xmas-bell {
+  width: 30px;
+  height: 30px;
 }
 
 .wv-head {
@@ -4625,6 +4805,8 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .expired-late-upload-box {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-muted);
   border: 1px solid rgba(16, 185, 129, 0.35);
   border-radius: 12px;
@@ -4632,6 +4814,10 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.is-xmas .expired-late-upload-box {
+  border-color: rgba(184, 141, 62, 0.4);
 }
 
 .expired-late-head {
@@ -4667,10 +4853,21 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .email-dispatched-banner {
+  position: relative;
+  overflow: hidden;
   padding: 24px;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.is-xmas .email-dispatched-banner {
+  border: 1px solid rgba(184, 141, 62, 0.36);
+}
+
+.paid-xmas-wreath {
+  width: 28px;
+  height: 28px;
 }
 
 .edb-badges {
@@ -4762,6 +4959,11 @@ async function submitWaitlist(): Promise<void> {
   grid-template-columns: 1fr 205px;
   overflow: hidden;
   border: 1px solid var(--border-strong);
+}
+
+.is-xmas .boarding-ticket {
+  border: 1.5px solid rgba(184, 141, 62, 0.42);
+  box-shadow: var(--shadow-md);
 }
 
 .bt-main {
@@ -4875,12 +5077,38 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .lookup-bar {
+  position: relative;
+  overflow: hidden;
   padding: 16px 20px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+.lookup-title-row {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.lookup-title-row .inline-santa-hat {
+  margin-top: 2px;
+}
+
+.reg-corner-holly {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 56px;
+  height: auto;
+  z-index: 1;
+}
+
+.inline-santa-hat {
+  width: 20px;
+  height: auto;
 }
 
 .lookup-copy {

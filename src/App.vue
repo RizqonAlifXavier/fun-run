@@ -5,6 +5,7 @@ import LandingView from '@/components/LandingView.vue'
 import NavbarHeader from '@/components/NavbarHeader.vue'
 import RegistrationFlow from '@/components/RegistrationFlow.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
+import XmasSectionGarnish from '@/components/christmas/XmasSectionGarnish.vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 
@@ -18,8 +19,8 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
   <!-- DEDICATED ADMIN DASHBOARD PORTAL (#/admin) -->
   <AdminPanelView v-if="store.portalMode.value === 'admin'" />
 
-  <!-- PUBLIC BUYER PORTAL (#/) -->
-  <div v-else class="app-shell">
+  <!-- PUBLIC BUYER PORTAL (#/) — AUTOMATICALLY SHOWS JTOWN CHRISTMAS THEME DEC 1–31 WIB -->
+  <div v-else class="app-shell" :class="{ 'buyer-christmas-theme': store.isChristmasSeason.value }">
     <!-- LIVE ALERT NOTIFICATION WHEN TICKET SALES OPEN -->
     <div
       v-if="store.isSalesOpen.value && store.myWaitlistEntry.value"
@@ -51,7 +52,8 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
     </main>
 
     <footer class="app-footer no-print">
-      <div class="container">
+      <XmasSectionGarnish v-if="store.isChristmasSeason.value" variant="footer-chrome" />
+      <div class="container footer-inner">
         <div class="footer-grid">
           <div class="footer-col">
             <div class="footer-title">
@@ -98,13 +100,19 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
           </div>
         </div>
 
+        <XmasSectionGarnish v-if="store.isChristmasSeason.value" variant="footer-props" />
+
         <div class="footer-bottom">
           <span>&copy; 2027 {{ DEFAULT_EVENT_INFO.organizer }}</span>
+          <span v-if="store.isChristmasSeason.value" class="footer-xmas-greeting">
+            &#10022; Selamat Hari Natal &amp; Menyambut Tahun Baru &#10022;
+          </span>
+          <span>Jatinegara, Jakarta Timur</span>
         </div>
       </div>
     </footer>
 
-    <WhatsAppBadge floating label="Chat Admin WA" />
+    <WhatsAppBadge floating :festive="store.isChristmasSeason.value" label="Chat Admin WA" />
   </div>
 </template>
 
@@ -142,10 +150,22 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
 }
 
 .app-footer {
+  position: relative;
+  overflow: hidden;
   background: var(--bg-dark);
   color: #d1fae5;
   padding: 40px 0 24px;
   border-top: 1px solid rgba(167, 243, 208, 0.14);
+}
+
+.buyer-christmas-theme .app-footer {
+  padding: 58px 0 28px;
+  border-top-color: rgba(184, 141, 62, 0.28);
+}
+
+.footer-inner {
+  position: relative;
+  z-index: 2;
 }
 
 .footer-grid {
@@ -154,6 +174,10 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
   gap: 24px;
   align-items: start;
   padding-bottom: 24px;
+}
+
+.buyer-christmas-theme .footer-grid {
+  padding-bottom: 12px;
 }
 
 .footer-col {
@@ -219,11 +243,27 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
 }
 
 .footer-bottom {
-  padding-top: 18px;
+  padding-top: 16px;
   border-top: 1px solid rgba(167, 243, 208, 0.14);
   font-size: 0.78rem;
   color: #86efac;
-  text-align: center;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+.footer-xmas-greeting {
+  color: #e7cb8f;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+@media (max-width: 1380px) {
+  .footer-bottom {
+    padding-right: 68px;
+  }
 }
 
 @media (max-width: 820px) {
@@ -232,8 +272,19 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
     gap: 24px;
   }
 
-  .app-footer {
-    padding: 32px 0 96px;
+  .app-footer,
+  .buyer-christmas-theme .app-footer {
+    padding: 40px 0 96px;
+  }
+
+  .buyer-christmas-theme .app-footer {
+    padding-top: 52px;
+  }
+
+  .footer-bottom {
+    padding-right: 0;
+    flex-direction: column;
+    text-align: center;
   }
 }
 </style>

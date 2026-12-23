@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import XmasPropSvg from '@/components/christmas/XmasPropSvg.vue'
 import { DEFAULT_EVENT_INFO } from '@/data/defaultConfig'
 
 const props = defineProps<{
   floating?: boolean
+  festive?: boolean
   label?: string
   message?: string
 }>()
@@ -23,10 +25,11 @@ const waHref = computed(() => {
     target="_blank"
     rel="noopener noreferrer"
     class="wa-badge"
-    :class="{ 'wa-floating': floating }"
+    :class="{ 'wa-floating': floating, 'wa-festive': festive }"
     aria-label="Chat Admin via WhatsApp"
     title="Chat Admin via WhatsApp"
   >
+    <XmasPropSvg v-if="floating && festive" name="santa-hat" class="wa-xmas-hat" />
     <span class="wa-icon" aria-hidden="true">
       <svg viewBox="0 0 24 24" :width="floating ? 26 : 17" :height="floating ? 26 : 17" fill="currentColor">
         <path
@@ -92,6 +95,22 @@ const waHref = computed(() => {
   color: #04291d;
   border: 2px solid #ffffff;
   box-shadow: var(--shadow-md);
+}
+
+.wa-xmas-hat {
+  position: absolute;
+  top: -13px;
+  right: -3px;
+  width: 24px;
+  height: auto;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.wa-floating.wa-festive {
+  overflow: visible;
+  border-color: #e7cb8f;
+  box-shadow: 0 8px 22px rgba(4, 41, 29, 0.24), 0 0 0 2px rgba(184, 141, 62, 0.28);
 }
 
 .wa-floating:hover {
