@@ -502,6 +502,10 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     const p1 = makeParticipant(1, 'funrun')
     const p2 = makeParticipant(2, 'kiddash')
 
+    await store.refreshPublicState()
+    const beforeFrAvail = store.getAvailableQuota('funrun')
+    const beforeKdAvail = store.getAvailableQuota('kiddash')
+
     // Mixed adult + child booking locks BOTH categories simultaneously
     const res = await store.checkoutAndLockSeats({
       buyer: { fullName: 'Danu', email: 'danu@jtown.id', phone: '081234567890' },
@@ -516,14 +520,14 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.equal(res.order.totalAmount, res.order.subtotal)
     assert.equal(res.order.totalAmount % 1000, 0)
     assert.match(res.order.paymentUniqueId ?? '', /^PAY-[A-F0-9]{8,}$/)
-    assert.equal(store.getAvailableQuota('funrun'), 24)
-    assert.equal(store.getAvailableQuota('kiddash'), 149)
+    assert.equal(store.getAvailableQuota('funrun'), beforeFrAvail - 1)
+    assert.equal(store.getAvailableQuota('kiddash'), beforeKdAvail - 1)
 
     // Buyer voluntarily cancels hold -> seats immediately released!
     const cancelled = await store.cancelActiveHold(res.order.orderId, res.order.bookingCode)
     assert.equal(cancelled.ok, true)
-    assert.equal(store.getAvailableQuota('funrun'), 25)
-    assert.equal(store.getAvailableQuota('kiddash'), 150)
+    assert.equal(store.getAvailableQuota('funrun'), beforeFrAvail)
+    assert.equal(store.getAvailableQuota('kiddash'), beforeKdAvail)
 
     // Re-checkout, upload proof (stops timer -> WAITING_VERIFICATION), Admin approves -> PAID + BIBs!
     const res2 = await store.checkoutAndLockSeats({

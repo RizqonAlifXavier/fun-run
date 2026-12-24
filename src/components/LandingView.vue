@@ -320,14 +320,25 @@ function categoryPriceCaption(catId: RaceCategory['id'], includeStatus = false):
 
 function categoryStatusBadgeText(catId: RaceCategory['id']): string {
   const status = store.getCategorySalesStatus(catId)
+  const offer = categoryOffer(catId)
   if (status === 'OPEN') return 'Dibuka'
   if (status === 'CLOSED') {
-    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value) ? 'Sold Out' : 'Ditutup'
+    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value) && !offer.isPromoActive
+      ? 'Sold Out'
+      : 'Ditutup'
   }
   return 'Coming Soon'
 }
 
 function categoryCountdown(cat: RaceCategory) {
+  const offer = categoryOffer(cat.id)
+  if (offer.isPromoActive && natalPromoCountdownMs.value > 0) {
+    return {
+      label: 'Promo Natal berakhir dlm',
+      targetMs: natalPromoEndsAtMs.value,
+      remainingMs: natalPromoCountdownMs.value,
+    }
+  }
   return resolveCategoryCountdown(
     cat,
     store.getCategorySalesStatus(cat.id),

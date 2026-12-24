@@ -967,7 +967,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(quotaRes.status, 503)
   })
 
-  it('9. Enforces 5 official waves (EB I 135k/25, EB II 155k/100, Presales 185k/100, Normal 225k/150, Gel.2 225k/50), flat Kids Dash (175k/150), and independent category controls', async () => {
+  it('9. Enforces 5 official waves (EB I 135k/25, EB II 155k/50, Presales 185k/100, Normal 225k/150, Gel.2 225k/50), flat Kids Dash (175k/150), and independent category controls', async () => {
     const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
     const beforeAll = Date.parse('2026-12-05T10:00:00+07:00')
     const duringWar = Date.parse('2026-12-05T21:30:00+07:00')
