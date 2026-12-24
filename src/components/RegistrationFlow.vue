@@ -65,8 +65,10 @@ import {
   isOfficialEb1VoucherCode,
   isWaveQuotaExhausted,
   normalizeEb1VoucherCode,
+  resolveEffectiveCategoryOffer,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
+  type EffectiveCategoryOffer,
 } from '@/utils/pricing'
 import {
   isValidEmail,
@@ -351,9 +353,70 @@ function categoryDisplayQuota(catId: RaceCategoryId) {
 }
 
 const subtotal = computed(() => {
-  const frPrice = getCategoryPrice(activeTier.value, 'funrun') * ticketCounts.funrun
-  const kdPrice = getCategoryPrice(activeTier.value, 'kiddash') * ticketCounts.kiddash
+  const frPrice = funrunOffer.value.unitPrice * ticketCounts.funrun
+  const kdPrice = kiddashOffer.value.unitPrice * ticketCounts.kiddash
   return frPrice + kdPrice
+})
+
+const funrunOffer = computed<EffectiveCategoryOffer>(() => {
+  const cat = store.categories.value.find((c) => c.id === 'funrun')
+  return resolveEffectiveCategoryOffer({
+    categoryId: 'funrun',
+    qtyNeeded: Math.max(1, ticketCounts.funrun),
+    activeTier: displayTier.value,
+    natalPromo: store.natalPromo.value,
+    salesMode: store.salesMode.value,
+    categorySalesMode: cat?.salesMode,
+    categoryStatus: store.getCategorySalesStatus('funrun'),
+    nowMs: store.effectiveNowMs.value,
+  })
+})
+
+const kiddashOffer = computed<EffectiveCategoryOffer>(() => {
+  const cat = store.categories.value.find((c) => c.id === 'kiddash')
+  return resolveEffectiveCategoryOffer({
+    categoryId: 'kiddash',
+    qtyNeeded: Math.max(1, ticketCounts.kiddash),
+    activeTier: displayTier.value,
+    natalPromo: store.natalPromo.value,
+    salesMode: store.salesMode.value,
+    categorySalesMode: cat?.salesMode,
+    categoryStatus: store.getCategorySalesStatus('kiddash'),
+    nowMs: store.effectiveNowMs.value,
+  })
+})
+
+function step1OfferForCategory(catId: RaceCategoryId): EffectiveCategoryOffer {
+  return catId === 'kiddash' ? kiddashOffer.value : funrunOffer.value
+}
+
+function shouldShowStep1CrossedPrice(catId: RaceCategoryId): boolean {
+  const offer = step1OfferForCategory(catId)
+  if (catId === 'kiddash') {
+    return offer.isPromoActive && offer.unitPrice < offer.fallbackPrice
+  }
+  return shouldShowCrossedNormalPrice(store.tiers.value, displayTier.value, catId) || offer.isPromoActive
+}
+
+function getStep1NormalComparePrice(catId: RaceCategoryId): number {
+  const offer = step1OfferForCategory(catId)
+  if (catId === 'kiddash') return offer.fallbackPrice
+  return getNormalPrice(store.tiers.value, catId)
+}
+
+const step1ExpectedTierId = computed(() => {
+  if (ticketCounts.funrun > 0) return funrunOffer.value.effectiveTierId
+  if (kiddashOffer.value.isPromoActive) return kiddashOffer.value.effectiveTierId
+  return activeTier.value.id
+})
+
+const step1SummaryWaveTag = computed(() => {
+  const frUsesPromo = ticketCounts.funrun > 0 && funrunOffer.value.isPromoActive
+  const kdUsesPromo = ticketCounts.kiddash > 0 && kiddashOffer.value.isPromoActive
+  if (frUsesPromo && (ticketCounts.kiddash === 0 || kdUsesPromo)) return funrunOffer.value.effectiveTierTag
+  if (kdUsesPromo && ticketCounts.funrun === 0) return kiddashOffer.value.effectiveTierTag
+  if (frUsesPromo || kdUsesPromo) return `${activeTier.value.tag} + PROMO`
+  return activeTier.value.tag
 })
 
 const bookingCategorySummary = computed(() => {
@@ -739,7 +802,7 @@ async function submitAndLockSeats(): Promise<void> {
       waiverAccepted: waiverAccepted.value,
       preferredMethod: 'qris_statis',
       idempotencyKey: checkoutIdempotencyKey.value,
-      expectedTierId: activeTier.value.id,
+      expectedTierId: step1ExpectedTierId.value,
       expectedTotalAmount: subtotal.value,
     })
 
@@ -2467,10 +2530,34 @@ async function submitWaitlist(): Promise<void> {
                 </div>
                 <div class="csw-list">
                   <div
+                    v-if="step1OfferForCategory(cat.id).isPromoWindow"
+                    class="csw-row"
+                    :class="{ 'is-active': step1OfferForCategory(cat.id).isPromoActive }"
+                  >
+                    <span class="csw-name">
+                      Promo Natal
+                      <small>(25–27 Des &middot; sisa {{ step1OfferForCategory(cat.id).promoRemainingSlots }}/50)</small>
+                    </span>
+                    <span class="csw-price-group">
+                      <s class="strike-inline mono">
+                        {{ formatIDR(step1OfferForCategory(cat.id).fallbackPrice) }}
+                      </s>
+                      <strong class="mono">
+                        {{
+                          step1OfferForCategory(cat.id).isPromoExhausted
+                            ? 'HABIS'
+                            : formatIDR(step1OfferForCategory(cat.id).promoPrice)
+                        }}
+                      </strong>
+                    </span>
+                  </div>
+                  <div
                     v-for="tier in visibleTiersForStep1"
                     :key="`step1-${cat.id}-${tier.id}`"
                     class="csw-row"
-                    :class="{ 'is-active': tier.id === displayTier.id }"
+                    :class="{
+                      'is-active': !step1OfferForCategory(cat.id).isPromoActive && tier.id === displayTier.id,
+                    }"
                   >
                     <span class="csw-name">{{ tier.name }} <small>({{ formatWaveShortPeriod(tier) }})</small></span>
                     <span class="csw-price-group">
@@ -2492,20 +2579,45 @@ async function submitWaitlist(): Promise<void> {
               <div class="cat-counter-row">
                 <div class="cat-price-col">
                   <strong class="cat-price-num mono">
-                    {{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}
+                    {{ formatIDR(step1OfferForCategory(cat.id).unitPrice) }}
                   </strong>
                   <small>
                     / tiket
                     <span
-                      v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                      v-if="shouldShowStep1CrossedPrice(cat.id)"
                       class="cat-normal-compare"
                     >
                       Normal
                       <s class="strike-inline mono">
-                        {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                        {{ formatIDR(getStep1NormalComparePrice(cat.id)) }}
                       </s>
                     </span>
                   </small>
+                  <span
+                    v-if="step1OfferForCategory(cat.id).isPromoActive"
+                    class="step1-promo-note"
+                  >
+                    Promo Natal (25&ndash;27 Des) &middot; Sisa
+                    <strong class="mono">
+                      {{ step1OfferForCategory(cat.id).promoRemainingSlots }}/{{ step1OfferForCategory(cat.id).promoTotalSlots }}
+                    </strong>
+                    slot
+                  </span>
+                  <span
+                    v-else-if="step1OfferForCategory(cat.id).isFallbackDueToQty"
+                    class="step1-promo-fallback"
+                  >
+                    Sisa promo tinggal {{ step1OfferForCategory(cat.id).promoRemainingSlots }} slot &mdash; untuk
+                    {{ ticketCounts[cat.id] }} tiket berlaku {{ step1OfferForCategory(cat.id).fallbackTierName }}
+                    ({{ formatIDR(step1OfferForCategory(cat.id).fallbackPrice) }})
+                  </span>
+                  <span
+                    v-else-if="step1OfferForCategory(cat.id).isPromoExhausted"
+                    class="step1-promo-fallback"
+                  >
+                    Kuota promo 50 tiket habis &middot; Berlaku {{ step1OfferForCategory(cat.id).fallbackTierName }}
+                    ({{ formatIDR(step1OfferForCategory(cat.id).fallbackPrice) }})
+                  </span>
                 </div>
 
                 <div class="qty-stepper">
@@ -3128,7 +3240,7 @@ async function submitWaitlist(): Promise<void> {
                       </small>
                     </div>
                     <span class="mono manifest-price">
-                      {{ formatIDR(getCategoryPrice(activeTier, p.categoryId ?? 'funrun')) }}
+                      {{ formatIDR(step1OfferForCategory(p.categoryId ?? 'funrun').unitPrice) }}
                     </span>
                   </div>
                 </div>
@@ -3137,7 +3249,7 @@ async function submitWaitlist(): Promise<void> {
 
                 <div class="ps-row">
                   <span>Gelombang Tarif</span>
-                  <span class="badge badge-coral">{{ activeTier.tag }}</span>
+                  <span class="badge badge-coral">{{ step1SummaryWaveTag }}</span>
                 </div>
                 <div class="ps-row">
                   <span>Biaya Admin</span>
@@ -3769,6 +3881,26 @@ async function submitWaitlist(): Promise<void> {
 .hold-count-text {
   color: #b45309;
   font-weight: 600;
+}
+
+.step1-promo-note {
+  margin-top: 4px;
+  display: inline-block;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #065f46;
+  background: #ecfdf5;
+  border: 1px solid #a7f3d0;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.step1-promo-fallback {
+  margin-top: 4px;
+  display: inline-block;
+  font-size: 0.73rem;
+  color: #92400e;
+  line-height: 1.35;
 }
 
 .empty-selection-card {

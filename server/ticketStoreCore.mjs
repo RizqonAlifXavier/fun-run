@@ -23,6 +23,22 @@ export const GIVEAWAY_SERVER_CONFIG = {
   activeUntil: '2027-01-10T23:59',
 }
 
+export const NATAL_PROMO_SERVER_CONFIG = {
+  id: 'natal-promo',
+  label: 'Promo Natal & Tahun Baru',
+  price: 150000,
+  startAt: '2026-12-25T00:00',
+  endAt: '2026-12-28T00:00',
+  funrunTotalSlots: 50,
+  kiddashTotalSlots: 50,
+}
+
+export function isServerNatalPromoWindow(nowMs = Date.now()) {
+  const start = parseTierDateMs(NATAL_PROMO_SERVER_CONFIG.startAt)
+  const end = parseTierDateMs(NATAL_PROMO_SERVER_CONFIG.endAt)
+  return nowMs >= start && nowMs < end
+}
+
 export const EARLY_BIRD_1_VOUCHER_SERVER_CONFIG = {
   label: 'Voucher Early Bird I (Rp 135.000)',
   price: 135000,
@@ -106,12 +122,12 @@ export const DEFAULT_SERVER_TIERS = [
     id: 'early-bird',
     name: 'Early Bird II',
     tag: 'EARLY BIRD II',
-    description: 'Gelombang Early Bird II (6–13 Des 2026) kuota 100 tiket Umum 5K.',
+    description: 'Gelombang Early Bird II (6–13 Des 2026) kuota 50 tiket Umum 5K (50 kuota dialihkan ke Promo Natal & Tahun Baru).',
     startAt: '2026-12-06T00:00',
     endAt: '2026-12-13T23:59',
     enabled: true,
     mode: 'auto',
-    waveQuota: 100,
+    waveQuota: 50,
     highlightColor: '#0F766E',
     prices: { funrun: 155000, kiddash: 175000 },
   },
@@ -289,22 +305,44 @@ function isExpiredHoldBlockedBySchedule(row, state, nowMs) {
 
   if (
     (row.funrun_qty > 0 &&
-      resolveServerCategoryStatus(frCat, salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !==
-        'OPEN') ||
+      resolveServerCategoryStatus(
+        frCat,
+        salesMode,
+        pricingNow.pricingPhase,
+        nowMs,
+        pricingNow.activeTier,
+        state?.natalPromo,
+      ) !== 'OPEN') ||
     (row.kiddash_qty > 0 &&
-      resolveServerCategoryStatus(kdCat, salesMode, pricingNow.pricingPhase, nowMs, pricingNow.activeTier) !==
-        'OPEN')
+      resolveServerCategoryStatus(
+        kdCat,
+        salesMode,
+        pricingNow.pricingPhase,
+        nowMs,
+        pricingNow.activeTier,
+        state?.natalPromo,
+      ) !== 'OPEN')
   ) {
     return true
   }
 
-  // Also ensure an ALREADY EXPIRED hold from a past wave (e.g. Early Bird I) cannot resurrect after that wave ended
-  if (row.funrun_qty > 0 && !isSpecialPromoOrderRow(row) && salesMode === 'auto') {
-    const orderWave = tiers.find((t) => t.id === row.tier_id)
-    if (orderWave && getServerTierMode(orderWave) === 'auto') {
-      const waveEndMs = parseTierDateMs(orderWave.endAt)
-      if (waveEndMs > 0 && nowMs >= waveEndMs) {
-        return true
+  // Also ensure an ALREADY EXPIRED hold from a past wave (e.g. Early Bird I or Promo Natal) cannot resurrect after that wave ended
+  if (salesMode === 'auto') {
+    const promoEndMs = parseTierDateMs(NATAL_PROMO_SERVER_CONFIG.endAt)
+    if (Number(row.promo_kiddash_qty) > 0 && promoEndMs > 0 && nowMs >= promoEndMs) {
+      return true
+    }
+    if (row.funrun_qty > 0 && !isSpecialPromoOrderRow(row)) {
+      if (row.tier_id === NATAL_PROMO_SERVER_CONFIG.id) {
+        if (promoEndMs > 0 && nowMs >= promoEndMs) return true
+      } else {
+        const orderWave = tiers.find((t) => t.id === row.tier_id)
+        if (orderWave && getServerTierMode(orderWave) === 'auto') {
+          const waveEndMs = parseTierDateMs(orderWave.endAt)
+          if (waveEndMs > 0 && nowMs >= waveEndMs) {
+            return true
+          }
+        }
       }
     }
   }
@@ -560,6 +598,7 @@ export function resolveServerCategoryStatus(
   pricingPhase,
   nowMs = Date.now(),
   activeTier = null,
+  natalPromo = null,
 ) {
   if (globalSalesMode === 'closed') return 'CLOSED'
   if (globalSalesMode === 'coming_soon') return 'COMING_SOON'
@@ -583,7 +622,11 @@ export function resolveServerCategoryStatus(
 
   if (pricingPhase === 'COMING_SOON') return 'COMING_SOON'
   if (pricingPhase === 'ENDED') return 'CLOSED'
-  if (cat?.id === 'funrun' && isServerWaveExhausted(activeTier)) return 'CLOSED'
+  if (cat?.id === 'funrun') {
+    const promoHasSeats =
+      isServerNatalPromoWindow(nowMs) && (natalPromo?.funrunRemainingSlots ?? 0) > 0
+    if (!promoHasSeats && isServerWaveExhausted(activeTier)) return 'CLOSED'
+  }
   return 'OPEN'
 }
 
@@ -628,6 +671,22 @@ function buildSupabaseHeaders(supabaseKey, extraHeaders = {}) {
   return headers
 }
 
+function getPromoKiddashQtyFromRow(row) {
+  const explicit = Number(row?.promo_kiddash_qty ?? row?.promoKiddashQty ?? 0)
+  if (explicit > 0) return explicit
+  if (row?.tier_id !== NATAL_PROMO_SERVER_CONFIG.id && !Array.isArray(row?.participants)) return 0
+  let count = 0
+  for (const p of Array.isArray(row?.participants) ? row.participants : []) {
+    if (
+      (p?.categoryId === 'kiddash' || (!p?.categoryId && row?.category_id === 'kiddash')) &&
+      Number(p?.unitPrice) === NATAL_PROMO_SERVER_CONFIG.price
+    ) {
+      count += 1
+    }
+  }
+  return count
+}
+
 function mapDbRowToOrder(row) {
   if (!row) return null
   if (row.orderId && row.payment) return structuredClone(row)
@@ -639,6 +698,7 @@ function mapDbRowToOrder(row) {
       ? 'mandiri_transfer'
       : 'qris_statis'
   const paymentUniqueId = cleanText(row.payment_unique_id, 32).toUpperCase() || undefined
+  const promoKiddashQty = getPromoKiddashQtyFromRow(row)
   return {
     orderId: row.order_id,
     bookingCode: row.booking_code,
@@ -660,6 +720,7 @@ function mapDbRowToOrder(row) {
     totalAmount: Number(row.total_amount) || 0,
     isGiveaway,
     promoCode: row.promo_code || undefined,
+    promoKiddashQty,
     participants: Array.isArray(row.participants) ? row.participants : [],
     waiverAccepted: true,
     payment: {
@@ -907,6 +968,7 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       nowMs,
       // Voucher EB1 draws from dedicated 10 slots inside global funrun quota, bypassing public wave exhaustion
       promoCode && catId === 'funrun' ? null : enrichedActiveTier,
+      state?.natalPromo,
     )
     if (catStatus !== 'OPEN') {
       const catLabel = catId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K'
@@ -937,6 +999,27 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
   }
 
   const tier = pricing.activeTier
+  let reqFunrunQty = 0
+  let reqKiddashQty = 0
+  for (const rawItem of rawPax) {
+    if (rawItem?.categoryId === 'kiddash') reqKiddashQty += 1
+    else reqFunrunQty += 1
+  }
+  const inNatalWindow =
+    state?.salesMode !== 'closed' &&
+    state?.salesMode !== 'coming_soon' &&
+    isServerNatalPromoWindow(nowMs)
+  const natalFrRem = Math.max(
+    0,
+    Number(state?.natalPromo?.funrunRemainingSlots ?? NATAL_PROMO_SERVER_CONFIG.funrunTotalSlots),
+  )
+  const natalKdRem = Math.max(
+    0,
+    Number(state?.natalPromo?.kiddashRemainingSlots ?? NATAL_PROMO_SERVER_CONFIG.kiddashTotalSlots),
+  )
+  const useNatalFunrun = !promoCode && inNatalWindow && reqFunrunQty > 0 && natalFrRem >= reqFunrunQty
+  const useNatalKiddash = !promoCode && inNatalWindow && reqKiddashQty > 0 && natalKdRem >= reqKiddashQty
+
   let funrunQty = 0
   let kiddashQty = 0
   let subtotal = 0
@@ -984,9 +1067,13 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       }
     }
 
+    const applyNatalUnit =
+      (catId === 'funrun' && useNatalFunrun) || (catId === 'kiddash' && useNatalKiddash)
     const unitPrice = promoCode
       ? EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
-      : Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
+      : applyNatalUnit
+        ? NATAL_PROMO_SERVER_CONFIG.price
+        : Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
     if (catId === 'kiddash') kiddashQty += 1
     else funrunQty += 1
     subtotal += unitPrice
@@ -1014,7 +1101,14 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
         id: 'war-ticket',
         name: 'Early Bird I',
       }
-    : tier
+    : useNatalFunrun || (funrunQty === 0 && useNatalKiddash)
+      ? {
+          id: NATAL_PROMO_SERVER_CONFIG.id,
+          name: NATAL_PROMO_SERVER_CONFIG.label,
+        }
+      : tier
+
+  const promoKiddashQty = useNatalKiddash ? kiddashQty : 0
 
   const expectedTierId = cleanText(input?.expectedTierId, 40)
   const hasExpectedAmount =
@@ -1023,7 +1117,7 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
     Number.isFinite(Number(input.expectedTotalAmount))
   const expectedTierMatches =
     !expectedTierId ||
-    expectedTierId === tier.id ||
+    expectedTierId === effectiveOrderTier.id ||
     (Boolean(promoCode) && expectedTierId === 'war-ticket')
   if (
     !expectedTierMatches ||
@@ -1033,7 +1127,7 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       ok: false,
       code: 'WAVE_PRICE_CHANGED',
       status: 409,
-      error: `Gelombang harga baru saja berganti ke ${tier.name} (total diperbarui menjadi ${formatIdrSimple(subtotal)}). Periksa ringkasan harga lalu klik Lanjut Pembayaran sekali lagi.`,
+      error: `Gelombang harga atau kuota promo baru saja berubah ke ${effectiveOrderTier.name} (total diperbarui menjadi ${formatIdrSimple(subtotal)}). Periksa ringkasan harga lalu klik Lanjut Pembayaran sekali lagi.`,
     }
   }
 
@@ -1073,6 +1167,7 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
       promoCode: promoCode || undefined,
       funrunQty,
       kiddashQty,
+      promoKiddashQty,
       paymentMethod,
       expiresAt,
       eticket: {
@@ -1221,6 +1316,28 @@ export function createTicketStore(env = {}) {
     })
   }
 
+  function buildNatalPromoStatsObject(frConfirmed, frReserved, kdConfirmed, kdReserved) {
+    const funrunUsedSlots = frConfirmed + frReserved
+    const kiddashUsedSlots = kdConfirmed + kdReserved
+    return {
+      id: NATAL_PROMO_SERVER_CONFIG.id,
+      label: NATAL_PROMO_SERVER_CONFIG.label,
+      price: NATAL_PROMO_SERVER_CONFIG.price,
+      startAt: NATAL_PROMO_SERVER_CONFIG.startAt,
+      endAt: NATAL_PROMO_SERVER_CONFIG.endAt,
+      funrunTotalSlots: NATAL_PROMO_SERVER_CONFIG.funrunTotalSlots,
+      funrunConfirmedSlots: frConfirmed,
+      funrunReservedSlots: frReserved,
+      funrunUsedSlots,
+      funrunRemainingSlots: Math.max(0, NATAL_PROMO_SERVER_CONFIG.funrunTotalSlots - funrunUsedSlots),
+      kiddashTotalSlots: NATAL_PROMO_SERVER_CONFIG.kiddashTotalSlots,
+      kiddashConfirmedSlots: kdConfirmed,
+      kiddashReservedSlots: kdReserved,
+      kiddashUsedSlots,
+      kiddashRemainingSlots: Math.max(0, NATAL_PROMO_SERVER_CONFIG.kiddashTotalSlots - kiddashUsedSlots),
+    }
+  }
+
   function memBuildWaveAndGiveawayStats(tiersInput, nowMs) {
     const waveMap = new Map()
     for (const t of tiersInput) {
@@ -1228,6 +1345,10 @@ export function createTicketStore(env = {}) {
     }
     let giveawayUsedSlots = 0
     let voucherUsedSlots = 0
+    let natalFrConfirmed = 0
+    let natalFrReserved = 0
+    let natalKdConfirmed = 0
+    let natalKdReserved = 0
     for (const row of mem.orders) {
       const isGiveaway = isReferralOrderRow(row)
       const isVoucher = isEb1VoucherOrderRow(row)
@@ -1244,6 +1365,16 @@ export function createTicketStore(env = {}) {
           if (isConfirmed) eb1Entry.confirmedCount += Number(row.funrun_qty)
           else if (isActiveHold) eb1Entry.reservedCount += Number(row.funrun_qty)
         }
+        continue
+      }
+      const promoKdQty = getPromoKiddashQtyFromRow(row)
+      if (promoKdQty > 0) {
+        if (isConfirmed) natalKdConfirmed += promoKdQty
+        else if (isActiveHold) natalKdReserved += promoKdQty
+      }
+      if (row.tier_id === NATAL_PROMO_SERVER_CONFIG.id && Number(row.funrun_qty) > 0) {
+        if (isConfirmed) natalFrConfirmed += Number(row.funrun_qty)
+        else if (isActiveHold) natalFrReserved += Number(row.funrun_qty)
         continue
       }
       if (Number(row.funrun_qty) > 0 && waveMap.has(row.tier_id)) {
@@ -1284,7 +1415,14 @@ export function createTicketStore(env = {}) {
       remainingSlots: Math.max(0, EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots - voucherUsedSlots),
     }
 
-    return { tiers: enrichedTiers, giveaway, voucherProgram }
+    const natalPromo = buildNatalPromoStatsObject(
+      natalFrConfirmed,
+      natalFrReserved,
+      natalKdConfirmed,
+      natalKdReserved,
+    )
+
+    return { tiers: enrichedTiers, giveaway, voucherProgram, natalPromo }
   }
 
   function mergeSbWaveAndGiveaway(tiersInput, raw) {
@@ -1321,7 +1459,14 @@ export function createTicketStore(env = {}) {
       usedSlots: vUsed,
       remainingSlots: Math.max(0, EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.totalSlots - vUsed),
     }
-    return { tiers, giveaway, voucherProgram }
+    const rawNatal = raw?.natalPromo || {}
+    const natalPromo = buildNatalPromoStatsObject(
+      Math.max(0, Number(rawNatal.funrunConfirmedSlots) || 0),
+      Math.max(0, Number(rawNatal.funrunReservedSlots) || 0),
+      Math.max(0, Number(rawNatal.kiddashConfirmedSlots) || 0),
+      Math.max(0, Number(rawNatal.kiddashReservedSlots) || 0),
+    )
+    return { tiers, giveaway, voucherProgram, natalPromo }
   }
 
   return {
@@ -1339,7 +1484,7 @@ export function createTicketStore(env = {}) {
         const raw = await sbRpc('get_public_ticket_state', { p_now: new Date(nowMs).toISOString() })
         const baseTiers =
           normalizeOfficialTiers(raw?.tiers) ?? structuredClone(DEFAULT_SERVER_TIERS)
-        const { tiers, giveaway, voucherProgram } = mergeSbWaveAndGiveaway(baseTiers, raw)
+        const { tiers, giveaway, voucherProgram, natalPromo } = mergeSbWaveAndGiveaway(baseTiers, raw)
         const result = {
           storageMode: 'supabase',
           salesMode: raw?.salesMode || 'auto',
@@ -1347,6 +1492,7 @@ export function createTicketStore(env = {}) {
           categories: raw?.categories || [],
           giveaway,
           voucherProgram,
+          natalPromo,
           paymentInfo,
         }
         cachedSupabasePublicState = {
@@ -1359,7 +1505,7 @@ export function createTicketStore(env = {}) {
 
       return withMutex(() => {
         memSweepExpired(nowMs)
-        const { tiers, giveaway, voucherProgram } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
+        const { tiers, giveaway, voucherProgram, natalPromo } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
         return {
           storageMode: 'memory',
           salesMode: mem.salesMode,
@@ -1367,6 +1513,7 @@ export function createTicketStore(env = {}) {
           categories: memComputeCategories(nowMs),
           giveaway,
           voucherProgram,
+          natalPromo,
           paymentInfo,
         }
       })
@@ -1529,6 +1676,14 @@ export function createTicketStore(env = {}) {
         if (res.status === 'INVALID_VOUCHER' || res.status === 'INVALID_VOUCHER_ELIGIBILITY') {
           return { ok: false, status: 400, code: res.status, error: res.error || 'Kode voucher tidak valid.' }
         }
+        if (res.status === 'PROMO_QUOTA_EXHAUSTED') {
+          return {
+            ok: false,
+            status: 409,
+            code: 'WAVE_PRICE_CHANGED',
+            error: 'Kuota Promo Natal & Tahun Baru (50 tiket) baru saja habis terambil pendaftar lain. Tarif otomatis kembali ke gelombang yang sedang berjalan.',
+          }
+        }
         if (res.status === 'SOLD_OUT' || res.status === 'HELD_BY_OTHERS') {
           return buildContentionError(res.status, res.categoryId, res.earliestExpiryAt)
         }
@@ -1538,10 +1693,10 @@ export function createTicketStore(env = {}) {
       // SERIALIZED MUTEX EXECUTION (guarantees 0 double-checkout across concurrent promises!)
       return withMutex(() => {
         memSweepExpired(nowMs)
-        const { tiers: enrichedTiers } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
+        const { tiers: enrichedTiers, natalPromo } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
         const check = validateAndPrepareCheckout(
           input,
-          { tiers: enrichedTiers, salesMode: mem.salesMode, categories: mem.categories },
+          { tiers: enrichedTiers, salesMode: mem.salesMode, categories: mem.categories, natalPromo },
           paymentInfo,
           nowMs,
         )
@@ -1621,9 +1776,30 @@ export function createTicketStore(env = {}) {
           }
         }
 
+        if (p.tierId === NATAL_PROMO_SERVER_CONFIG.id && p.funrunQty > 0) {
+          if (p.funrunQty > natalPromo.funrunRemainingSlots) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'WAVE_PRICE_CHANGED',
+              error: 'Kuota Promo Natal & Tahun Baru Umum 5K (50 tiket) baru saja habis terambil pendaftar lain. Tarif otomatis kembali ke gelombang yang sedang berjalan.',
+            }
+          }
+        }
+        if (p.promoKiddashQty > 0) {
+          if (p.promoKiddashQty > natalPromo.kiddashRemainingSlots) {
+            return {
+              ok: false,
+              status: 409,
+              code: 'WAVE_PRICE_CHANGED',
+              error: 'Kuota Promo Natal & Tahun Baru Kids Dash 1K (50 tiket) baru saja habis terambil pendaftar lain. Tarif otomatis kembali ke tarif normal Rp 175.000.',
+            }
+          }
+        }
+
         const activeWave = enrichedTiers.find((t) => t.id === p.tierId)
         const waveCap = Number(activeWave?.waveQuota) || 0
-        if (p.funrunQty > 0 && waveCap > 0 && !p.promoCode) {
+        if (p.funrunQty > 0 && waveCap > 0 && !p.promoCode && p.tierId !== NATAL_PROMO_SERVER_CONFIG.id) {
           const waveAvail = Number(activeWave.waveAvailableCount ?? 0)
           if (p.funrunQty > waveAvail) {
             const confirmedFull = Number(activeWave.waveConfirmedCount ?? 0) + p.funrunQty > waveCap
@@ -1669,6 +1845,7 @@ export function createTicketStore(env = {}) {
           promo_code: p.promoCode || null,
           funrun_qty: p.funrunQty,
           kiddash_qty: p.kiddashQty,
+          promo_kiddash_qty: p.promoKiddashQty || 0,
           payment_method: p.paymentMethod,
           payment_status: 'PENDING_PROOF',
           expires_at: p.expiresAt,
@@ -1827,7 +2004,15 @@ export function createTicketStore(env = {}) {
           )
           return { ok: false, status: 409, code: err.code, error: err.error }
         }
-        if (rpcRes.status === 'EXPIRED_NO_QUOTA') {
+        if (rpcRes.status === 'PROMO_QUOTA_EXHAUSTED') {
+        return {
+          ok: false,
+          status: 409,
+          code: 'WAVE_PRICE_CHANGED',
+          error: 'Kuota Promo Natal & Tahun Baru (50 tiket) sudah penuh oleh peserta lain.',
+        }
+      }
+      if (rpcRes.status === 'EXPIRED_NO_QUOTA') {
           return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota gelombang/kategori sudah terisi pembeli lain.' }
         }
         if (rpcRes.status === 'SALES_CLOSED_EXPIRED') {
@@ -1924,25 +2109,64 @@ export function createTicketStore(env = {}) {
             }
           }
           if (row.funrun_qty > 0 && !isSpecialPromoOrderRow(row)) {
-            const targetWave = mem.tiers.find((t) => t.id === row.tier_id)
-            const waveCap = Number(targetWave?.waveQuota) || 0
-            if (waveCap > 0) {
-              let waveUsedByOthers = 0
+            if (row.tier_id === NATAL_PROMO_SERVER_CONFIG.id) {
+              let frPromoByOthers = 0
               for (const other of mem.orders) {
                 if (other.order_id === row.order_id || isSpecialPromoOrderRow(other)) continue
-                if (other.tier_id !== row.tier_id || !(other.funrun_qty > 0)) continue
+                if (other.tier_id !== NATAL_PROMO_SERVER_CONFIG.id || !(other.funrun_qty > 0)) continue
                 if (
                   other.payment_status === 'WAITING_VERIFICATION' ||
                   other.payment_status === 'PAID' ||
                   (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)
                 ) {
-                  waveUsedByOthers += Number(other.funrun_qty) || 0
+                  frPromoByOthers += Number(other.funrun_qty) || 0
                 }
               }
-              if (waveUsedByOthers + row.funrun_qty > waveCap) {
+              if (frPromoByOthers + row.funrun_qty > NATAL_PROMO_SERVER_CONFIG.funrunTotalSlots) {
                 row.payment_status = 'EXPIRED'
-                return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota gelombang ini sudah diambil pembeli lain.' }
+                return { ok: false, status: 409, code: 'WAVE_PRICE_CHANGED', error: 'Batas waktu 10 menit telah habis dan kuota Promo Natal Umum 5K (50 tiket) sudah penuh diambil pembeli lain.' }
               }
+            } else {
+              const targetWave = mem.tiers.find((t) => t.id === row.tier_id)
+              const waveCap = Number(targetWave?.waveQuota) || 0
+              if (waveCap > 0) {
+                let waveUsedByOthers = 0
+                for (const other of mem.orders) {
+                  if (other.order_id === row.order_id || isSpecialPromoOrderRow(other)) continue
+                  if (other.tier_id !== row.tier_id || !(other.funrun_qty > 0)) continue
+                  if (
+                    other.payment_status === 'WAITING_VERIFICATION' ||
+                    other.payment_status === 'PAID' ||
+                    (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)
+                  ) {
+                    waveUsedByOthers += Number(other.funrun_qty) || 0
+                  }
+                }
+                if (waveUsedByOthers + row.funrun_qty > waveCap) {
+                  row.payment_status = 'EXPIRED'
+                  return { ok: false, status: 409, error: 'Batas waktu 10 menit telah habis dan kuota gelombang ini sudah diambil pembeli lain.' }
+                }
+              }
+            }
+          }
+          const rowPromoKdQty = getPromoKiddashQtyFromRow(row)
+          if (rowPromoKdQty > 0) {
+            let kdPromoByOthers = 0
+            for (const other of mem.orders) {
+              if (other.order_id === row.order_id || isSpecialPromoOrderRow(other)) continue
+              const qKd = getPromoKiddashQtyFromRow(other)
+              if (qKd <= 0) continue
+              if (
+                other.payment_status === 'WAITING_VERIFICATION' ||
+                other.payment_status === 'PAID' ||
+                (other.payment_status === 'PENDING_PROOF' && Date.parse(other.expires_at) > nowMs)
+              ) {
+                kdPromoByOthers += qKd
+              }
+            }
+            if (kdPromoByOthers + rowPromoKdQty > NATAL_PROMO_SERVER_CONFIG.kiddashTotalSlots) {
+              row.payment_status = 'EXPIRED'
+              return { ok: false, status: 409, code: 'WAVE_PRICE_CHANGED', error: 'Batas waktu 10 menit telah habis dan kuota Promo Natal Kids Dash 1K (50 tiket) sudah penuh diambil pembeli lain.' }
             }
           }
         }
@@ -2567,6 +2791,8 @@ export function createTicketStore(env = {}) {
           tiers: pub.tiers,
           categories: pub.categories,
           giveaway: pub.giveaway,
+          voucherProgram: pub.voucherProgram,
+          natalPromo: pub.natalPromo,
           orders,
           waitlist: settingRows?.[0]?.waitlist || [],
           paymentInfo,
@@ -2575,13 +2801,15 @@ export function createTicketStore(env = {}) {
 
       return withMutex(() => {
         memSweepExpired(nowMs)
-        const { tiers, giveaway } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
+        const { tiers, giveaway, voucherProgram, natalPromo } = memBuildWaveAndGiveawayStats(mem.tiers, nowMs)
         return {
           storageMode: 'memory',
           salesMode: mem.salesMode,
           tiers,
           categories: memComputeCategories(nowMs),
           giveaway,
+          voucherProgram,
+          natalPromo,
           orders: mem.orders.map((r) => {
             const mapped = mapDbRowToOrder(r)
             delete mapped.holdSecret

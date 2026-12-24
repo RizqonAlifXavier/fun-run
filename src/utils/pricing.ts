@@ -1,6 +1,7 @@
-import { EARLY_BIRD_1_VOUCHER_PROGRAM } from '@/data/defaultConfig'
+import { EARLY_BIRD_1_VOUCHER_PROGRAM, NATAL_NEW_YEAR_PROMO } from '@/data/defaultConfig'
 import type {
   EffectiveSalesStatus,
+  NatalPromoPublicInfo,
   PricingTier,
   RaceCategoryId,
   RegistrationOrder,
@@ -225,12 +226,135 @@ export function resolveActiveTier(tiers: PricingTier[], nowMs: number): ActivePr
  * Resolves effective open/coming-soon/closed status for an individual race category
  * (`funrun` or `kiddash`), supporting manual open/close and optional custom schedule window.
  */
+export function isNatalPromoWindowWib(
+  promo: Pick<NatalPromoPublicInfo, 'startAt' | 'endAt'> | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!promo) return false
+  const start = parseLocalDateTime(promo.startAt)
+  const end = parseLocalDateTime(promo.endAt)
+  return start > 0 && end > start && nowMs >= start && nowMs < end
+}
+
+/**
+ * Resolves the effective unit price and fallback state per category during Dec 25–27 Promo Natal.
+ * When a category's 50 promo slots run out early (or requested qty exceeds remaining promo slots),
+ * pricing automatically reverts to the active running period wave (e.g. Presales 185k / Normal 225k / Kids 175k).
+ */
+export interface EffectiveCategoryOffer {
+  categoryId: RaceCategoryId
+  isPromoWindow: boolean
+  isPromoActive: boolean
+  isPromoExhausted: boolean
+  isFallbackDueToQty: boolean
+  unitPrice: number
+  fallbackPrice: number
+  promoPrice: number
+  fallbackTierId: string
+  fallbackTierName: string
+  fallbackTierTag: string
+  effectiveTierId: string
+  effectiveTierName: string
+  effectiveTierTag: string
+  promoTotalSlots: number
+  promoUsedSlots: number
+  promoRemainingSlots: number
+  promoEndsAtMs: number
+  promoStartsAtMs: number
+}
+
+export function resolveEffectiveCategoryOffer(params: {
+  categoryId: RaceCategoryId
+  qtyNeeded?: number
+  activeTier: PricingTier
+  natalPromo?: NatalPromoPublicInfo
+  salesMode?: SalesMode
+  categorySalesMode?: ScheduleControlMode
+  categoryStatus?: EffectiveSalesStatus
+  nowMs?: number
+}): EffectiveCategoryOffer {
+  const {
+    categoryId,
+    qtyNeeded = 1,
+    activeTier,
+    natalPromo,
+    salesMode = 'auto',
+    categorySalesMode = 'auto',
+    categoryStatus,
+    nowMs = Date.now(),
+  } = params
+
+  const qty = Math.max(1, Math.round(qtyNeeded || 1))
+  const promoPrice = natalPromo?.price ?? NATAL_NEW_YEAR_PROMO.price
+  const promoStartsAtMs = parseLocalDateTime(natalPromo?.startAt ?? NATAL_NEW_YEAR_PROMO.startAt)
+  const promoEndsAtMs = parseLocalDateTime(natalPromo?.endAt ?? NATAL_NEW_YEAR_PROMO.endAt)
+  const isPromoWindow = Boolean(
+    natalPromo &&
+      salesMode !== 'coming_soon' &&
+      salesMode !== 'closed' &&
+      categorySalesMode !== 'manual_closed' &&
+      promoStartsAtMs > 0 &&
+      promoEndsAtMs > promoStartsAtMs &&
+      nowMs >= promoStartsAtMs &&
+      nowMs < promoEndsAtMs,
+  )
+
+  const promoTotalSlots =
+    categoryId === 'kiddash'
+      ? (natalPromo?.kiddashTotalSlots ?? NATAL_NEW_YEAR_PROMO.kiddashTotalSlots)
+      : (natalPromo?.funrunTotalSlots ?? NATAL_NEW_YEAR_PROMO.funrunTotalSlots)
+  const promoUsedSlots =
+    categoryId === 'kiddash'
+      ? (natalPromo?.kiddashUsedSlots ?? 0)
+      : (natalPromo?.funrunUsedSlots ?? 0)
+  const promoRemainingSlots =
+    categoryId === 'kiddash'
+      ? (natalPromo?.kiddashRemainingSlots ?? promoTotalSlots)
+      : (natalPromo?.funrunRemainingSlots ?? promoTotalSlots)
+
+  const fallbackPrice = getCategoryPrice(activeTier, categoryId)
+  const promoCanApplyForStatus = categoryStatus ? categoryStatus === 'OPEN' : true
+  const isPromoExhausted = isPromoWindow && promoRemainingSlots <= 0
+  const isPromoActive =
+    isPromoWindow && promoCanApplyForStatus && promoRemainingSlots >= qty
+  const isFallbackDueToQty =
+    isPromoWindow && promoCanApplyForStatus && promoRemainingSlots > 0 && qty > promoRemainingSlots
+
+  const effectivePrice = isPromoActive ? Math.min(promoPrice, fallbackPrice) : fallbackPrice
+  const effectiveIsCheaperPromo = isPromoActive && promoPrice < fallbackPrice
+
+  return {
+    categoryId,
+    isPromoWindow,
+    isPromoActive: effectiveIsCheaperPromo,
+    isPromoExhausted,
+    isFallbackDueToQty,
+    unitPrice: effectiveIsCheaperPromo ? promoPrice : fallbackPrice,
+    fallbackPrice,
+    promoPrice,
+    fallbackTierId: activeTier.id,
+    fallbackTierName: activeTier.name,
+    fallbackTierTag: activeTier.tag,
+    effectiveTierId: effectiveIsCheaperPromo ? (natalPromo?.id ?? NATAL_NEW_YEAR_PROMO.id) : activeTier.id,
+    effectiveTierName: effectiveIsCheaperPromo
+      ? (natalPromo?.label ?? NATAL_NEW_YEAR_PROMO.label)
+      : activeTier.name,
+    effectiveTierTag: effectiveIsCheaperPromo ? NATAL_NEW_YEAR_PROMO.tag : activeTier.tag,
+    promoTotalSlots,
+    promoUsedSlots,
+    promoRemainingSlots,
+    promoEndsAtMs,
+    promoStartsAtMs,
+  }
+}
+
 export function resolveCategorySalesStatus(
   cat: { id?: string; salesMode?: ScheduleControlMode; openAt?: string; closeAt?: string } | undefined,
   globalSalesMode: SalesMode,
   pricingPhase: 'COMING_SOON' | 'OPEN' | 'ENDED',
   nowMs: number,
   activeTier?: PricingTier,
+  natalPromo?: NatalPromoPublicInfo,
 ): EffectiveSalesStatus {
   if (globalSalesMode === 'closed') return 'CLOSED'
   if (globalSalesMode === 'coming_soon') return 'COMING_SOON'
@@ -254,7 +378,11 @@ export function resolveCategorySalesStatus(
 
   if (pricingPhase === 'COMING_SOON') return 'COMING_SOON'
   if (pricingPhase === 'ENDED') return 'CLOSED'
-  if (cat?.id === 'funrun' && isWaveQuotaExhausted(activeTier)) return 'CLOSED'
+  if (cat?.id === 'funrun') {
+    const promoHasSeats =
+      isNatalPromoWindowWib(natalPromo, nowMs) && (natalPromo?.funrunRemainingSlots ?? 0) > 0
+    if (!promoHasSeats && isWaveQuotaExhausted(activeTier)) return 'CLOSED'
+  }
   return 'OPEN'
 }
 
@@ -638,7 +766,8 @@ export function splitOrderCategoryStats(
 
 /**
  * Summarizes paid/held tickets and paid IDR revenue per Umum 5K wave cleanly separated from Kids Dash 1K.
- * Redeemed Early Bird I voucher orders (EB1-XXXX) are attributed directly to Early Bird I (`war-ticket`).
+ * Redeemed Early Bird I voucher orders (EB1-XXXX) are attributed directly to Early Bird I (`war-ticket`),
+ * and Christmas Promo (`natal-promo`) Umum 5K tickets are broken out as their own dedicated wave row.
  */
 export function summarizeWaveAndCategorySales(
   orders: RegistrationOrder[],
@@ -647,7 +776,24 @@ export function summarizeWaveAndCategorySales(
 ): WaveCategoryRevenueSummary[] {
   const tierMap = new Map(tiers.map((t) => [t.id, t]))
 
-  const rows: WaveCategoryRevenueSummary[] = tiers.map((t) => {
+  const chartWaveSpecs = tiers.map((t) => ({
+    id: t.id,
+    name: t.name,
+    cap: Number(t.waveQuota) || 0,
+  }))
+  const eb2Idx = chartWaveSpecs.findIndex((w) => w.id === 'early-bird')
+  const promoSpec = {
+    id: NATAL_NEW_YEAR_PROMO.id,
+    name: NATAL_NEW_YEAR_PROMO.label,
+    cap: NATAL_NEW_YEAR_PROMO.funrunTotalSlots,
+  }
+  if (eb2Idx >= 0) {
+    chartWaveSpecs.splice(eb2Idx + 1, 0, promoSpec)
+  } else {
+    chartWaveSpecs.push(promoSpec)
+  }
+
+  const rows: WaveCategoryRevenueSummary[] = chartWaveSpecs.map((t) => {
     let paidTickets = 0
     let pendingTickets = 0
     let paidAmount = 0
@@ -663,7 +809,7 @@ export function summarizeWaveAndCategorySales(
         pendingTickets += split.funrunTickets
       }
     }
-    const rawCap = Number(t.waveQuota) || 0
+    const rawCap = Number(t.cap) || 0
     const cap = Math.max(1, rawCap)
     return {
       id: t.id,

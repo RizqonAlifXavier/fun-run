@@ -1260,15 +1260,17 @@ function downloadCsv(): void {
           <strong class="mono">{{ stats.funRunPaid }} / {{ stats.funRunQuota }}</strong>
           <span class="field-hint">
             {{ stats.funRunHeld }} dikunci &middot; Gelombang aktif:
-            {{ store.pricingState.value.activeTier.name }}
+            {{ store.pricingState.value.activeTier.name }} &middot;
+            Promo Natal: {{ store.natalPromo.value.funrunUsedSlots }}/{{ store.natalPromo.value.funrunTotalSlots }}
           </span>
         </div>
         <div class="card kpi-card">
           <small>Kids Dash 1K (Lunas / Kuota)</small>
           <strong class="mono">{{ stats.kidDashPaid }} / {{ stats.kidDashQuota }}</strong>
           <span class="field-hint">
-            {{ stats.kidDashHeld }} slot dikunci &middot; Kode Referal (JTOWNRUN1/2):
-            {{ store.giveaway.value.usedSlots }}/{{ store.giveaway.value.totalSlots }}
+            {{ stats.kidDashHeld }} slot dikunci &middot; Promo Natal:
+            {{ store.natalPromo.value.kiddashUsedSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot;
+            Referal: {{ store.giveaway.value.usedSlots }}/{{ store.giveaway.value.totalSlots }}
           </span>
         </div>
       </div>
@@ -2059,7 +2061,12 @@ function downloadCsv(): void {
             <h3>5 Gelombang Umum 5K &amp; Tarif Tetap Kids Dash (Rp 175rb)</h3>
             <p class="field-hint">
               Setiap gelombang memiliki jadwal otomatis, tombol buka/tutup manual, serta kuota
-              khusus Umum 5K (otomatis Sold Out saat kuota gelombang habis). Kode Referal Gratis
+              khusus Umum 5K (otomatis Sold Out saat kuota gelombang habis). Promo Natal &amp; Tahun Baru
+              (25–27 Des 2026 @ Rp 150rb): Umum 5K
+              <strong>{{ store.natalPromo.value.funrunUsedSlots }}/{{ store.natalPromo.value.funrunTotalSlots }}</strong>
+              (diambil 50 slot dari Early Bird II), Kids Dash 1K
+              <strong>{{ store.natalPromo.value.kiddashUsedSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }}</strong>.
+              Kode Referal Gratis
               (<strong class="mono">JTOWNRUN1</strong> &amp; <strong class="mono">JTOWNRUN2</strong>):
               terpakai <strong>{{ store.giveaway.value.usedSlots }} / {{ store.giveaway.value.totalSlots }}</strong>
               slot (aktif 9 Des 2026).

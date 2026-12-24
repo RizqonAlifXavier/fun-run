@@ -25,7 +25,7 @@ import {
   resolveServerCategoryStatus,
   resolveServerPricing,
 } from '../server/ticketStoreCore.mjs'
-import { createDefaultTiers, DEFAULT_CATEGORIES, EARLY_BIRD_1_VOUCHER_PROGRAM } from '@/data/defaultConfig'
+import { createDefaultTiers, DEFAULT_CATEGORIES, EARLY_BIRD_1_VOUCHER_PROGRAM, NATAL_NEW_YEAR_PROMO } from '@/data/defaultConfig'
 import { setApiTransportForTests, stopStoreClock, useFunrunStore } from '@/stores/funrunStore'
 import {
   detectImageDimensions,
@@ -39,11 +39,13 @@ import {
   getTierStatus,
   getWibDateKey,
   isChristmasSeasonWib,
+  isNatalPromoWindowWib,
   isOfficialEb1VoucherCode,
   normalizeEb1VoucherCode,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategorySalesStatus,
+  resolveEffectiveCategoryOffer,
   splitOrderCategoryStats,
   summarizeDailyPurchaseStats,
   summarizeWaveAndCategorySales,
@@ -977,7 +979,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       pub.tiers.map((t) => [t.name, t.prices.funrun, t.prices.kiddash, t.waveQuota]),
       [
         ['Early Bird I', 135000, 175000, 25],
-        ['Early Bird II', 155000, 175000, 100],
+        ['Early Bird II', 155000, 175000, 50],
         ['Presales', 185000, 175000, 100],
         ['Normal', 225000, 175000, 150],
         ['Gelombang Tambahan', 225000, 175000, 50],
@@ -3041,7 +3043,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(upCarry1.ok, true)
     assert.equal(upCarry2.ok, true)
 
-    // Verify EB2 opened automatically on schedule with FULL 100/100 slots even after EB1 sold out 25/25!
+    // Verify EB2 opened automatically on schedule with FULL 50/50 slots (50 moved to Promo Natal) even after EB1 sold out 25/25!
     const stateAtEb2 = await store.getPublicState(eb2Start + 130_000, { bypassCache: true })
     const eb1TierState = stateAtEb2.tiers.find((t) => t.id === 'war-ticket')!
     const eb2TierState = stateAtEb2.tiers.find((t) => t.id === 'early-bird')!
@@ -3049,15 +3051,15 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(eb1TierState.waveAvailableCount, 0)
     assert.equal(eb2TierState.waveConfirmedCount, 0)
     assert.equal(eb2TierState.waveReservedCount, 0)
-    assert.equal(eb2TierState.waveAvailableCount, 100)
+    assert.equal(eb2TierState.waveAvailableCount, 50)
     const frAtEb2 = stateAtEb2.categories.find((c) => c.id === 'funrun')!
     assert.equal(
       resolveServerCategoryStatus(frAtEb2, stateAtEb2.salesMode, 'OPEN', eb2Start + 130_000, eb2TierState),
       'OPEN',
     )
 
-    // --- PERIODE 2: Fill Early Bird II 98 seats + 2 carry-over holds across 14 Des 00:00 -> 100/100 Sold Out ---
-    await buyAndSubmitBatch(98, eb2Start + 300_000, 'early-bird', 155000)
+    // --- PERIODE 2: Fill Early Bird II 48 seats + 2 carry-over holds across 14 Des 00:00 -> 50/50 Sold Out ---
+    await buyAndSubmitBatch(48, eb2Start + 300_000, 'early-bird', 155000)
     const eb2Carry = await store.reserveOrder(buildAdults(2), Date.parse('2026-12-13T23:55:00+07:00'))
     assert.equal(eb2Carry.ok, true)
     if (!eb2Carry.ok) throw new Error('expected eb2Carry')
@@ -3090,7 +3092,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const stateAtNormal = await store.getPublicState(normalStart, { bypassCache: true })
     assert.equal(stateAtNormal.tiers.find((t) => t.id === 'normal')?.waveAvailableCount, 150)
 
-    // --- PERIODE 4: Normal 150/150 Sold Out (Rp 225.000) + 2 Giveaway claims -> Gel. 2 STILL gets 50/50! ---
+    // --- PERIODE 4: Promo Natal (50 slots @ 150k) + Normal 150/150 Sold Out (Rp 225.000) + 2 Giveaway claims -> Gel. 2 STILL gets 50/50! ---
+    await buyAndSubmitBatch(50, normalStart + 10_000, 'natal-promo', 150000)
     for (const promo of ['JTOWNRUN1', 'JTOWNRUN2']) {
       const gwHold = await store.reserveOrder(buildAdults(1), normalStart + 60_000)
       assert.equal(gwHold.ok, true)
@@ -3118,7 +3121,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const gel2Tier = stateAtGel2.tiers.find((t) => t.id === 'normal-2')!
     const frAtGel2 = stateAtGel2.categories.find((c) => c.id === 'funrun')!
     assert.equal(gel2Tier.waveAvailableCount, 50)
-    assert.equal(frAtGel2.availableCount, 50) // 427 - (25 + 100 + 100 + 150 + 2 giveaway) = 50!
+    assert.equal(frAtGel2.availableCount, 50) // 427 - (25 + 50 + 100 + 50 promo + 150 + 2 giveaway) = 50!
     await buyAndSubmitBatch(50, gel2Start + 60_000, 'normal-2', 225000)
 
     const finalState = await store.getPublicState(gel2Start + 120_000, { bypassCache: true })
@@ -3176,11 +3179,11 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       assert.equal(uiStore.getCategorySalesStatus('funrun'), 'CLOSED')
       assert.equal(uiStore.getCategorySalesStatus('kiddash'), 'OPEN')
 
-      // 1 second later at 00:00:00 WIB: Early Bird II opens automatically with 100 slots!
+      // 1 second later at 00:00:00 WIB: Early Bird II opens automatically with 50 slots!
       uiStore.setSimulatedTime(Date.parse('2026-12-06T00:00:00+07:00'))
       assert.equal(uiStore.pricingState.value.activeTier.id, 'early-bird')
       assert.equal(uiStore.getCategorySalesStatus('funrun'), 'OPEN')
-      assert.equal(uiStore.getAvailableQuota('funrun'), 100)
+      assert.equal(uiStore.getAvailableQuota('funrun'), 50)
       assert.equal(uiStore.getReservedPendingCount('funrun'), 0)
 
       // Cross-check direct utility: resolveCategorySalesStatus transitions CLOSED (EB1 sold out) -> OPEN (EB2)
@@ -3256,8 +3259,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const eb2AtStart = stateAtEb2.tiers.find((t) => t.id === 'early-bird')!
     assert.equal(getTierStatus(eb1AfterEnd, atEb2Start), 'ENDED')
     assert.equal(eb1AfterEnd.waveAvailableCount, 21) // Unsold!
-    assert.equal(eb2AtStart.waveQuota, 100)
-    assert.equal(eb2AtStart.waveAvailableCount, 100) // Unsold EB1 slots did NOT inflate EB2!
+    assert.equal(eb2AtStart.waveQuota, 50)
+    assert.equal(eb2AtStart.waveAvailableCount, 50) // Unsold EB1 slots did NOT inflate EB2!
 
     const resExpEb1 = await store.submitPaymentProof(
       {
@@ -4436,5 +4439,266 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(isChristmasSeasonWib(Date.parse('2026-11-30T17:00:00Z')), true)
     assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T16:59:59Z')), true)
     assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T17:00:00Z')), false)
+  })
+
+  it('24. Promo Natal & Tahun Baru (25–27 Des 2026 @ Rp 150rb): enforces 50 Umum 5K + 50 Kids Dash 1K caps, concurrency race, and instant fallback to active wave rates', async () => {
+    const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    const tPre = Date.parse('2026-12-24T23:59:59+07:00')
+    const tDec25 = Date.parse('2026-12-25T10:00:00+07:00')
+    const tDec26 = Date.parse('2026-12-26T15:00:00+07:00')
+    const tDec27 = Date.parse('2026-12-27T11:00:00+07:00')
+    const tDec28 = Date.parse('2026-12-28T00:00:00+07:00')
+
+    // 1. Schedule boundary check: Dec 24 -> Presales 185k / Kids Dash 175k; Dec 25..27 -> Promo 150k; Dec 28 -> ENDED
+    assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, tPre), false)
+    assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, Date.parse('2026-12-25T00:00:00+07:00')), true)
+    assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, Date.parse('2026-12-27T23:59:59+07:00')), true)
+    assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, tDec28), false)
+
+    const tiers = createDefaultTiers()
+    const basePub = await store.getPublicState(tDec25, { bypassCache: true })
+    assert.equal(basePub.natalPromo?.funrunRemainingSlots, 50)
+    assert.equal(basePub.natalPromo?.kiddashRemainingSlots, 50)
+
+    const presalesResolved = resolveActiveTier(tiers, tDec25)
+    const frOfferOpen = resolveEffectiveCategoryOffer({
+      categoryId: 'funrun',
+      activeTier: presalesResolved.activeTier,
+      natalPromo: basePub.natalPromo,
+      nowMs: tDec25,
+    })
+    assert.equal(frOfferOpen.isPromoActive, true)
+    assert.equal(frOfferOpen.unitPrice, 150000)
+    assert.equal(frOfferOpen.effectiveTierId, 'natal-promo')
+
+    let seq = 0
+    const mkPayload = (
+      items: Array<'funrun' | 'kiddash'>,
+      extra?: { expectedTierId?: string; expectedTotalAmount?: number },
+    ) => {
+      seq += 1
+      const id = seq
+      return {
+        idempotencyKey: `NATAL-${id}`,
+        expectedTierId: extra?.expectedTierId,
+        expectedTotalAmount: extra?.expectedTotalAmount,
+        buyer: {
+          fullName: `Buyer Natal ${id}`,
+          email: `natal.${id}@test.id`,
+          phone: `0814${String(id).padStart(8, '0')}`,
+        },
+        participants: items.map((catId, idx) => ({
+          fullName: `Runner N${id}P${idx}`,
+          bibName: `RN${id}P${idx}`.slice(0, 14),
+          categoryId: catId,
+          email: `rn.${id}.${idx}@test.id`,
+          phone: `0817${String(id * 10 + idx).padStart(8, '0')}`,
+          gender: 'Laki-laki' as const,
+          birthDate: catId === 'kiddash' ? '2018-06-15' : '1995-06-15',
+          bloodType: 'O',
+          jerseySize: catId === 'kiddash' ? 'Kids M' : 'L',
+          emergencyName: 'Wali Natal',
+          emergencyPhone: '081199990000',
+        })),
+      }
+    }
+
+    // 2. Fill 49 Umum 5K Promo slots (150k each), then 5 concurrent buyers race for the 50th slot!
+    for (let rem = 49; rem > 0; ) {
+      const batch = Math.min(4, rem)
+      const res = await store.reserveOrder(
+        mkPayload(Array(batch).fill('funrun'), {
+          expectedTierId: 'natal-promo',
+          expectedTotalAmount: batch * 150000,
+        }),
+        tDec25,
+      )
+      assert.equal(res.ok, true)
+      if (!res.ok) throw new Error(res.error)
+      assert.equal(res.order.tierId, 'natal-promo')
+      assert.equal(res.order.totalAmount, batch * 150000)
+      rem -= batch
+    }
+
+    const race50th = await Promise.all(
+      Array.from({ length: 5 }, () =>
+        store.reserveOrder(
+          mkPayload(['funrun'], { expectedTierId: 'natal-promo', expectedTotalAmount: 150000 }),
+          tDec25 + 5000,
+        ),
+      ),
+    )
+    const winners = race50th.filter((r) => r.ok)
+    const losers = race50th.filter((r) => !r.ok)
+    assert.equal(winners.length, 1)
+    assert.equal(losers.length, 4)
+    for (const loser of losers) {
+      if (!loser.ok) {
+        assert.equal(loser.status, 409)
+        assert.equal(loser.code, 'WAVE_PRICE_CHANGED')
+      }
+    }
+
+    // 3. Immediately after Umum 5K Promo fills 50/50 on Dec 25:
+    //    - Umum 5K falls back automatically to Presales (Rp 185.000) using Presales quota (100 intact!)
+    //    - Kids Dash 1K STILL gets Promo (Rp 150.000) -> Mixed order (1x Umum 5K + 1x Kids Dash) = 335.000!
+    const stateAfterFrExhausted = await store.getPublicState(tDec25 + 10_000, { bypassCache: true })
+    assert.equal(stateAfterFrExhausted.natalPromo?.funrunRemainingSlots, 0)
+    assert.equal(stateAfterFrExhausted.natalPromo?.kiddashRemainingSlots, 50)
+    assert.equal(stateAfterFrExhausted.tiers.find((t) => t.id === 'presales')?.waveAvailableCount, 100)
+
+    const fallbackMixedDec25 = await store.reserveOrder(
+      mkPayload(['funrun', 'kiddash'], {
+        expectedTierId: 'presales',
+        expectedTotalAmount: 185000 + 150000,
+      }),
+      tDec25 + 10_000,
+    )
+    assert.equal(fallbackMixedDec25.ok, true)
+    if (!fallbackMixedDec25.ok) throw new Error(fallbackMixedDec25.error)
+    assert.equal(fallbackMixedDec25.order.tierId, 'presales')
+    assert.equal(fallbackMixedDec25.order.totalAmount, 335000)
+    assert.equal(fallbackMixedDec25.order.promoKiddashQty, 1)
+    assert.equal(fallbackMixedDec25.order.participants[0]?.unitPrice, 185000)
+    assert.equal(fallbackMixedDec25.order.participants[1]?.unitPrice, 150000)
+
+    // Upload proof and approve mixed order so PAID revenue audit includes mixed Presales + Promo Kids Dash
+    const upMixed = await store.submitPaymentProof(
+      {
+        orderId: fallbackMixedDec25.order.orderId,
+        bookingCode: fallbackMixedDec25.order.bookingCode,
+        paymentUniqueId: fallbackMixedDec25.order.paymentUniqueId,
+        senderName: 'Mixed Buyer',
+        imageBuffer: VALID_PNG,
+      },
+      tDec25 + 15_000,
+    )
+    assert.equal(upMixed.ok, true)
+    const appMixed = await store.adminReviewOrder(
+      { orderId: fallbackMixedDec25.order.orderId, decision: 'APPROVE' },
+      tDec25 + 20_000,
+    )
+    assert.equal(appMixed.ok, true)
+
+    // 4. Fill remaining 49 Kids Dash Promo slots on Dec 26 -> 50/50 Kids Dash Promo filled -> next Kids Dash flips to Rp 175.000
+    for (let rem = 49; rem > 0; ) {
+      const batch = Math.min(4, rem)
+      const res = await store.reserveOrder(
+        mkPayload(Array(batch).fill('kiddash'), {
+          expectedTierId: 'natal-promo',
+          expectedTotalAmount: batch * 150000,
+        }),
+        tDec26,
+      )
+      assert.equal(res.ok, true)
+      if (!res.ok) throw new Error(res.error)
+      assert.equal(res.order.tierId, 'natal-promo')
+      assert.equal(res.order.promoKiddashQty, batch)
+      const up = await store.submitPaymentProof(
+        {
+          orderId: res.order.orderId,
+          bookingCode: res.order.bookingCode,
+          paymentUniqueId: res.order.paymentUniqueId,
+          senderName: `KD Promo ${rem}`,
+          imageBuffer: VALID_PNG,
+        },
+        tDec26 + 5000,
+      )
+      assert.equal(up.ok, true)
+      const app = await store.adminReviewOrder({ orderId: res.order.orderId, decision: 'APPROVE' }, tDec26 + 10_000)
+      assert.equal(app.ok, true)
+      rem -= batch
+    }
+
+    const fallbackKdDec26 = await store.reserveOrder(
+      mkPayload(['kiddash'], { expectedTierId: 'presales', expectedTotalAmount: 175000 }),
+      tDec26 + 20_000,
+    )
+    assert.equal(fallbackKdDec26.ok, true)
+    if (!fallbackKdDec26.ok) throw new Error(fallbackKdDec26.error)
+    assert.equal(fallbackKdDec26.order.totalAmount, 175000)
+    assert.equal(fallbackKdDec26.order.promoKiddashQty, 0)
+
+    // 5. On Dec 27 (Normal period running while Promo exhausted), fallback lands on Normal Rp 225.000 for Umum 5K
+    //    (Note: tDec26 unconfirmed 50 Umum holds from Dec 25 have expired by Dec 27! Re-check with fresh store or after release)
+    const stateDec27 = await store.getPublicState(tDec27, { bypassCache: true })
+    // Dec 25 unpaid 50 Umum 5K holds expired after 10 min -> promo Umum 5K slots reopened cleanly for Dec 27!
+    assert.equal(stateDec27.natalPromo?.funrunRemainingSlots, 50)
+    assert.equal(stateDec27.natalPromo?.kiddashRemainingSlots, 0)
+
+    // Fill all 50 Umum 5K promo slots permanently on Dec 27 (submitted), then verify #51 hits Normal Rp 225.000
+    for (let rem = 50; rem > 0; ) {
+      const batch = Math.min(4, rem)
+      const res = await store.reserveOrder(
+        mkPayload(Array(batch).fill('funrun'), {
+          expectedTierId: 'natal-promo',
+          expectedTotalAmount: batch * 150000,
+        }),
+        tDec27,
+      )
+      assert.equal(res.ok, true)
+      if (!res.ok) throw new Error(res.error)
+      const up = await store.submitPaymentProof(
+        {
+          orderId: res.order.orderId,
+          bookingCode: res.order.bookingCode,
+          paymentUniqueId: res.order.paymentUniqueId,
+          senderName: `FR Promo Dec27 ${rem}`,
+          imageBuffer: VALID_PNG,
+        },
+        tDec27 + 2000,
+      )
+      assert.equal(up.ok, true)
+      await store.adminReviewOrder({ orderId: res.order.orderId, decision: 'APPROVE' }, tDec27 + 3000)
+      rem -= batch
+    }
+
+    const fallbackNormalDec27 = await store.reserveOrder(
+      mkPayload(['funrun', 'kiddash'], {
+        expectedTierId: 'normal',
+        expectedTotalAmount: 225000 + 175000,
+      }),
+      tDec27 + 10_000,
+    )
+    assert.equal(fallbackNormalDec27.ok, true)
+    if (!fallbackNormalDec27.ok) throw new Error(fallbackNormalDec27.error)
+    assert.equal(fallbackNormalDec27.order.tierId, 'normal')
+    assert.equal(fallbackNormalDec27.order.totalAmount, 400000)
+
+    // 6. On Dec 28 00:00 WIB: Promo closes automatically even on a fresh store with 50/50 unused promo slots!
+    const freshStore = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
+    const pubDec28 = await freshStore.getPublicState(tDec28, { bypassCache: true })
+    const resDec28 = resolveEffectiveCategoryOffer({
+      categoryId: 'funrun',
+      activeTier: resolveActiveTier(pubDec28.tiers, tDec28).activeTier,
+      natalPromo: pubDec28.natalPromo,
+      nowMs: tDec28,
+    })
+    assert.equal(resDec28.isPromoActive, false)
+    assert.equal(resDec28.unitPrice, 225000)
+    const orderDec28 = await freshStore.reserveOrder(
+      mkPayload(['funrun', 'kiddash'], {
+        expectedTierId: 'normal',
+        expectedTotalAmount: 225000 + 175000,
+      }),
+      tDec28,
+    )
+    assert.equal(orderDec28.ok, true)
+
+    // 7. Admin Analytics & Wave Summary cleanly separate Promo Natal Umum 5K vs Kids Dash 1K paid cash
+    const snap = await store.getAdminSnapshot(tDec27 + 15_000)
+    const waveSummary = summarizeWaveAndCategorySales(snap.orders, snap.tiers, 150)
+    const natalRow = waveSummary.find((r) => r.id === 'natal-promo')!
+    const kdRow = waveSummary.find((r) => r.id === 'kiddash')!
+    assert.equal(natalRow.cap, 50)
+    assert.equal(natalRow.paidTickets, 50)
+    assert.equal(natalRow.paidAmount, 50 * 150_000)
+    assert.equal(kdRow.paidTickets, 50)
+    assert.equal(kdRow.paidAmount, 50 * 150_000)
+    const paidSumOrders = snap.orders
+      .filter((o) => o.payment.status === 'PAID')
+      .reduce((s, o) => s + o.totalAmount, 0)
+    const paidSumWaves = waveSummary.reduce((s, r) => s + r.paidAmount, 0)
+    assert.equal(paidSumWaves, paidSumOrders)
   })
 })

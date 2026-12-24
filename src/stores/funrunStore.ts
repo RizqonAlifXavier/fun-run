@@ -6,6 +6,7 @@ import {
   DEFAULT_PAYMENT_INFO,
   EARLY_BIRD_1_VOUCHER_PROGRAM,
   GIVEAWAY_PROGRAM,
+  NATAL_NEW_YEAR_PROMO,
   OFFICIAL_QRIS_IMAGE_URL,
   OFFICIAL_QRIS_MERCHANT,
   OFFICIAL_QRIS_SHA256,
@@ -25,6 +26,7 @@ import type {
   EffectiveSalesStatus,
   GiveawayPublicInfo,
   ManualPaymentMethod,
+  NatalPromoPublicInfo,
   ParticipantBio,
   PaymentInfoConfig,
   PortalMode,
@@ -42,6 +44,7 @@ import {
   escapeCsvCell,
   getTierControlMode,
   isChristmasSeasonWib,
+  isNatalPromoWindowWib,
   parseLocalDateTime,
   resolveActiveTier,
   resolveCategorySalesStatus,
@@ -183,6 +186,23 @@ const voucherProgram = ref<VoucherPublicInfo>({
   totalSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
   usedSlots: 0,
   remainingSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
+})
+const natalPromo = ref<NatalPromoPublicInfo>({
+  id: NATAL_NEW_YEAR_PROMO.id,
+  label: NATAL_NEW_YEAR_PROMO.label,
+  price: NATAL_NEW_YEAR_PROMO.price,
+  startAt: NATAL_NEW_YEAR_PROMO.startAt,
+  endAt: NATAL_NEW_YEAR_PROMO.endAt,
+  funrunTotalSlots: NATAL_NEW_YEAR_PROMO.funrunTotalSlots,
+  funrunConfirmedSlots: 0,
+  funrunReservedSlots: 0,
+  funrunUsedSlots: 0,
+  funrunRemainingSlots: NATAL_NEW_YEAR_PROMO.funrunTotalSlots,
+  kiddashTotalSlots: NATAL_NEW_YEAR_PROMO.kiddashTotalSlots,
+  kiddashConfirmedSlots: 0,
+  kiddashReservedSlots: 0,
+  kiddashUsedSlots: 0,
+  kiddashRemainingSlots: NATAL_NEW_YEAR_PROMO.kiddashTotalSlots,
 })
 const salesMode = ref<SalesMode>('auto')
 const paymentInfo = ref<PaymentInfoConfig>({ ...DEFAULT_PAYMENT_INFO })
@@ -332,6 +352,7 @@ function getCategorySalesStatus(categoryId: RaceCategoryId): EffectiveSalesStatu
     pricingState.value.phase,
     effectiveNowMs.value,
     pricingState.value.activeTier,
+    natalPromo.value,
   )
 }
 
@@ -348,10 +369,22 @@ const adminLockoutRemainingSec = computed<number>(() =>
   Math.max(0, Math.ceil((adminLockoutUntilMs.value - nowMs.value) / 1000)),
 )
 
+function isNatalPromoFunrunActiveNow(): boolean {
+  return (
+    salesMode.value !== 'closed' &&
+    salesMode.value !== 'coming_soon' &&
+    isNatalPromoWindowWib(natalPromo.value, effectiveNowMs.value) &&
+    natalPromo.value.funrunRemainingSlots > 0
+  )
+}
+
 function getCategoryQuotaCap(categoryId: RaceCategoryId): number {
   const cat = categories.value.find((c) => c.id === categoryId)
   if (!cat) return 0
   if (categoryId === 'funrun') {
+    if (isNatalPromoFunrunActiveNow() && cat.quota >= natalPromo.value.funrunTotalSlots) {
+      return natalPromo.value.funrunTotalSlots
+    }
     const waveCap = Number(pricingState.value.activeTier.waveQuota) || 0
     if (waveCap > 0 && cat.quota >= waveCap) return waveCap
   }
@@ -362,6 +395,9 @@ function getReservedPendingCount(categoryId: RaceCategoryId): number {
   const cat = categories.value.find((c) => c.id === categoryId)
   if (!cat) return 0
   if (categoryId === 'funrun') {
+    if (isNatalPromoFunrunActiveNow()) {
+      return natalPromo.value.funrunReservedSlots
+    }
     const t = pricingState.value.activeTier
     const waveCap = Number(t.waveQuota) || 0
     if (waveCap > 0 && cat.quota >= waveCap && typeof t.waveReservedCount === 'number') {
@@ -379,6 +415,9 @@ function getAvailableQuota(categoryId: RaceCategoryId): number {
       ? Math.max(0, cat.availableCount)
       : Math.max(0, cat.quota - cat.registeredCount - (cat.reservedCount ?? 0))
   if (categoryId === 'funrun') {
+    if (isNatalPromoFunrunActiveNow()) {
+      return Math.min(catAvailable, Math.max(0, natalPromo.value.funrunRemainingSlots))
+    }
     const t = pricingState.value.activeTier
     const waveCap = Number(t.waveQuota) || 0
     if (waveCap > 0 && typeof t.waveAvailableCount === 'number') {
@@ -474,6 +513,7 @@ async function refreshPublicState(): Promise<void> {
       categories?: ServerCategorySummary[]
       giveaway?: GiveawayPublicInfo
       voucherProgram?: VoucherPublicInfo
+      natalPromo?: NatalPromoPublicInfo
       paymentInfo?: PaymentInfoConfig
     }
     if (res.ok && data.ok) {
@@ -488,6 +528,7 @@ async function refreshPublicState(): Promise<void> {
       if (Array.isArray(data.categories)) mergeServerCategories(data.categories)
       if (data.giveaway) giveaway.value = { ...giveaway.value, ...data.giveaway }
       if (data.voucherProgram) voucherProgram.value = { ...voucherProgram.value, ...data.voucherProgram }
+      if (data.natalPromo) natalPromo.value = { ...natalPromo.value, ...data.natalPromo }
       if (data.paymentInfo) applyLockedPaymentInfo(data.paymentInfo)
     }
   } catch {
@@ -1387,6 +1428,23 @@ async function resetDemoData(): Promise<void> {
     usedSlots: 0,
     remainingSlots: EARLY_BIRD_1_VOUCHER_PROGRAM.totalSlots,
   }
+  natalPromo.value = {
+    id: NATAL_NEW_YEAR_PROMO.id,
+    label: NATAL_NEW_YEAR_PROMO.label,
+    price: NATAL_NEW_YEAR_PROMO.price,
+    startAt: NATAL_NEW_YEAR_PROMO.startAt,
+    endAt: NATAL_NEW_YEAR_PROMO.endAt,
+    funrunTotalSlots: NATAL_NEW_YEAR_PROMO.funrunTotalSlots,
+    funrunConfirmedSlots: 0,
+    funrunReservedSlots: 0,
+    funrunUsedSlots: 0,
+    funrunRemainingSlots: NATAL_NEW_YEAR_PROMO.funrunTotalSlots,
+    kiddashTotalSlots: NATAL_NEW_YEAR_PROMO.kiddashTotalSlots,
+    kiddashConfirmedSlots: 0,
+    kiddashReservedSlots: 0,
+    kiddashUsedSlots: 0,
+    kiddashRemainingSlots: NATAL_NEW_YEAR_PROMO.kiddashTotalSlots,
+  }
   salesMode.value = 'auto'
   orders.value = []
   waitlist.value = []
@@ -1542,6 +1600,7 @@ export function useFunrunStore() {
     tiers,
     giveaway,
     voucherProgram,
+    natalPromo,
     paymentInfo,
     orders,
     salesMode,

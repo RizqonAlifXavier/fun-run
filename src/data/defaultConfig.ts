@@ -83,7 +83,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Kapan penjualan tiket resmi dibuka?',
-    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 100 slot), Presales (14–26 Des, 100 slot), dan Normal (27 Des–5 Jan, 150 slot). Kids Dash 1K (Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
+    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 50 slot), Promo Natal & Tahun Baru (25–27 Des, semua tiket Rp 150.000 kuota 50 Umum 5K + 50 Kids Dash 1K; jika habis duluan otomatis kembali ke tarif gelombang berjalan), Presales (14–26 Des, 100 slot), dan Normal (27 Des–5 Jan, 150 slot). Kids Dash 1K (tarif reguler Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
   },
   {
     q: 'Bagaimana pengambilan Nomor Dada (BIB), Jersey, dan perlengkapan lainnya?',
@@ -108,6 +108,25 @@ export const GIVEAWAY_PROGRAM = {
   activeFrom: '2026-12-09T00:00',
   activeUntil: '2027-01-10T23:59',
 }
+
+/**
+ * Christmas & New Year Flash Promo (Dec 25–27, 2026 WIB):
+ * - Lowers BOTH Umum 5K and Kids Dash 1K prices to Rp 150.000.
+ * - Umum 5K promo pool takes 50 slots transferred from Early Bird II (100 -> 50, keeping total cap 427).
+ * - Kids Dash 1K promo pool caps at 50 tickets inside existing 150 Kids Dash quota.
+ * - Independently per category: if its 50 promo slots sell out early before Dec 27 ends, pricing
+ *   automatically switches back to the active running wave (Presales 185k / Normal 225k / Kids 175k).
+ */
+export const NATAL_NEW_YEAR_PROMO = {
+  id: 'natal-promo',
+  label: 'Promo Natal & Tahun Baru',
+  tag: 'PROMO NATAL',
+  price: 150_000,
+  startAt: '2026-12-25T00:00',
+  endAt: '2026-12-28T00:00',
+  funrunTotalSlots: 50,
+  kiddashTotalSlots: 50,
+} as const
 
 /**
  * 13 single-use Early Bird I vouchers (1 voucher = 1 buyer = 1 tiket Umum 5K @ Rp 135.000).
@@ -191,8 +210,8 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
 
 /**
  * 5 official waves for Umum 5K + flat Kids Dash 1K (Rp 175.000/pack, quota 150):
- * Early Bird I (135k), Early Bird II (155k, 100), Presales (185k, 100),
- * Normal (225k, 150), and Gelombang Tambahan (225k, 50).
+ * Early Bird I (135k/25), Early Bird II (155k/50 + 50 dialihkan ke Promo Natal 25–27 Des @ 150k),
+ * Presales (185k/100), Normal (225k/150), and Gelombang Tambahan (225k/50).
  */
 export function createDefaultTiers(): PricingTier[] {
   return [
@@ -216,12 +235,12 @@ export function createDefaultTiers(): PricingTier[] {
       id: 'early-bird',
       name: 'Early Bird II',
       tag: 'EARLY BIRD II',
-      description: 'Gelombang Early Bird II (6–13 Des 2026) kuota 100 tiket Umum 5K.',
+      description: 'Gelombang Early Bird II (6–13 Des 2026) kuota 50 tiket Umum 5K (50 slot dialihkan ke Promo Natal 25–27 Des).',
       startAt: '2026-12-06T00:00',
       endAt: '2026-12-13T23:59',
       enabled: true,
       mode: 'auto',
-      waveQuota: 100,
+      waveQuota: 50,
       highlightColor: '#0F766E',
       prices: {
         funrun: 155000,

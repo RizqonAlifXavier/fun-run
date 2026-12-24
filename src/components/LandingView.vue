@@ -13,7 +13,12 @@ import RunnerBackdrop from '@/components/RunnerBackdrop.vue'
 import WhatsAppBadge from '@/components/WhatsAppBadge.vue'
 import XmasPropSvg from '@/components/christmas/XmasPropSvg.vue'
 import XmasSectionGarnish from '@/components/christmas/XmasSectionGarnish.vue'
-import { DEFAULT_EVENT_INFO, EVENT_GALLERY, FAQ_ITEMS } from '@/data/defaultConfig'
+import {
+  DEFAULT_EVENT_INFO,
+  EVENT_GALLERY,
+  FAQ_ITEMS,
+  NATAL_NEW_YEAR_PROMO,
+} from '@/data/defaultConfig'
 import { useFunrunStore } from '@/stores/funrunStore'
 import type { PricingTier, RaceCategory } from '@/types/funrun'
 import {
@@ -27,11 +32,15 @@ import {
   getPublicWaveQuotaDisplay,
   getTierStatus,
   isAdditionalTierVisible,
+  isNatalPromoWindowWib,
   isWaveQuotaExhausted,
+  parseLocalDateTime,
   resolveCategoryCountdown,
+  resolveEffectiveCategoryOffer,
   resolveTierCountdown,
   shouldHidePublicWaveSlots,
   shouldShowCrossedNormalPrice,
+  type EffectiveCategoryOffer,
 } from '@/utils/pricing'
 
 const store = useFunrunStore()
@@ -63,6 +72,85 @@ const visibleTiersForCards = computed(() =>
     isAdditionalTierVisible(t, store.effectiveNowMs.value, store.salesMode.value),
   ),
 )
+
+const isNatalPromoWindow = computed(() =>
+  store.salesMode.value !== 'coming_soon' &&
+  store.salesMode.value !== 'closed' &&
+  isNatalPromoWindowWib(store.natalPromo.value, store.effectiveNowMs.value),
+)
+
+const natalPromoStartsAtMs = computed(() =>
+  parseLocalDateTime(store.natalPromo.value.startAt || NATAL_NEW_YEAR_PROMO.startAt),
+)
+const natalPromoEndsAtMs = computed(() =>
+  parseLocalDateTime(store.natalPromo.value.endAt || NATAL_NEW_YEAR_PROMO.endAt),
+)
+const isNatalPromoUpcoming = computed(() => {
+  const now = store.effectiveNowMs.value
+  const previewStart = parseLocalDateTime('2026-12-24T00:00')
+  return (
+    store.salesMode.value !== 'closed' &&
+    now >= previewStart &&
+    now < natalPromoStartsAtMs.value
+  )
+})
+const showNatalPromoSpotlight = computed(
+  () => isNatalPromoUpcoming.value || isNatalPromoWindow.value,
+)
+const natalPromoCountdownMs = computed(() => {
+  const now = store.effectiveNowMs.value
+  if (isNatalPromoUpcoming.value) return Math.max(0, natalPromoStartsAtMs.value - now)
+  if (isNatalPromoWindow.value) return Math.max(0, natalPromoEndsAtMs.value - now)
+  return 0
+})
+
+const funrunOffer = computed<EffectiveCategoryOffer>(() => {
+  const cat = store.categories.value.find((c) => c.id === 'funrun')
+  return resolveEffectiveCategoryOffer({
+    categoryId: 'funrun',
+    activeTier: displayTier.value,
+    natalPromo: store.natalPromo.value,
+    salesMode: store.salesMode.value,
+    categorySalesMode: cat?.salesMode,
+    categoryStatus: store.getCategorySalesStatus('funrun'),
+    nowMs: store.effectiveNowMs.value,
+  })
+})
+
+const kiddashOffer = computed<EffectiveCategoryOffer>(() => {
+  const cat = store.categories.value.find((c) => c.id === 'kiddash')
+  return resolveEffectiveCategoryOffer({
+    categoryId: 'kiddash',
+    activeTier: displayTier.value,
+    natalPromo: store.natalPromo.value,
+    salesMode: store.salesMode.value,
+    categorySalesMode: cat?.salesMode,
+    categoryStatus: store.getCategorySalesStatus('kiddash'),
+    nowMs: store.effectiveNowMs.value,
+  })
+})
+
+const hasAnyActiveNatalPromo = computed(
+  () => funrunOffer.value.isPromoActive || kiddashOffer.value.isPromoActive,
+)
+
+function categoryOffer(catId: RaceCategory['id']): EffectiveCategoryOffer {
+  return catId === 'kiddash' ? kiddashOffer.value : funrunOffer.value
+}
+
+function shouldShowCatCrossedPrice(catId: RaceCategory['id']): boolean {
+  const offer = categoryOffer(catId)
+  if (catId === 'kiddash') {
+    return offer.isPromoActive && offer.unitPrice < offer.fallbackPrice
+  }
+  return shouldShowCrossedNormalPrice(store.tiers.value, displayTier.value, catId) || offer.isPromoActive
+}
+
+function getCatNormalComparePrice(catId: RaceCategory['id']): number {
+  const offer = categoryOffer(catId)
+  if (catId === 'kiddash') return offer.fallbackPrice
+  return getNormalPrice(store.tiers.value, catId)
+}
 const inWaveGap = computed(
   () =>
     isComingSoon.value &&
@@ -201,7 +289,7 @@ function tierPhaseDescription(tier: PricingTier, idx: number): string {
   if (tier.description) return tier.description
   const descriptions = [
     'Penjualan perdana 1 hari (5 Des 2026, pk. 21.00–24.00 WIB) kuota terbatas untuk Umum 5K.',
-    'Gelombang Early Bird II (6–13 Des 2026) kuota 100 tiket Umum 5K.',
+    'Gelombang Early Bird II (6–13 Des 2026) kuota 50 tiket Umum 5K (50 kuota dialihkan ke Promo Natal & Tahun Baru).',
     'Gelombang Presales (14–26 Des 2026) kuota 100 tiket Umum 5K.',
     'Tarif Normal (27 Des 2026 – 5 Jan 2027) kuota 150 tiket Umum 5K.',
   ]
@@ -210,11 +298,20 @@ function tierPhaseDescription(tier: PricingTier, idx: number): string {
 
 function categoryPriceCaption(catId: RaceCategory['id'], includeStatus = false): string {
   const status = store.getCategorySalesStatus(catId)
-  const tierLabel = catId === 'kiddash' ? 'Tarif Tetap / Pack' : displayTier.value.name
+  const offer = categoryOffer(catId)
+  const tierLabel = offer.isPromoActive
+    ? `Promo Natal · Sisa ${offer.promoRemainingSlots}/${offer.promoTotalSlots}`
+    : offer.isPromoExhausted
+      ? catId === 'kiddash'
+        ? 'Tarif Tetap · Promo Habis'
+        : `${displayTier.value.name} · Promo Habis`
+      : catId === 'kiddash'
+        ? 'Tarif Tetap / Pack'
+        : displayTier.value.name
   if (!includeStatus) return tierLabel
   if (status === 'COMING_SOON') return `Coming Soon · ${tierLabel}`
   if (status === 'CLOSED') {
-    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value)
+    return catId === 'funrun' && isWaveQuotaExhausted(displayTier.value) && !offer.isPromoActive
       ? `${displayTier.value.name} · Sold Out`
       : 'Penjualan Ditutup'
   }
@@ -384,7 +481,9 @@ function toggleFaq(idx: number): void {
                       ? `Pembukaan Tiket · ${upcomingTier.tag}`
                       : isClosed
                         ? 'Status Pendaftaran'
-                        : `Gelombang Aktif · ${activeTier.tag}`
+                        : hasAnyActiveNatalPromo
+                          ? `Promo Spesial · ${NATAL_NEW_YEAR_PROMO.tag}`
+                          : `Gelombang Aktif · ${activeTier.tag}`
                 }}
               </span>
               <h2>
@@ -393,7 +492,9 @@ function toggleFaq(idx: number): void {
                     ? `${upcomingTier.name} · Coming Soon`
                     : isClosed
                       ? 'Penjualan Ditutup'
-                      : activeTier.name
+                      : hasAnyActiveNatalPromo
+                        ? NATAL_NEW_YEAR_PROMO.label
+                        : activeTier.name
                 }}
               </h2>
               <span v-if="isComingSoon && upcomingTier.startAt" class="showcase-schedule-note">
@@ -401,9 +502,18 @@ function toggleFaq(idx: number): void {
               </span>
             </div>
 
-            <div v-if="!isClosed && hasSaleCountdown" class="showcase-countdown">
+            <div
+              v-if="!isClosed && ((hasAnyActiveNatalPromo && natalPromoCountdownMs > 0) || hasSaleCountdown)"
+              class="showcase-countdown"
+            >
               <Clock :size="14" />
-              <span class="mono">{{ countdownText }}</span>
+              <span class="mono">
+                {{
+                  hasAnyActiveNatalPromo && natalPromoCountdownMs > 0
+                    ? formatCountdown(natalPromoCountdownMs)
+                    : countdownText
+                }}
+              </span>
             </div>
           </div>
 
@@ -429,13 +539,13 @@ function toggleFaq(idx: number): void {
                 </span>
                 <div class="showcase-price-group">
                   <s
-                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    v-if="shouldShowCatCrossedPrice(cat.id)"
                     class="showcase-price-strike mono"
                   >
-                    {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                    {{ formatIDR(getCatNormalComparePrice(cat.id)) }}
                   </s>
                   <strong class="showcase-price-val mono">
-                    {{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}
+                    {{ formatIDR(categoryOffer(cat.id).unitPrice) }}
                   </strong>
                 </div>
               </div>
@@ -533,6 +643,95 @@ function toggleFaq(idx: number): void {
                   <strong class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- PROMO SPESIAL NATAL & TAHUN BARU (25–27 DES 2026) -->
+        <div v-if="showNatalPromoSpotlight" class="promo-scenario-single">
+          <div
+            class="promo-card natal-promo-card card"
+            :class="{ 'tier-col-active': hasAnyActiveNatalPromo }"
+          >
+            <div class="promo-card-head">
+              <span class="tier-step-label mono">Promo Spesial Natal &amp; Tahun Baru</span>
+              <span
+                class="badge"
+                :class="
+                  isNatalPromoUpcoming
+                    ? 'badge-bank'
+                    : hasAnyActiveNatalPromo
+                      ? 'badge-lime'
+                      : 'badge-danger'
+                "
+              >
+                {{
+                  isNatalPromoUpcoming
+                    ? 'Segera Dibuka'
+                    : hasAnyActiveNatalPromo
+                      ? 'Dibuka · Rp 150.000'
+                      : 'Kuota Promo Habis'
+                }}
+              </span>
+            </div>
+            <h3>
+              Promo Natal &amp; Tahun Baru &middot; Semua Kategori
+              <strong class="mono">{{ formatIDR(store.natalPromo.value.price) }}</strong>
+            </h3>
+            <p class="tier-col-desc">
+              Berlaku <strong>25–27 Desember 2026</strong> untuk semua kategori dengan alokasi
+              <strong>50 tiket Umum 5K</strong> (diambil dari Early Bird II) dan
+              <strong>50 tiket Kids Dash 1K</strong>. Jika kuota 50 slot salah satu kategori habis
+              lebih dulu sebelum 27 Des berakhir, kategori tersebut otomatis kembali ke tarif periode berjalan.
+            </p>
+            <div class="natal-promo-slots-grid">
+              <div class="natal-slot-pill">
+                <span>Umum 5K (Promo 50 slot)</span>
+                <strong v-if="store.natalPromo.value.funrunRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
+                  Sisa {{ store.natalPromo.value.funrunRemainingSlots }}/{{ store.natalPromo.value.funrunTotalSlots }} &middot; Rp 150.000
+                </strong>
+                <strong v-else class="mono is-fallback-text">
+                  Habis (50/50) &rarr; {{ displayTier.name }} ({{ formatIDR(displayTier.prices.funrun) }})
+                </strong>
+              </div>
+              <div class="natal-slot-pill">
+                <span>Kids Dash 1K (Promo 50 slot)</span>
+                <strong v-if="store.natalPromo.value.kiddashRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
+                  Sisa {{ store.natalPromo.value.kiddashRemainingSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot; Rp 150.000
+                </strong>
+                <strong v-else class="mono is-fallback-text">
+                  Habis (50/50) &rarr; Tarif Tetap ({{ formatIDR(displayTier.prices.kiddash) }})
+                </strong>
+              </div>
+            </div>
+            <div
+              class="tier-countdown-bar"
+              :class="
+                isNatalPromoUpcoming
+                  ? 'is-upcoming'
+                  : hasAnyActiveNatalPromo
+                    ? 'is-active'
+                    : 'is-sold_out'
+              "
+            >
+              <span class="tier-cd-label">
+                {{
+                  isNatalPromoUpcoming
+                    ? 'Promo dibuka dalam'
+                    : hasAnyActiveNatalPromo
+                      ? 'Promo berakhir dalam'
+                      : 'Kuota promo habis · Periode normal aktif'
+                }}
+              </span>
+              <strong v-if="natalPromoCountdownMs > 0 && (isNatalPromoUpcoming || hasAnyActiveNatalPromo)" class="tier-cd-timer mono">
+                <Clock :size="14" />
+                <span>{{ formatCountdown(natalPromoCountdownMs) }}</span>
+              </strong>
+              <span v-else class="tier-cd-static mono">Tarif Periode Aktif</span>
+            </div>
+            <div class="promo-meta-row">
+              <span>25 Des 2026, 00.00 WIB &ndash; 27 Des 2026, 24.00 WIB</span>
+              <span>Kuota promo independen per kategori (50 + 50 slot)</span>
             </div>
           </div>
         </div>
@@ -715,16 +914,21 @@ function toggleFaq(idx: number): void {
                     {{ categoryPriceCaption(cat.id, false) }}
                   </span>
                   <strong class="cat-price-main mono">
-                    {{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}
+                    {{ formatIDR(categoryOffer(cat.id).unitPrice) }}
                   </strong>
                   <div
-                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    v-if="shouldShowCatCrossedPrice(cat.id)"
                     class="cat-normal-strike-row"
                   >
-                    <span>Harga Normal</span>
+                    <span>{{ cat.id === 'kiddash' ? 'Harga Reguler' : 'Harga Normal' }}</span>
                     <s class="cat-price-strike mono">
-                      {{ formatIDR(getNormalPrice(store.tiers.value, cat.id)) }}
+                      {{ formatIDR(getCatNormalComparePrice(cat.id)) }}
                     </s>
+                  </div>
+                  <div v-else-if="categoryOffer(cat.id).isPromoExhausted" class="cat-normal-strike-row is-flat-sub">
+                    <span>
+                      Kuota promo 50 tiket habis &middot; tarif periode berjalan
+                    </span>
                   </div>
                   <div v-else class="cat-normal-strike-row is-flat-sub">
                     <span>
@@ -741,10 +945,11 @@ function toggleFaq(idx: number): void {
                 <div class="cat-wave-rates-head">
                   <span>Harga Setiap Gelombang</span>
                   <span
-                    v-if="shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id)"
+                    v-if="shouldShowCatCrossedPrice(cat.id)"
                     class="cat-wave-flat-note"
                   >
-                    Normal <s class="mono">{{ formatIDR(getNormalPrice(store.tiers.value, 'funrun')) }}</s>
+                    {{ cat.id === 'kiddash' ? 'Reguler' : 'Normal' }}
+                    <s class="mono">{{ formatIDR(getCatNormalComparePrice(cat.id)) }}</s>
                   </span>
                   <span v-else-if="cat.id === 'kiddash'" class="cat-wave-flat-note">
                     Tarif tetap seluruh periode
@@ -753,11 +958,41 @@ function toggleFaq(idx: number): void {
 
                 <div class="cat-wave-rows">
                   <div
+                    v-if="isNatalPromoWindow || isNatalPromoUpcoming"
+                    class="cat-wave-row"
+                    :class="{
+                      'is-current-wave': categoryOffer(cat.id).isPromoActive,
+                      'is-sold-wave': categoryOffer(cat.id).isPromoExhausted,
+                    }"
+                  >
+                    <div class="cat-wave-left">
+                      <strong>Promo Natal</strong>
+                      <small>25–27 Des &middot; 50 slot</small>
+                    </div>
+                    <div class="cat-wave-right">
+                      <template v-if="categoryOffer(cat.id).isPromoExhausted">
+                        <s class="cat-wave-strike mono">
+                          {{ formatIDR(store.natalPromo.value.price) }}
+                        </s>
+                        <span class="cat-wave-sold-pill">SOLD OUT</span>
+                      </template>
+                      <template v-else>
+                        <s class="cat-wave-strike mono">
+                          {{ formatIDR(getCatNormalComparePrice(cat.id)) }}
+                        </s>
+                        <strong class="cat-wave-val mono">
+                          {{ formatIDR(store.natalPromo.value.price) }}
+                        </strong>
+                      </template>
+                    </div>
+                  </div>
+                  <div
                     v-for="tier in visibleTiersForCards"
                     :key="`${cat.id}-${tier.id}`"
                     class="cat-wave-row"
                     :class="{
                       'is-current-wave':
+                        !categoryOffer(cat.id).isPromoActive &&
                         !getWaveRowClosedState(cat.id, tier) &&
                         tier.id === displayTier.id &&
                         store.getCategorySalesStatus(cat.id) !== 'CLOSED',
@@ -2169,6 +2404,43 @@ function toggleFaq(idx: number): void {
   gap: 8px;
   font-size: 0.78rem;
   color: var(--text-secondary);
+}
+
+.natal-promo-slots-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 6px 0 8px;
+}
+
+.natal-slot-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-muted);
+  font-size: 0.8rem;
+}
+
+.natal-slot-pill span {
+  color: var(--text-secondary);
+}
+
+.natal-slot-pill strong {
+  color: #065f46;
+  font-size: 0.84rem;
+}
+
+.natal-slot-pill strong.is-fallback-text {
+  color: #92400e;
+}
+
+@media (max-width: 640px) {
+  .natal-promo-slots-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* Venue & Registration Flow Panel */

@@ -83,6 +83,24 @@ export interface VoucherPublicInfo {
   remainingSlots: number
 }
 
+export interface NatalPromoPublicInfo {
+  id: string
+  label: string
+  price: number
+  startAt: string
+  endAt: string
+  funrunTotalSlots: number
+  funrunConfirmedSlots: number
+  funrunReservedSlots: number
+  funrunUsedSlots: number
+  funrunRemainingSlots: number
+  kiddashTotalSlots: number
+  kiddashConfirmedSlots: number
+  kiddashReservedSlots: number
+  kiddashUsedSlots: number
+  kiddashRemainingSlots: number
+}
+
 export interface BuyerContact {
   fullName: string
   email: string

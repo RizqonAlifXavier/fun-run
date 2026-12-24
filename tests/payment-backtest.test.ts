@@ -402,7 +402,7 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.equal(resolveActiveTier(tiers, duringWar).activeTier.prices.kiddash, 175000)
 
     assert.equal(resolveActiveTier(tiers, duringEarlyBird).activeTier.name, 'Early Bird II')
-    assert.equal(resolveActiveTier(tiers, duringEarlyBird).activeTier.waveQuota, 100)
+    assert.equal(resolveActiveTier(tiers, duringEarlyBird).activeTier.waveQuota, 50)
     assert.equal(resolveActiveTier(tiers, duringEarlyBird).activeTier.prices.funrun, 155000)
     assert.equal(resolveActiveTier(tiers, duringEarlyBird).activeTier.prices.kiddash, 175000)
 
@@ -435,7 +435,7 @@ describe('JTOWN Superhero Run 2027 — Security, Manual QRIS/Mandiri & 300-Seat 
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 14, 2), { cap: 10, available: 10, reserved: 0, isMasked: true })
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 7, 1), { cap: 10, available: 7, reserved: 1, isMasked: true })
     assert.deepEqual(getPublicWaveQuotaDisplay(warTier, 0, 0), { cap: 10, available: 0, reserved: 0, isMasked: true })
-    assert.deepEqual(getPublicWaveQuotaDisplay(tiers[1]!, 88, 2), { cap: 100, available: 88, reserved: 2, isMasked: false })
+    assert.deepEqual(getPublicWaveQuotaDisplay(tiers[1]!, 38, 2), { cap: 50, available: 38, reserved: 2, isMasked: false })
 
     // Crossed-out Normal price (Rp 225.000) shows on Umum 5K across Coming Soon & Early Bird I/II & Presales, disappears once Normal arrives, and never shows on Kids Dash 1K
     assert.equal(shouldShowCrossedNormalPrice(tiers, resolveActiveTier(tiers, beforeWar).nextTier ?? undefined, 'funrun'), true)

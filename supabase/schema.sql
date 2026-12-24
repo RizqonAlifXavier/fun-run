@@ -18,6 +18,30 @@ insert into public.event_settings (id)
 values (1)
 on conflict (id) do nothing;
 
+-- Migrasi idempoten aman: alihkan 50 kuota Umum 5K dari Early Bird II (100 -> 50) ke Promo Natal & Tahun Baru
+update public.event_settings
+set tiers = (
+  select jsonb_agg(
+    case
+      when t->>'id' = 'early-bird' and coalesce((t->>'waveQuota')::int, 100) = 100
+        then t || jsonb_build_object(
+          'waveQuota', 50,
+          'description', 'Gelombang Early Bird II (6–13 Des 2026) kuota 50 tiket Umum 5K (50 kuota dialihkan ke Promo Natal & Tahun Baru).'
+        )
+      else t
+    end
+  )
+  from jsonb_array_elements(tiers) as t
+),
+updated_at = now()
+where id = 1
+  and jsonb_typeof(tiers) = 'array'
+  and exists (
+    select 1
+    from jsonb_array_elements(tiers) as t
+    where t->>'id' = 'early-bird' and coalesce((t->>'waveQuota')::int, 100) = 100
+  );
+
 -- 2. TABEL KUOTA KATEGORI, KONTROL BUKA/TUTUP & URUTAN NOMOR BIB
 create table if not exists public.race_categories (
   id text primary key,
@@ -66,6 +90,7 @@ create table if not exists public.orders (
   total_amount int not null,
   funrun_qty int not null default 0,
   kiddash_qty int not null default 0,
+  promo_kiddash_qty int not null default 0,
   is_giveaway boolean not null default false,
   promo_code text,
   payment_method text not null default 'qris_statis',
@@ -89,6 +114,7 @@ alter table public.orders
   add column if not exists buyer_name text not null default '',
   add column if not exists is_giveaway boolean not null default false,
   add column if not exists promo_code text,
+  add column if not exists promo_kiddash_qty int not null default 0,
   add column if not exists unique_code int not null default 0,
   add column if not exists payment_unique_id text not null default '',
   add column if not exists proof_hash text;
@@ -193,6 +219,10 @@ declare
   v_wave_stats jsonb := '{}'::jsonb;
   v_giveaway_used int := 0;
   v_voucher_used int := 0;
+  v_natal_fr_conf int := 0;
+  v_natal_fr_res int := 0;
+  v_natal_kd_conf int := 0;
+  v_natal_kd_res int := 0;
 begin
   -- Pure read-only (tanpa UPDATE pada setiap hit halaman publik) agar kuat menahan lonjakan trafik Ticket War
   select * into v_settings from public.event_settings where id = 1;
@@ -206,6 +236,7 @@ begin
       tier_id,
       funrun_qty,
       kiddash_qty,
+      coalesce(promo_kiddash_qty, 0) as promo_kiddash_qty,
       payment_status,
       is_giveaway,
       promo_code
@@ -230,7 +261,37 @@ begin
          and public.is_eb1_voucher_code(promo_code)
         then 1
         else 0
-      end), 0)::int as eb1_used
+      end), 0)::int as eb1_used,
+      coalesce(sum(case
+        when payment_status in ('WAITING_VERIFICATION', 'PAID')
+         and coalesce(is_giveaway, false) = false
+         and not public.is_eb1_voucher_code(promo_code)
+         and tier_id = 'natal-promo'
+        then funrun_qty
+        else 0
+      end), 0)::int as natal_fr_conf,
+      coalesce(sum(case
+        when payment_status = 'PENDING_PROOF'
+         and coalesce(is_giveaway, false) = false
+         and not public.is_eb1_voucher_code(promo_code)
+         and tier_id = 'natal-promo'
+        then funrun_qty
+        else 0
+      end), 0)::int as natal_fr_res,
+      coalesce(sum(case
+        when payment_status in ('WAITING_VERIFICATION', 'PAID')
+         and coalesce(is_giveaway, false) = false
+         and not public.is_eb1_voucher_code(promo_code)
+        then promo_kiddash_qty
+        else 0
+      end), 0)::int as natal_kd_conf,
+      coalesce(sum(case
+        when payment_status = 'PENDING_PROOF'
+         and coalesce(is_giveaway, false) = false
+         and not public.is_eb1_voucher_code(promo_code)
+        then promo_kiddash_qty
+        else 0
+      end), 0)::int as natal_kd_res
     from active_orders
   ),
   wave_totals as (
@@ -273,8 +334,12 @@ begin
       from wave_totals w
     ), '{}'::jsonb),
     coalesce((select gw_used from cat_totals), 0),
-    coalesce((select eb1_used from cat_totals), 0)
-  into v_cats, v_wave_stats, v_giveaway_used, v_voucher_used;
+    coalesce((select eb1_used from cat_totals), 0),
+    coalesce((select natal_fr_conf from cat_totals), 0),
+    coalesce((select natal_fr_res from cat_totals), 0),
+    coalesce((select natal_kd_conf from cat_totals), 0),
+    coalesce((select natal_kd_res from cat_totals), 0)
+  into v_cats, v_wave_stats, v_giveaway_used, v_voucher_used, v_natal_fr_conf, v_natal_fr_res, v_natal_kd_conf, v_natal_kd_res;
 
   return jsonb_build_object(
     'salesMode', v_sales_mode,
@@ -282,7 +347,13 @@ begin
     'categories', v_cats,
     'waveStats', v_wave_stats,
     'giveaway', jsonb_build_object('usedSlots', v_giveaway_used),
-    'voucherProgram', jsonb_build_object('usedSlots', v_voucher_used)
+    'voucherProgram', jsonb_build_object('usedSlots', v_voucher_used),
+    'natalPromo', jsonb_build_object(
+      'funrunConfirmedSlots', v_natal_fr_conf,
+      'funrunReservedSlots', v_natal_fr_res,
+      'kiddashConfirmedSlots', v_natal_kd_conf,
+      'kiddashReservedSlots', v_natal_kd_res
+    )
   );
 end;
 $$;
@@ -427,6 +498,9 @@ declare
   v_kd_res int;
   v_tier_id text := coalesce(p_payload->>'tierId', '');
   v_promo_code text := upper(trim(coalesce(p_payload->>'promoCode', '')));
+  v_promo_kd_qty int := greatest(0, least(coalesce((p_payload->>'kiddashQty')::int, 0), coalesce((p_payload->>'promoKiddashQty')::int, 0)));
+  v_natal_fr_used int := 0;
+  v_natal_kd_used int := 0;
   v_wave_quota int := 0;
   v_wave_conf int := 0;
   v_wave_res int := 0;
@@ -548,8 +622,55 @@ begin
     end if;
   end if;
 
-  -- 5b. Per-wave Umum 5K quota cap (e.g. Early Bird I 25, Early Bird II 100, Presales 100, Normal 150, Gel.2 50)
-  if v_fr_needed > 0 and v_promo_code = '' then
+  -- 5b. Atomic Promo Natal & Tahun Baru (25-27 Des 2026: max 50 Umum 5K + max 50 Kids Dash 1K)
+  if v_promo_code = '' and ((v_tier_id = 'natal-promo' and v_fr_needed > 0) or v_promo_kd_qty > 0) then
+    if p_now < '2026-12-25T00:00:00+07:00'::timestamptz
+       or p_now >= '2026-12-28T00:00:00+07:00'::timestamptz then
+      return jsonb_build_object(
+        'status', 'PROMO_QUOTA_EXHAUSTED',
+        'error', 'Periode Promo Natal & Tahun Baru sudah berakhir.'
+      );
+    end if;
+    if v_tier_id = 'natal-promo' and v_fr_needed > 0 then
+      select coalesce(sum(funrun_qty), 0)::int
+      into v_natal_fr_used
+      from public.orders
+      where tier_id = 'natal-promo'
+        and coalesce(is_giveaway, false) = false
+        and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+        and not public.is_eb1_voucher_code(promo_code)
+        and funrun_qty > 0
+        and (payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now));
+
+      if v_natal_fr_used + v_fr_needed > 50 then
+        return jsonb_build_object(
+          'status', 'PROMO_QUOTA_EXHAUSTED',
+          'categoryId', 'funrun',
+          'available', greatest(0, 50 - v_natal_fr_used)
+        );
+      end if;
+    end if;
+    if v_promo_kd_qty > 0 then
+      select coalesce(sum(coalesce(promo_kiddash_qty, 0)), 0)::int
+      into v_natal_kd_used
+      from public.orders
+      where coalesce(is_giveaway, false) = false
+        and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+        and not public.is_eb1_voucher_code(promo_code)
+        and coalesce(promo_kiddash_qty, 0) > 0
+        and (payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now));
+
+      if v_natal_kd_used + v_promo_kd_qty > 50 then
+        return jsonb_build_object(
+          'status', 'PROMO_QUOTA_EXHAUSTED',
+          'categoryId', 'kiddash',
+          'available', greatest(0, 50 - v_natal_kd_used)
+        );
+      end if;
+    end if;
+  end if;
+
+  if v_fr_needed > 0 and v_promo_code = '' and v_tier_id <> 'natal-promo' then
     select coalesce((t->>'waveQuota')::int, 0)
     into v_wave_quota
     from public.event_settings s,
@@ -560,7 +681,7 @@ begin
     if coalesce(v_wave_quota, 0) = 0 then
       v_wave_quota := case v_tier_id
         when 'war-ticket' then 25
-        when 'early-bird' then 100
+        when 'early-bird' then 50
         when 'presales' then 100
         when 'normal' then 150
         when 'normal-2' then 50
@@ -617,7 +738,7 @@ begin
       buyer_name, buyer_email, buyer_phone, buyer, participants,
       category_id, category_name, tier_id, tier_name,
       unit_price, quantity, subtotal, unique_code, payment_unique_id, total_amount,
-      funrun_qty, kiddash_qty, promo_code, payment_method, payment_status,
+      funrun_qty, kiddash_qty, promo_kiddash_qty, promo_code, payment_method, payment_status,
       expires_at, eticket, created_at, updated_at
     ) values (
       p_payload->>'orderId',
@@ -641,6 +762,7 @@ begin
       v_total_amount,
       v_fr_needed,
       v_kd_needed,
+      case when v_promo_code <> '' then 0 else v_promo_kd_qty end,
       nullif(v_promo_code, ''),
       coalesce(p_payload->>'paymentMethod', 'qris_statis'),
       'PENDING_PROOF',
@@ -706,6 +828,7 @@ declare
   v_wave_used int := 0;
   v_wave_mode text := 'auto';
   v_wave_end_raw text := '';
+  v_natal_kd_used int := 0;
   v_has_other_unverified boolean := false;
 begin
   perform 1 from public.race_categories order by id for update;
@@ -826,7 +949,8 @@ begin
       if coalesce(v_wave_end_raw, '') = '' then
         v_wave_end_raw := case v_ord.tier_id
           when 'war-ticket' then '2026-12-06T00:00'
-          when 'early-bird' then '2026-12-13T23:59'
+          when 'natal-promo' then '2026-12-28T00:00'
+        when 'early-bird' then '2026-12-13T23:59'
           when 'presales' then '2026-12-26T23:59'
           when 'normal' then '2027-01-05T23:59'
           when 'normal-2' then '2027-01-10T23:59'
@@ -845,7 +969,8 @@ begin
       if coalesce(v_wave_quota, 0) = 0 then
         v_wave_quota := case v_ord.tier_id
           when 'war-ticket' then 25
-          when 'early-bird' then 100
+          when 'natal-promo' then 50
+          when 'early-bird' then 50
           when 'presales' then 100
           when 'normal' then 150
           when 'normal-2' then 50
@@ -867,8 +992,37 @@ begin
 
         if v_wave_used + v_ord.funrun_qty > v_wave_quota then
           update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+          if v_ord.tier_id = 'natal-promo' then
+            return jsonb_build_object('status', 'PROMO_QUOTA_EXHAUSTED', 'order', to_jsonb(v_ord));
+          end if;
           return jsonb_build_object('status', 'EXPIRED_NO_QUOTA', 'order', to_jsonb(v_ord));
         end if;
+      end if;
+    end if;
+
+    if coalesce(v_ord.promo_kiddash_qty, 0) > 0
+       and coalesce(v_ord.is_giveaway, false) = false
+       and upper(coalesce(v_ord.promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+       and not public.is_eb1_voucher_code(v_ord.promo_code) then
+      if v_sales_mode = 'auto'
+         and p_now >= '2026-12-28T00:00:00+07:00'::timestamptz then
+        update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+        return jsonb_build_object('status', 'SALES_CLOSED_EXPIRED', 'order', to_jsonb(v_ord));
+      end if;
+
+      select coalesce(sum(coalesce(promo_kiddash_qty, 0)), 0)::int
+      into v_natal_kd_used
+      from public.orders
+      where order_id <> v_ord.order_id
+        and coalesce(is_giveaway, false) = false
+        and upper(coalesce(promo_code, '')) not in ('JTOWNRUN1', 'JTOWNRUN2')
+        and not public.is_eb1_voucher_code(promo_code)
+        and coalesce(promo_kiddash_qty, 0) > 0
+        and (payment_status in ('WAITING_VERIFICATION', 'PAID') or (payment_status = 'PENDING_PROOF' and expires_at > p_now));
+
+      if v_natal_kd_used + v_ord.promo_kiddash_qty > 50 then
+        update public.orders set payment_status = 'EXPIRED', updated_at = p_now where order_id = v_ord.order_id returning * into v_ord;
+        return jsonb_build_object('status', 'PROMO_QUOTA_EXHAUSTED', 'order', to_jsonb(v_ord));
       end if;
     end if;
   end if;
