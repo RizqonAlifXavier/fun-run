@@ -285,7 +285,10 @@ export function resolveEffectiveCategoryOffer(params: {
   } = params
 
   const qty = Math.max(1, Math.round(qtyNeeded || 1))
-  const promoPrice = natalPromo?.price ?? NATAL_NEW_YEAR_PROMO.price
+  const promoPrice =
+    categoryId === 'kiddash'
+      ? (natalPromo?.kiddashPrice ?? natalPromo?.price ?? NATAL_NEW_YEAR_PROMO.kiddashPrice)
+      : (natalPromo?.funrunPrice ?? natalPromo?.price ?? NATAL_NEW_YEAR_PROMO.funrunPrice)
   const promoStartsAtMs = parseLocalDateTime(natalPromo?.startAt ?? NATAL_NEW_YEAR_PROMO.startAt)
   const promoEndsAtMs = parseLocalDateTime(natalPromo?.endAt ?? NATAL_NEW_YEAR_PROMO.endAt)
   const isPromoWindow = Boolean(

@@ -87,6 +87,8 @@ export interface NatalPromoPublicInfo {
   id: string
   label: string
   price: number
+  funrunPrice: number
+  kiddashPrice: number
   startAt: string
   endAt: string
   funrunTotalSlots: number

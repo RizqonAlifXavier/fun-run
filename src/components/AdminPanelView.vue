@@ -2062,7 +2062,7 @@ function downloadCsv(): void {
             <p class="field-hint">
               Setiap gelombang memiliki jadwal otomatis, tombol buka/tutup manual, serta kuota
               khusus Umum 5K (otomatis Sold Out saat kuota gelombang habis). Promo Natal &amp; Tahun Baru
-              (25–27 Des 2026 @ Rp 150rb): Umum 5K
+              (25–27 Des 2026 &middot; Umum 5K @ Rp 160rb, Kids Dash @ Rp 150rb): Umum 5K
               <strong>{{ store.natalPromo.value.funrunUsedSlots }}/{{ store.natalPromo.value.funrunTotalSlots }}</strong>
               (diambil 50 slot dari Early Bird II), Kids Dash 1K
               <strong>{{ store.natalPromo.value.kiddashUsedSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }}</strong>.

@@ -27,6 +27,8 @@ export const NATAL_PROMO_SERVER_CONFIG = {
   id: 'natal-promo',
   label: 'Promo Natal & Tahun Baru',
   price: 150000,
+  funrunPrice: 160000,
+  kiddashPrice: 150000,
   startAt: '2026-12-25T00:00',
   endAt: '2026-12-28T00:00',
   funrunTotalSlots: 50,
@@ -679,7 +681,7 @@ function getPromoKiddashQtyFromRow(row) {
   for (const p of Array.isArray(row?.participants) ? row.participants : []) {
     if (
       (p?.categoryId === 'kiddash' || (!p?.categoryId && row?.category_id === 'kiddash')) &&
-      Number(p?.unitPrice) === NATAL_PROMO_SERVER_CONFIG.price
+      Number(p?.unitPrice) === NATAL_PROMO_SERVER_CONFIG.kiddashPrice
     ) {
       count += 1
     }
@@ -1069,10 +1071,14 @@ function validateAndPrepareCheckout(input, state, paymentInfo, nowMs) {
 
     const applyNatalUnit =
       (catId === 'funrun' && useNatalFunrun) || (catId === 'kiddash' && useNatalKiddash)
+    const natalUnitPrice =
+      catId === 'kiddash'
+        ? NATAL_PROMO_SERVER_CONFIG.kiddashPrice
+        : NATAL_PROMO_SERVER_CONFIG.funrunPrice
     const unitPrice = promoCode
       ? EARLY_BIRD_1_VOUCHER_SERVER_CONFIG.price
       : applyNatalUnit
-        ? NATAL_PROMO_SERVER_CONFIG.price
+        ? natalUnitPrice
         : Number(tier.prices?.[catId]) || (catId === 'kiddash' ? 175000 : 225000)
     if (catId === 'kiddash') kiddashQty += 1
     else funrunQty += 1
@@ -1323,6 +1329,8 @@ export function createTicketStore(env = {}) {
       id: NATAL_PROMO_SERVER_CONFIG.id,
       label: NATAL_PROMO_SERVER_CONFIG.label,
       price: NATAL_PROMO_SERVER_CONFIG.price,
+      funrunPrice: NATAL_PROMO_SERVER_CONFIG.funrunPrice,
+      kiddashPrice: NATAL_PROMO_SERVER_CONFIG.kiddashPrice,
       startAt: NATAL_PROMO_SERVER_CONFIG.startAt,
       endAt: NATAL_PROMO_SERVER_CONFIG.endAt,
       funrunTotalSlots: NATAL_PROMO_SERVER_CONFIG.funrunTotalSlots,

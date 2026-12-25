@@ -3092,8 +3092,8 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const stateAtNormal = await store.getPublicState(normalStart, { bypassCache: true })
     assert.equal(stateAtNormal.tiers.find((t) => t.id === 'normal')?.waveAvailableCount, 150)
 
-    // --- PERIODE 4: Promo Natal (50 slots @ 150k) + Normal 150/150 Sold Out (Rp 225.000) + 2 Giveaway claims -> Gel. 2 STILL gets 50/50! ---
-    await buyAndSubmitBatch(50, normalStart + 10_000, 'natal-promo', 150000)
+    // --- PERIODE 4: Promo Natal (50 slots @ 160k) + Normal 150/150 Sold Out (Rp 225.000) + 2 Giveaway claims -> Gel. 2 STILL gets 50/50! ---
+    await buyAndSubmitBatch(50, normalStart + 10_000, 'natal-promo', 160000)
     for (const promo of ['JTOWNRUN1', 'JTOWNRUN2']) {
       const gwHold = await store.reserveOrder(buildAdults(1), normalStart + 60_000)
       assert.equal(gwHold.ok, true)
@@ -4441,7 +4441,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     assert.equal(isChristmasSeasonWib(Date.parse('2026-12-31T17:00:00Z')), false)
   })
 
-  it('24. Promo Natal & Tahun Baru (25–27 Des 2026 @ Rp 150rb): enforces 50 Umum 5K + 50 Kids Dash 1K caps, concurrency race, and instant fallback to active wave rates', async () => {
+  it('24. Promo Natal & Tahun Baru (25–27 Des 2026: Umum 5K @ Rp 160rb, Kids Dash @ Rp 150rb): enforces 50 + 50 caps, concurrency race, and instant fallback to active wave rates', async () => {
     const store = createTicketStore({ PAYMENT_HOLD_MINUTES: '10' })
     const tPre = Date.parse('2026-12-24T23:59:59+07:00')
     const tDec25 = Date.parse('2026-12-25T10:00:00+07:00')
@@ -4449,7 +4449,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const tDec27 = Date.parse('2026-12-27T11:00:00+07:00')
     const tDec28 = Date.parse('2026-12-28T00:00:00+07:00')
 
-    // 1. Schedule boundary check: Dec 24 -> Presales 185k / Kids Dash 175k; Dec 25..27 -> Promo 150k; Dec 28 -> ENDED
+    // 1. Schedule boundary check: Dec 24 -> Presales 185k / Kids Dash 175k; Dec 25..27 -> Umum 160k / Kids Dash 150k; Dec 28 -> ENDED
     assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, tPre), false)
     assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, Date.parse('2026-12-25T00:00:00+07:00')), true)
     assert.equal(isNatalPromoWindowWib(NATAL_NEW_YEAR_PROMO, Date.parse('2026-12-27T23:59:59+07:00')), true)
@@ -4468,8 +4468,18 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       nowMs: tDec25,
     })
     assert.equal(frOfferOpen.isPromoActive, true)
-    assert.equal(frOfferOpen.unitPrice, 150000)
+    assert.equal(frOfferOpen.unitPrice, 160000)
     assert.equal(frOfferOpen.effectiveTierId, 'natal-promo')
+
+    const kdOfferOpen = resolveEffectiveCategoryOffer({
+      categoryId: 'kiddash',
+      activeTier: presalesResolved.activeTier,
+      natalPromo: basePub.natalPromo,
+      nowMs: tDec25,
+    })
+    assert.equal(kdOfferOpen.isPromoActive, true)
+    assert.equal(kdOfferOpen.unitPrice, 150000)
+    assert.equal(kdOfferOpen.effectiveTierId, 'natal-promo')
 
     let seq = 0
     const mkPayload = (
@@ -4503,27 +4513,27 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       }
     }
 
-    // 2. Fill 49 Umum 5K Promo slots (150k each), then 5 concurrent buyers race for the 50th slot!
+    // 2. Fill 49 Umum 5K Promo slots (160k each), then 5 concurrent buyers race for the 50th slot!
     for (let rem = 49; rem > 0; ) {
       const batch = Math.min(4, rem)
       const res = await store.reserveOrder(
         mkPayload(Array(batch).fill('funrun'), {
           expectedTierId: 'natal-promo',
-          expectedTotalAmount: batch * 150000,
+          expectedTotalAmount: batch * 160000,
         }),
         tDec25,
       )
       assert.equal(res.ok, true)
       if (!res.ok) throw new Error(res.error)
       assert.equal(res.order.tierId, 'natal-promo')
-      assert.equal(res.order.totalAmount, batch * 150000)
+      assert.equal(res.order.totalAmount, batch * 160000)
       rem -= batch
     }
 
     const race50th = await Promise.all(
       Array.from({ length: 5 }, () =>
         store.reserveOrder(
-          mkPayload(['funrun'], { expectedTierId: 'natal-promo', expectedTotalAmount: 150000 }),
+          mkPayload(['funrun'], { expectedTierId: 'natal-promo', expectedTotalAmount: 160000 }),
           tDec25 + 5000,
         ),
       ),
@@ -4632,7 +4642,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
       const res = await store.reserveOrder(
         mkPayload(Array(batch).fill('funrun'), {
           expectedTierId: 'natal-promo',
-          expectedTotalAmount: batch * 150000,
+          expectedTotalAmount: batch * 160000,
         }),
         tDec27,
       )
@@ -4692,7 +4702,7 @@ describe('Ticket War Atomic Reservation & Manual Payment Engine', () => {
     const kdRow = waveSummary.find((r) => r.id === 'kiddash')!
     assert.equal(natalRow.cap, 50)
     assert.equal(natalRow.paidTickets, 50)
-    assert.equal(natalRow.paidAmount, 50 * 150_000)
+    assert.equal(natalRow.paidAmount, 50 * 160_000)
     assert.equal(kdRow.paidTickets, 50)
     assert.equal(kdRow.paidAmount, 50 * 150_000)
     const paidSumOrders = snap.orders

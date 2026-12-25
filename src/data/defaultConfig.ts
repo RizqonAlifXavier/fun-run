@@ -83,7 +83,7 @@ export const FAQ_ITEMS = [
   },
   {
     q: 'Kapan penjualan tiket resmi dibuka?',
-    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 50 slot), Promo Natal & Tahun Baru (25–27 Des, semua tiket Rp 150.000 kuota 50 Umum 5K + 50 Kids Dash 1K; jika habis duluan otomatis kembali ke tarif gelombang berjalan), Presales (14–26 Des, 100 slot), dan Normal (27 Des–5 Jan, 150 slot). Kids Dash 1K (tarif reguler Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
+    a: 'Penjualan Umum 5K dibuka bertahap: Early Bird I (5 Des, pk.21.00–24.00 WIB, kuota terbatas), Early Bird II (6–13 Des, 50 slot), Promo Natal & Tahun Baru (25–27 Des, Umum 5K Rp 160.000 kuota 50 slot + Kids Dash 1K Rp 150.000 kuota 50 slot; jika habis duluan otomatis kembali ke tarif gelombang berjalan), Presales (14–26 Des, 100 slot), dan Normal (27 Des–5 Jan, 150 slot). Kids Dash 1K (tarif reguler Rp 175.000, kuota 150) buka terus 5 Des pk.21.00 WIB s/d 10 Jan 2027.',
   },
   {
     q: 'Bagaimana pengambilan Nomor Dada (BIB), Jersey, dan perlengkapan lainnya?',
@@ -111,7 +111,7 @@ export const GIVEAWAY_PROGRAM = {
 
 /**
  * Christmas & New Year Flash Promo (Dec 25–27, 2026 WIB):
- * - Lowers BOTH Umum 5K and Kids Dash 1K prices to Rp 150.000.
+ * - Lowers Umum 5K to Rp 160.000 and Kids Dash 1K to Rp 150.000.
  * - Umum 5K promo pool takes 50 slots transferred from Early Bird II (100 -> 50, keeping total cap 427).
  * - Kids Dash 1K promo pool caps at 50 tickets inside existing 150 Kids Dash quota.
  * - Independently per category: if its 50 promo slots sell out early before Dec 27 ends, pricing
@@ -122,6 +122,8 @@ export const NATAL_NEW_YEAR_PROMO = {
   label: 'Promo Natal & Tahun Baru',
   tag: 'PROMO NATAL',
   price: 150_000,
+  funrunPrice: 160_000,
+  kiddashPrice: 150_000,
   startAt: '2026-12-25T00:00',
   endAt: '2026-12-28T00:00',
   funrunTotalSlots: 50,
@@ -210,7 +212,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
 
 /**
  * 5 official waves for Umum 5K + flat Kids Dash 1K (Rp 175.000/pack, quota 150):
- * Early Bird I (135k/25), Early Bird II (155k/50 + 50 dialihkan ke Promo Natal 25–27 Des @ 150k),
+ * Early Bird I (135k/25), Early Bird II (155k/50 + 50 dialihkan ke Promo Natal 25–27 Des @ 160k),
  * Presales (185k/100), Normal (225k/150), and Gelombang Tambahan (225k/50).
  */
 export function createDefaultTiers(): PricingTier[] {

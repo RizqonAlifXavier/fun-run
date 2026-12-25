@@ -151,6 +151,13 @@ function getCatNormalComparePrice(catId: RaceCategory['id']): number {
   if (catId === 'kiddash') return offer.fallbackPrice
   return getNormalPrice(store.tiers.value, catId)
 }
+
+function getPromoPriceForCategory(catId: RaceCategory['id']): number {
+  if (catId === 'kiddash') {
+    return store.natalPromo.value.kiddashPrice ?? store.natalPromo.value.price ?? NATAL_NEW_YEAR_PROMO.kiddashPrice
+  }
+  return store.natalPromo.value.funrunPrice ?? NATAL_NEW_YEAR_PROMO.funrunPrice
+}
 const inWaveGap = computed(
   () =>
     isComingSoon.value &&
@@ -680,26 +687,28 @@ function toggleFaq(idx: number): void {
                   isNatalPromoUpcoming
                     ? 'Segera Dibuka'
                     : hasAnyActiveNatalPromo
-                      ? 'Dibuka · Rp 150.000'
+                      ? 'Dibuka · Harga Promo'
                       : 'Kuota Promo Habis'
                 }}
               </span>
             </div>
             <h3>
-              Promo Natal &amp; Tahun Baru &middot; Semua Kategori
-              <strong class="mono">{{ formatIDR(store.natalPromo.value.price) }}</strong>
+              Promo Natal &amp; Tahun Baru &middot; Umum 5K
+              <strong class="mono">{{ formatIDR(getPromoPriceForCategory('funrun')) }}</strong>
+              &middot; Kids Dash
+              <strong class="mono">{{ formatIDR(getPromoPriceForCategory('kiddash')) }}</strong>
             </h3>
             <p class="tier-col-desc">
-              Berlaku <strong>25–27 Desember 2026</strong> untuk semua kategori dengan alokasi
-              <strong>50 tiket Umum 5K</strong> (diambil dari Early Bird II) dan
-              <strong>50 tiket Kids Dash 1K</strong>. Jika kuota 50 slot salah satu kategori habis
+              Berlaku <strong>25–27 Desember 2026</strong>: tarif spesial
+              <strong>Umum 5K Rp 160.000</strong> (alokasi <strong>50 tiket</strong> dari Early Bird II) dan
+              <strong>Kids Dash 1K Rp 150.000</strong> (alokasi <strong>50 tiket</strong>). Jika kuota 50 slot salah satu kategori habis
               lebih dulu sebelum 27 Des berakhir, kategori tersebut otomatis kembali ke tarif periode berjalan.
             </p>
             <div class="natal-promo-slots-grid">
               <div class="natal-slot-pill">
                 <span>Umum 5K (Promo 50 slot)</span>
                 <strong v-if="store.natalPromo.value.funrunRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
-                  Sisa {{ store.natalPromo.value.funrunRemainingSlots }}/{{ store.natalPromo.value.funrunTotalSlots }} &middot; Rp 150.000
+                  Sisa {{ store.natalPromo.value.funrunRemainingSlots }}/{{ store.natalPromo.value.funrunTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('funrun')) }}
                 </strong>
                 <strong v-else class="mono is-fallback-text">
                   Habis (50/50) &rarr; {{ displayTier.name }} ({{ formatIDR(displayTier.prices.funrun) }})
@@ -708,7 +717,7 @@ function toggleFaq(idx: number): void {
               <div class="natal-slot-pill">
                 <span>Kids Dash 1K (Promo 50 slot)</span>
                 <strong v-if="store.natalPromo.value.kiddashRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
-                  Sisa {{ store.natalPromo.value.kiddashRemainingSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot; Rp 150.000
+                  Sisa {{ store.natalPromo.value.kiddashRemainingSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('kiddash')) }}
                 </strong>
                 <strong v-else class="mono is-fallback-text">
                   Habis (50/50) &rarr; Tarif Tetap ({{ formatIDR(displayTier.prices.kiddash) }})
@@ -983,7 +992,7 @@ function toggleFaq(idx: number): void {
                     <div class="cat-wave-right">
                       <template v-if="categoryOffer(cat.id).isPromoExhausted">
                         <s class="cat-wave-strike mono">
-                          {{ formatIDR(store.natalPromo.value.price) }}
+                          {{ formatIDR(getPromoPriceForCategory(cat.id)) }}
                         </s>
                         <span class="cat-wave-sold-pill">SOLD OUT</span>
                       </template>
@@ -992,7 +1001,7 @@ function toggleFaq(idx: number): void {
                           {{ formatIDR(getCatNormalComparePrice(cat.id)) }}
                         </s>
                         <strong class="cat-wave-val mono">
-                          {{ formatIDR(store.natalPromo.value.price) }}
+                          {{ formatIDR(getPromoPriceForCategory(cat.id)) }}
                         </strong>
                       </template>
                     </div>
