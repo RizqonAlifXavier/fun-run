@@ -170,6 +170,20 @@ const inWaveGap = computed(
 )
 
 const heroMockup = computed(() => EVENT_GALLERY[0]!)
+const heroBannerMedia = computed(() => {
+  if (hasAnyActiveNatalPromo.value) {
+    return {
+      isPromoBanner: true,
+      imageUrl: '/images/promo-natal-2026.jpg',
+      title: 'Promo Desember & Tahun Baru JTOWN Fun Run — 5K Rp 160.000 & 1K Kids Rp 150.000',
+    }
+  }
+  return {
+    isPromoBanner: false,
+    imageUrl: heroMockup.value.imageUrl,
+    title: heroMockup.value.title,
+  }
+})
 const featuredGallery = computed(() => EVENT_GALLERY[0]!)
 const secondaryGallery = computed(() => EVENT_GALLERY.slice(1))
 
@@ -478,9 +492,9 @@ function toggleFaq(idx: number): void {
         <!-- UNIFIED EDITORIAL SHOWCASE CARD (NO BOX-INSIDE-BOX) -->
         <div class="hero-showcase card-elevated">
           <XmasPropSvg v-if="isChristmasSeason" name="holly-corner" class="showcase-holly" />
-          <div class="showcase-media">
-            <img :src="heroMockup.imageUrl" :alt="heroMockup.title" loading="eager" />
-            <div class="showcase-media-caption">
+          <div class="showcase-media" :class="{ 'is-promo-banner': heroBannerMedia.isPromoBanner }">
+            <img :src="heroBannerMedia.imageUrl" :alt="heroBannerMedia.title" loading="eager" />
+            <div v-if="!heroBannerMedia.isPromoBanner" class="showcase-media-caption">
               <span class="showcase-location">
                 <MapPin :size="14" />
                 {{ DEFAULT_EVENT_INFO.venue }}
@@ -610,19 +624,61 @@ function toggleFaq(idx: number): void {
                 !isComingSoon &&
                 !isClosed &&
                 tier.id === activeTier.id &&
-                !isWaveQuotaExhausted(tier),
+                !isWaveQuotaExhausted(tier) &&
+                !funrunOffer.isPromoActive,
+              'tier-col-paused-promo':
+                !isComingSoon &&
+                !isClosed &&
+                tier.id === activeTier.id &&
+                !isWaveQuotaExhausted(tier) &&
+                funrunOffer.isPromoActive,
             }"
           >
             <div class="tier-col-top">
               <div class="tier-col-head">
                 <span class="tier-step-label mono">Gelombang 0{{ idx + 1 }}</span>
-                <span class="badge" :class="tierStatusBadge(tier).cls">
+                <span
+                  v-if="
+                    !isComingSoon &&
+                    !isClosed &&
+                    tier.id === activeTier.id &&
+                    !isWaveQuotaExhausted(tier) &&
+                    funrunOffer.isPromoActive
+                  "
+                  class="badge badge-paused"
+                >
+                  Dijeda Sementara
+                </span>
+                <span v-else class="badge" :class="tierStatusBadge(tier).cls">
                   {{ tierStatusBadge(tier).label }}
                 </span>
               </div>
 
-              <h3 class="tier-col-title">{{ tier.name }}</h3>
-              <p class="tier-col-desc">{{ tierPhaseDescription(tier, idx) }}</p>
+              <h3 class="tier-col-title">
+                <s
+                  v-if="
+                    !isComingSoon &&
+                    !isClosed &&
+                    tier.id === activeTier.id &&
+                    !isWaveQuotaExhausted(tier) &&
+                    funrunOffer.isPromoActive
+                  "
+                >
+                  {{ tier.name }}
+                </s>
+                <template v-else>{{ tier.name }}</template>
+              </h3>
+              <p class="tier-col-desc">
+                {{
+                  !isComingSoon &&
+                  !isClosed &&
+                  tier.id === activeTier.id &&
+                  !isWaveQuotaExhausted(tier) &&
+                  funrunOffer.isPromoActive
+                    ? `Kuota gelombang ${tier.name} dijeda sementara (utuh) karena dialihkan ke Promo Natal.`
+                    : tierPhaseDescription(tier, idx)
+                }}
+              </p>
             </div>
 
             <div class="tier-col-footer">
@@ -630,11 +686,37 @@ function toggleFaq(idx: number): void {
                 <span>{{ formatDateTimeID(tier.startAt) }}</span>
                 <span>s/d {{ formatTierEndID(tier.endAt) }} WIB</span>
                 <span class="tier-quota-pill mono">
-                  {{ waveQuotaSummary(tier) || 'Kuota Umum 5K: Terbatas' }}
+                  <template
+                    v-if="
+                      !isComingSoon &&
+                      !isClosed &&
+                      tier.id === activeTier.id &&
+                      !isWaveQuotaExhausted(tier) &&
+                      funrunOffer.isPromoActive
+                    "
+                  >
+                    {{ waveQuotaSummary(tier) || 'Kuota Umum 5K: Terbatas' }} (Utuh · Dijeda)
+                  </template>
+                  <template v-else>
+                    {{ waveQuotaSummary(tier) || 'Kuota Umum 5K: Terbatas' }}
+                  </template>
                 </span>
               </div>
 
-              <div class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
+              <div
+                v-if="
+                  !isComingSoon &&
+                  !isClosed &&
+                  tier.id === activeTier.id &&
+                  !isWaveQuotaExhausted(tier) &&
+                  funrunOffer.isPromoActive
+                "
+                class="tier-countdown-bar is-paused"
+              >
+                <span class="tier-cd-label">Dialihkan ke Promo Natal</span>
+                <span class="tier-cd-static mono">Kuota Utuh</span>
+              </div>
+              <div v-else class="tier-countdown-bar" :class="`is-${tierCountdown(tier).state}`">
                 <span class="tier-cd-label">{{ tierCountdown(tier).label }}</span>
                 <strong v-if="tierCountdown(tier).remainingMs > 0" class="tier-cd-timer mono">
                   <Clock :size="14" />
@@ -654,11 +736,37 @@ function toggleFaq(idx: number): void {
               <div class="tier-col-rates">
                 <div class="tier-rate-row">
                   <span>Umum 5K</span>
-                  <strong class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
+                  <span
+                    v-if="
+                      !isComingSoon &&
+                      !isClosed &&
+                      tier.id === activeTier.id &&
+                      !isWaveQuotaExhausted(tier) &&
+                      funrunOffer.isPromoActive
+                    "
+                    class="tier-rate-paused-wrap"
+                  >
+                    <s class="cat-wave-strike mono">{{ formatIDR(tier.prices.funrun) }}</s>
+                    <span class="cat-wave-paused-pill">DIJEDA</span>
+                  </span>
+                  <strong v-else class="mono">{{ formatIDR(tier.prices.funrun) }}</strong>
                 </div>
                 <div class="tier-rate-row">
                   <span>Kids Dash 1K</span>
-                  <strong class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
+                  <span
+                    v-if="
+                      !isComingSoon &&
+                      !isClosed &&
+                      tier.id === activeTier.id &&
+                      store.getCategorySalesStatus('kiddash') === 'OPEN' &&
+                      kiddashOffer.isPromoActive
+                    "
+                    class="tier-rate-paused-wrap"
+                  >
+                    <s class="cat-wave-strike mono">{{ formatIDR(tier.prices.kiddash) }}</s>
+                    <span class="cat-wave-paused-pill">DIJEDA</span>
+                  </span>
+                  <strong v-else class="mono">{{ formatIDR(tier.prices.kiddash) }}</strong>
                 </div>
               </div>
             </div>
@@ -671,87 +779,98 @@ function toggleFaq(idx: number): void {
             class="promo-card natal-promo-card card"
             :class="{ 'tier-col-active': hasAnyActiveNatalPromo }"
           >
-            <div class="promo-card-head">
-              <span class="tier-step-label mono">Promo Spesial Natal &amp; Tahun Baru</span>
-              <span
-                class="badge"
-                :class="
-                  isNatalPromoUpcoming
-                    ? 'badge-bank'
-                    : hasAnyActiveNatalPromo
-                      ? 'badge-lime'
-                      : 'badge-danger'
-                "
-              >
-                {{
-                  isNatalPromoUpcoming
-                    ? 'Segera Dibuka'
-                    : hasAnyActiveNatalPromo
-                      ? 'Dibuka · Harga Promo'
-                      : 'Kuota Promo Habis'
-                }}
-              </span>
-            </div>
-            <h3>
-              Promo Natal &amp; Tahun Baru &middot; Umum 5K
-              <strong class="mono">{{ formatIDR(getPromoPriceForCategory('funrun')) }}</strong>
-              &middot; Kids Dash
-              <strong class="mono">{{ formatIDR(getPromoPriceForCategory('kiddash')) }}</strong>
-            </h3>
-            <p class="tier-col-desc">
-              Berlaku <strong>25–27 Desember 2026</strong>: tarif spesial
-              <strong>Umum 5K Rp 160.000</strong> (alokasi <strong>50 tiket</strong> dari Early Bird II) dan
-              <strong>Kids Dash 1K Rp 150.000</strong> (alokasi <strong>50 tiket</strong>). Jika kuota 50 slot salah satu kategori habis
-              lebih dulu sebelum 27 Des berakhir, kategori tersebut otomatis kembali ke tarif periode berjalan.
-            </p>
-            <div class="natal-promo-slots-grid">
-              <div class="natal-slot-pill">
-                <span>Umum 5K (Promo 50 slot)</span>
-                <strong v-if="store.natalPromo.value.funrunRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
-                  Sisa {{ store.natalPromo.value.funrunRemainingSlots }}/{{ store.natalPromo.value.funrunTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('funrun')) }}
-                </strong>
-                <strong v-else class="mono is-fallback-text">
-                  Habis (50/50) &rarr; {{ displayTier.name }} ({{ formatIDR(displayTier.prices.funrun) }})
-                </strong>
+            <div class="natal-promo-split">
+              <div class="natal-promo-main">
+                <div class="promo-card-head">
+                  <span class="tier-step-label mono">Promo Spesial Natal &amp; Tahun Baru</span>
+                  <span
+                    class="badge"
+                    :class="
+                      isNatalPromoUpcoming
+                        ? 'badge-bank'
+                        : hasAnyActiveNatalPromo
+                          ? 'badge-lime'
+                          : 'badge-danger'
+                    "
+                  >
+                    {{
+                      isNatalPromoUpcoming
+                        ? 'Segera Dibuka'
+                        : hasAnyActiveNatalPromo
+                          ? 'Dibuka · Harga Promo'
+                          : 'Kuota Promo Habis'
+                    }}
+                  </span>
+                </div>
+                <h3>
+                  Promo Natal &amp; Tahun Baru &middot; Umum 5K
+                  <strong class="mono">{{ formatIDR(getPromoPriceForCategory('funrun')) }}</strong>
+                  &middot; Kids Dash
+                  <strong class="mono">{{ formatIDR(getPromoPriceForCategory('kiddash')) }}</strong>
+                </h3>
+                <p class="tier-col-desc">
+                  Berlaku <strong>25–27 Desember 2026</strong>: tarif spesial
+                  <strong>Umum 5K Rp 160.000</strong> (alokasi <strong>50 tiket</strong> dari Early Bird II) dan
+                  <strong>Kids Dash 1K Rp 150.000</strong> (alokasi <strong>50 tiket</strong>). Jika kuota 50 slot salah satu kategori habis
+                  lebih dulu sebelum 27 Des berakhir, kategori tersebut otomatis kembali ke tarif periode berjalan.
+                </p>
+                <div class="natal-promo-slots-grid">
+                  <div class="natal-slot-pill">
+                    <span>Umum 5K (Promo 50 slot)</span>
+                    <strong v-if="store.natalPromo.value.funrunRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
+                      Sisa {{ store.natalPromo.value.funrunRemainingSlots }}/{{ store.natalPromo.value.funrunTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('funrun')) }}
+                    </strong>
+                    <strong v-else class="mono is-fallback-text">
+                      Habis (50/50) &rarr; {{ displayTier.name }} ({{ formatIDR(displayTier.prices.funrun) }})
+                    </strong>
+                  </div>
+                  <div class="natal-slot-pill">
+                    <span>Kids Dash 1K (Promo 50 slot)</span>
+                    <strong v-if="store.natalPromo.value.kiddashRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
+                      Sisa {{ store.natalPromo.value.kiddashRemainingSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('kiddash')) }}
+                    </strong>
+                    <strong v-else class="mono is-fallback-text">
+                      Habis (50/50) &rarr; Tarif Tetap ({{ formatIDR(displayTier.prices.kiddash) }})
+                    </strong>
+                  </div>
+                </div>
+                <div
+                  class="tier-countdown-bar"
+                  :class="
+                    isNatalPromoUpcoming
+                      ? 'is-upcoming'
+                      : hasAnyActiveNatalPromo
+                        ? 'is-active'
+                        : 'is-sold_out'
+                  "
+                >
+                  <span class="tier-cd-label">
+                    {{
+                      isNatalPromoUpcoming
+                        ? 'Promo dibuka dalam'
+                        : hasAnyActiveNatalPromo
+                          ? 'Promo berakhir dalam'
+                          : 'Kuota promo habis · Periode normal aktif'
+                    }}
+                  </span>
+                  <strong v-if="natalPromoCountdownMs > 0 && (isNatalPromoUpcoming || hasAnyActiveNatalPromo)" class="tier-cd-timer mono">
+                    <Clock :size="14" />
+                    <span>{{ formatCountdown(natalPromoCountdownMs) }}</span>
+                  </strong>
+                  <span v-else class="tier-cd-static mono">Tarif Periode Aktif</span>
+                </div>
+                <div class="promo-meta-row">
+                  <span>25 Des 2026, 00.00 WIB &ndash; 27 Des 2026, 24.00 WIB</span>
+                  <span>Kuota promo independen per kategori (50 + 50 slot)</span>
+                </div>
               </div>
-              <div class="natal-slot-pill">
-                <span>Kids Dash 1K (Promo 50 slot)</span>
-                <strong v-if="store.natalPromo.value.kiddashRemainingSlots > 0 || isNatalPromoUpcoming" class="mono">
-                  Sisa {{ store.natalPromo.value.kiddashRemainingSlots }}/{{ store.natalPromo.value.kiddashTotalSlots }} &middot; {{ formatIDR(getPromoPriceForCategory('kiddash')) }}
-                </strong>
-                <strong v-else class="mono is-fallback-text">
-                  Habis (50/50) &rarr; Tarif Tetap ({{ formatIDR(displayTier.prices.kiddash) }})
-                </strong>
+              <div class="natal-promo-poster">
+                <img
+                  src="/images/promo-natal-2026.jpg"
+                  alt="Banner Resmi Promo Natal & Tahun Baru JTOWN Run"
+                  loading="lazy"
+                />
               </div>
-            </div>
-            <div
-              class="tier-countdown-bar"
-              :class="
-                isNatalPromoUpcoming
-                  ? 'is-upcoming'
-                  : hasAnyActiveNatalPromo
-                    ? 'is-active'
-                    : 'is-sold_out'
-              "
-            >
-              <span class="tier-cd-label">
-                {{
-                  isNatalPromoUpcoming
-                    ? 'Promo dibuka dalam'
-                    : hasAnyActiveNatalPromo
-                      ? 'Promo berakhir dalam'
-                      : 'Kuota promo habis · Periode normal aktif'
-                }}
-              </span>
-              <strong v-if="natalPromoCountdownMs > 0 && (isNatalPromoUpcoming || hasAnyActiveNatalPromo)" class="tier-cd-timer mono">
-                <Clock :size="14" />
-                <span>{{ formatCountdown(natalPromoCountdownMs) }}</span>
-              </strong>
-              <span v-else class="tier-cd-static mono">Tarif Periode Aktif</span>
-            </div>
-            <div class="promo-meta-row">
-              <span>25 Des 2026, 00.00 WIB &ndash; 27 Des 2026, 24.00 WIB</span>
-              <span>Kuota promo independen per kategori (50 + 50 slot)</span>
             </div>
           </div>
         </div>
@@ -1016,11 +1135,28 @@ function toggleFaq(idx: number): void {
                         !getWaveRowClosedState(cat.id, tier) &&
                         tier.id === displayTier.id &&
                         store.getCategorySalesStatus(cat.id) !== 'CLOSED',
+                      'is-paused-wave':
+                        categoryOffer(cat.id).isPromoActive &&
+                        !getWaveRowClosedState(cat.id, tier) &&
+                        tier.id === activeTier.id &&
+                        store.getCategorySalesStatus(cat.id) === 'OPEN',
                       'is-sold-wave': Boolean(getWaveRowClosedState(cat.id, tier)),
                     }"
                   >
                     <div class="cat-wave-left">
-                      <strong>{{ tier.name }}</strong>
+                      <strong>
+                        <s
+                          v-if="
+                            categoryOffer(cat.id).isPromoActive &&
+                            !getWaveRowClosedState(cat.id, tier) &&
+                            tier.id === activeTier.id &&
+                            store.getCategorySalesStatus(cat.id) === 'OPEN'
+                          "
+                        >
+                          {{ tier.name }}
+                        </s>
+                        <template v-else>{{ tier.name }}</template>
+                      </strong>
                       <small>{{ formatWaveShortPeriod(tier) }}</small>
                     </div>
                     <div class="cat-wave-right">
@@ -1037,6 +1173,18 @@ function toggleFaq(idx: number): void {
                         >
                           {{ getWaveRowClosedState(cat.id, tier) === 'CLOSED' ? 'CLOSED' : 'SOLD OUT' }}
                         </span>
+                      </template>
+                      <template
+                        v-else-if="
+                          categoryOffer(cat.id).isPromoActive &&
+                          tier.id === activeTier.id &&
+                          store.getCategorySalesStatus(cat.id) === 'OPEN'
+                        "
+                      >
+                        <s class="cat-wave-strike mono">
+                          {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
+                        </s>
+                        <span class="cat-wave-paused-pill">DIJEDA</span>
                       </template>
                       <template v-else>
                         <s
@@ -1069,7 +1217,7 @@ function toggleFaq(idx: number): void {
                     Tersedia {{ categoryDisplayQuota(cat).available }} dari
                     {{ categoryDisplayQuota(cat).cap }} slot
                     <template v-if="cat.id === 'funrun'">
-                      ({{ activeTier.name }})
+                      ({{ funrunOffer.isPromoActive ? 'Promo Natal' : activeTier.name }})
                     </template>
                     <template v-if="categoryDisplayQuota(cat).reserved > 0">
                       &middot; {{ categoryDisplayQuota(cat).reserved }} dikunci bayar
@@ -1445,12 +1593,21 @@ function toggleFaq(idx: number): void {
   overflow: hidden;
 }
 
+.showcase-media.is-promo-banner {
+  aspect-ratio: 16 / 9;
+  background: #04321e;
+}
+
 .showcase-media img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   object-position: center 22%;
   display: block;
+}
+
+.showcase-media.is-promo-banner img {
+  object-position: center center;
 }
 
 .showcase-media-caption {
@@ -2426,6 +2583,34 @@ function toggleFaq(idx: number): void {
   color: var(--text-secondary);
 }
 
+.natal-promo-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr);
+  gap: 20px;
+  align-items: center;
+}
+
+.natal-promo-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.natal-promo-poster {
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(13, 110, 66, 0.22);
+  background: #04321e;
+  box-shadow: var(--shadow-sm);
+}
+
+.natal-promo-poster img {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  display: block;
+}
+
 .natal-promo-slots-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2455,6 +2640,12 @@ function toggleFaq(idx: number): void {
 
 .natal-slot-pill strong.is-fallback-text {
   color: #92400e;
+}
+
+@media (max-width: 900px) {
+  .natal-promo-split {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 640px) {
@@ -2954,5 +3145,60 @@ function toggleFaq(idx: number): void {
     align-items: flex-start;
     text-align: left;
   }
+}
+
+.tier-col-paused-promo {
+  background: #fcfbf7;
+  border-color: #fde68a;
+}
+
+.tier-col-paused-promo .tier-col-title s {
+  color: var(--text-muted);
+  text-decoration-color: #b45309;
+  text-decoration-thickness: 2px;
+}
+
+.badge-paused {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+
+.tier-countdown-bar.is-paused {
+  background: #fffbeb;
+  border-color: #fde68a;
+}
+
+.tier-countdown-bar.is-paused .tier-cd-static {
+  color: #92400e;
+}
+
+.tier-rate-paused-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cat-wave-row.is-paused-wave {
+  background: #fffbeb;
+  border: 1px dashed #fcd34d;
+}
+
+.cat-wave-row.is-paused-wave .cat-wave-left strong s {
+  color: var(--text-muted);
+  text-decoration-thickness: 1.75px;
+}
+
+.cat-wave-paused-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
 }
 </style>

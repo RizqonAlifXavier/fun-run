@@ -20,11 +20,27 @@ type NavTabKey = 'home' | 'register'
 const store = useFunrunStore()
 const isChristmasSeason = store.isChristmasSeason
 
-const countdownLabel = computed(() => formatCountdown(store.pricingState.value.msUntilChange))
-const hasSaleCountdown = computed(() => store.pricingState.value.msUntilChange > 0)
 const activeTier = computed(() => store.pricingState.value.activeTier)
 const upcomingTier = computed(() => store.pricingState.value.nextTier ?? activeTier.value)
 const salesStatus = computed(() => store.effectiveSalesStatus.value)
+const showPromoOnHeader = computed(
+  () =>
+    salesStatus.value === 'OPEN' &&
+    (store.isNatalPromoFunrunLive.value ||
+      (store.getCategorySalesStatus('funrun') !== 'OPEN' && store.isNatalPromoLive.value)),
+)
+const countdownLabel = computed(() =>
+  formatCountdown(
+    showPromoOnHeader.value
+      ? store.msUntilNatalPromoEnd.value
+      : store.pricingState.value.msUntilChange,
+  ),
+)
+const hasSaleCountdown = computed(() =>
+  showPromoOnHeader.value
+    ? store.msUntilNatalPromoEnd.value > 0
+    : store.pricingState.value.msUntilChange > 0,
+)
 
 const headerEl = ref<HTMLElement | null>(null)
 const navEl = ref<HTMLElement | null>(null)
@@ -172,7 +188,9 @@ onBeforeUnmount(() => {
                 ? `Coming Soon · ${upcomingTier.tag}`
                 : salesStatus === 'CLOSED'
                   ? 'Ditutup'
-                  : activeTier.tag
+                  : showPromoOnHeader
+                    ? 'PROMO NATAL'
+                    : activeTier.tag
             }}
           </span>
           <span v-if="salesStatus !== 'CLOSED' && hasSaleCountdown" class="tier-pill-time mono">

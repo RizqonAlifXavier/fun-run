@@ -371,6 +371,23 @@ const adminLockoutRemainingSec = computed<number>(() =>
   Math.max(0, Math.ceil((adminLockoutUntilMs.value - nowMs.value) / 1000)),
 )
 
+const isNatalPromoLive = computed<boolean>(() => {
+  if (effectiveSalesStatus.value !== 'OPEN') return false
+  if (!isNatalPromoWindowWib(natalPromo.value, effectiveNowMs.value)) return false
+  const funrunOpen =
+    getCategorySalesStatus('funrun') === 'OPEN' && natalPromo.value.funrunRemainingSlots > 0
+  const kiddashOpen =
+    getCategorySalesStatus('kiddash') === 'OPEN' && natalPromo.value.kiddashRemainingSlots > 0
+  return funrunOpen || kiddashOpen
+})
+
+const isNatalPromoFunrunLive = computed<boolean>(() => isNatalPromoFunrunActiveNow())
+
+const msUntilNatalPromoEnd = computed<number>(() => {
+  if (!isNatalPromoLive.value) return 0
+  return Math.max(0, parseLocalDateTime(natalPromo.value.endAt) - effectiveNowMs.value)
+})
+
 function isNatalPromoFunrunActiveNow(): boolean {
   return (
     salesMode.value !== 'closed' &&
@@ -1621,6 +1638,9 @@ export function useFunrunStore() {
     simulatedNowMs,
     effectiveNowMs,
     isChristmasSeason,
+    isNatalPromoLive,
+    isNatalPromoFunrunLive,
+    msUntilNatalPromoEnd,
     pricingState,
     getCategorySalesStatus,
     getCategoryQuotaCap,

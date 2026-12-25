@@ -35,6 +35,7 @@ import {
   ADULT_JERSEY_CHART,
   DEFAULT_EVENT_INFO,
   KIDS_JERSEY_CHART,
+  NATAL_NEW_YEAR_PROMO,
 } from '@/data/defaultConfig'
 import { buildETicketEmailHtml } from '@/services/emailTicketService'
 import { MAX_TICKETS_PER_ORDER, useFunrunStore } from '@/stores/funrunStore'
@@ -2444,7 +2445,13 @@ async function submitWaitlist(): Promise<void> {
           <div>
             <span class="badge badge-lime">
               <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
-              {{ activeTier.tag }} Aktif
+              {{
+                funrunOffer.isPromoActive
+                  ? 'PROMO NATAL Aktif'
+                  : kiddashOffer.isPromoActive
+                    ? `${activeTier.tag} + PROMO KIDS`
+                    : `${activeTier.tag} Aktif`
+              }}
             </span>
             <h2>Pilih Tiket &amp; Lengkapi Data Peserta</h2>
             <p class="field-hint">
@@ -2457,8 +2464,22 @@ async function submitWaitlist(): Promise<void> {
           <div class="tier-banner-right">
             <XmasPropSvg v-if="isChristmasSeason" name="gift-red" class="tier-banner-gift" />
             <div class="tier-window-pill">
-              <small>Gelombang Aktif {{ activeTier.name }}</small>
-              <strong class="mono">s/d {{ formatTierEndID(activeTier.endAt) }} WIB</strong>
+              <small>
+                {{
+                  funrunOffer.isPromoActive
+                    ? `Promo Natal 25–27 Des (${activeTier.name} Dijeda)`
+                    : `Gelombang Aktif ${activeTier.name}`
+                }}
+              </small>
+              <strong class="mono">
+                s/d
+                {{
+                  formatTierEndID(
+                    funrunOffer.isPromoActive ? NATAL_NEW_YEAR_PROMO.endAt : activeTier.endAt,
+                  )
+                }}
+                WIB
+              </strong>
             </div>
           </div>
         </div>
@@ -2557,10 +2578,39 @@ async function submitWaitlist(): Promise<void> {
                     class="csw-row"
                     :class="{
                       'is-active': !step1OfferForCategory(cat.id).isPromoActive && tier.id === displayTier.id,
+                      'is-paused':
+                        step1OfferForCategory(cat.id).isPromoActive &&
+                        tier.id === activeTier.id &&
+                        store.getCategorySalesStatus(cat.id) === 'OPEN',
                     }"
                   >
-                    <span class="csw-name">{{ tier.name }} <small>({{ formatWaveShortPeriod(tier) }})</small></span>
-                    <span class="csw-price-group">
+                    <span class="csw-name">
+                      <s
+                        v-if="
+                          step1OfferForCategory(cat.id).isPromoActive &&
+                          tier.id === activeTier.id &&
+                          store.getCategorySalesStatus(cat.id) === 'OPEN'
+                        "
+                      >
+                        {{ tier.name }}
+                      </s>
+                      <template v-else>{{ tier.name }}</template>
+                      <small>({{ formatWaveShortPeriod(tier) }})</small>
+                    </span>
+                    <span
+                      v-if="
+                        step1OfferForCategory(cat.id).isPromoActive &&
+                        tier.id === activeTier.id &&
+                        store.getCategorySalesStatus(cat.id) === 'OPEN'
+                      "
+                      class="csw-price-group"
+                    >
+                      <s class="strike-inline mono">
+                        {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
+                      </s>
+                      <span class="csw-paused-pill">DIJEDA</span>
+                    </span>
+                    <span v-else class="csw-price-group">
                       <s
                         v-if="
                           shouldShowCrossedNormalPrice(store.tiers.value, displayTier, cat.id) &&
@@ -3775,6 +3825,29 @@ async function submitWaitlist(): Promise<void> {
 .csw-row.is-active {
   background: #ffffff;
   border: 1px solid rgba(13, 110, 66, 0.25);
+}
+
+.csw-row.is-paused {
+  background: #fffbeb;
+  border: 1px dashed #fcd34d;
+}
+
+.csw-row.is-paused .csw-name s {
+  color: var(--text-muted);
+  text-decoration-thickness: 1.5px;
+}
+
+.csw-paused-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
 }
 
 .csw-name {
