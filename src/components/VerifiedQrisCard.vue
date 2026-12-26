@@ -368,10 +368,10 @@ onBeforeUnmount(() => {
       <span>
         {{
           status === 'verified'
-            ? `QRIS Terverifikasi SHA-256 · Merchant: ${LOCKED_QRIS.merchant}`
+            ? `QRIS Resmi Merchant ${LOCKED_QRIS.merchant} (Terverifikasi)`
             : status === 'tampered'
-              ? 'PERINGATAN KEAMANAN QRIS'
-              : 'Memverifikasi Integritas QRIS Resmi...'
+              ? 'Peringatan Keamanan QRIS'
+              : 'Memverifikasi QRIS Resmi...'
         }}
       </span>
     </div>
@@ -448,11 +448,11 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
-  background: #ecfdf5;
-  border: 1px solid #86efac;
-  color: #14532d;
+  padding: 5px 12px;
+  border-radius: 6px;
+  background: #0d6e42;
+  border: 1px solid #095633;
+  color: #ffffff;
   font-size: 0.78rem;
   font-weight: 600;
 }

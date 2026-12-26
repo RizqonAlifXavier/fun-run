@@ -626,7 +626,7 @@ export function formatCountdown(ms: number): string {
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
   if (days > 0) {
-    return `${days} Hari · ${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
+    return `${days} hari, ${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
   }
   return `${pad2(hours)}:${pad2(minutes)}:${pad2(seconds)}`
 }

@@ -151,7 +151,7 @@ onBeforeUnmount(() => {
         </span>
         <span class="brand-text">
           <strong>{{ DEFAULT_EVENT_INFO.brandName }}</strong>
-          <small>24 Januari 2027 &middot; JTOWN</small>
+          <small>24 Januari 2027, JTOWN</small>
         </span>
       </button>
 
@@ -161,7 +161,7 @@ onBeforeUnmount(() => {
           :ref="(el) => setTabRef('home', el)"
           type="button"
           class="nav-btn"
-          :class="{ active: activeTab === 'home' }"
+          :class="{ active: activeTab === 'home', 'is-fallback-bg': !indicatorMetrics.ready }"
           :aria-current="activeTab === 'home' ? 'page' : undefined"
           @click="goHome"
         >
@@ -171,7 +171,7 @@ onBeforeUnmount(() => {
           :ref="(el) => setTabRef('register', el)"
           type="button"
           class="nav-btn"
-          :class="{ active: activeTab === 'register' }"
+          :class="{ active: activeTab === 'register', 'is-fallback-bg': !indicatorMetrics.ready }"
           :aria-current="activeTab === 'register' ? 'page' : undefined"
           @click="goRegister"
         >
@@ -185,12 +185,12 @@ onBeforeUnmount(() => {
           <span class="tier-pill-name">
             {{
               salesStatus === 'COMING_SOON'
-                ? `Coming Soon · ${upcomingTier.tag}`
+                ? `Segera dibuka: ${upcomingTier.name}`
                 : salesStatus === 'CLOSED'
                   ? 'Ditutup'
                   : showPromoOnHeader
-                    ? 'PROMO NATAL'
-                    : activeTier.tag
+                    ? 'Promo Natal'
+                    : activeTier.name
             }}
           </span>
           <span v-if="salesStatus !== 'CLOSED' && hasSaleCountdown" class="tier-pill-time mono">
@@ -226,14 +226,13 @@ onBeforeUnmount(() => {
   position: sticky;
   top: 0;
   z-index: 40;
-  background: rgba(242, 247, 244, 0.94);
-  backdrop-filter: blur(16px);
-  border-bottom: 1px solid var(--border-color);
+  background: #ffffff;
+  border-bottom: 1px solid #d9e3dd;
 }
 
 .navbar.is-xmas {
-  background: rgba(248, 247, 244, 0.94);
-  border-bottom-color: rgba(184, 141, 62, 0.24);
+  background: #ffffff;
+  border-bottom-color: #dfd6c5;
 }
 
 .navbar-inner {
@@ -304,15 +303,15 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  background: rgba(13, 66, 44, 0.06);
-  border: 1px solid rgba(13, 66, 44, 0.08);
+  background: #edf2ef;
+  border: 1px solid #d5e0d9;
   padding: 4px;
-  border-radius: 12px;
+  border-radius: 10px;
 }
 
 .navbar.is-xmas .nav-links {
-  background: rgba(13, 66, 44, 0.05);
-  border-color: rgba(184, 141, 62, 0.22);
+  background: #f0ede6;
+  border-color: #dcd4c3;
 }
 
 .nav-indicator {
@@ -320,9 +319,8 @@ onBeforeUnmount(() => {
   top: 4px;
   bottom: 4px;
   left: 0;
-  border-radius: 8px;
-  background: #ffffff;
-  box-shadow: var(--shadow-sm);
+  border-radius: 7px;
+  background: #0d6e42;
   pointer-events: none;
   z-index: 0;
   transition:
@@ -332,8 +330,8 @@ onBeforeUnmount(() => {
 }
 
 .navbar.is-xmas .nav-indicator {
-  background: rgba(155, 34, 38, 0.09);
-  border: 1px solid rgba(155, 34, 38, 0.16);
+  background: #9b2226;
+  border: none;
 }
 
 .nav-btn {
@@ -343,7 +341,7 @@ onBeforeUnmount(() => {
   background: transparent;
   min-height: 36px;
   padding: 8px 16px;
-  border-radius: 8px;
+  border-radius: 7px;
   font-size: 0.875rem;
   font-weight: 500;
   letter-spacing: 0;
@@ -358,13 +356,23 @@ onBeforeUnmount(() => {
   color: var(--text-primary);
 }
 
-.nav-btn.active {
-  color: var(--bg-dark);
+.nav-btn.active,
+.nav-btn.active:hover {
+  color: #ffffff;
   font-weight: 600;
 }
 
-.navbar.is-xmas .nav-btn.active {
-  color: #9b2226;
+.nav-btn.active.is-fallback-bg {
+  background: #0d6e42;
+}
+
+.navbar.is-xmas .nav-btn.active,
+.navbar.is-xmas .nav-btn.active:hover {
+  color: #ffffff;
+}
+
+.navbar.is-xmas .nav-btn.active.is-fallback-bg {
+  background: #9b2226;
 }
 
 .nav-status {
@@ -405,11 +413,15 @@ onBeforeUnmount(() => {
 }
 
 .tier-pill-name {
-  color: #86efac;
+  color: #a7f3d0;
+  font-weight: 500;
 }
 
 .tier-pill-time {
   color: #ffffff;
+  font-weight: 600;
+  padding-left: 8px;
+  border-left: 1px solid rgba(255, 255, 255, 0.2);
 }
 
 @media (max-width: 980px) {

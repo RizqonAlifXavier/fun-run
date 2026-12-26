@@ -159,7 +159,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
   {
     id: 'funrun',
     name: 'Umum 5K',
-    audienceLabel: 'Umum · 13+ Tahun',
+    audienceLabel: 'Umum, 13+ Tahun',
     ageRequirement: 'Usia minimal 13 tahun',
     distanceLabel: '5K',
     subtitle: 'Lari santai 5K kategori Umum di lintasan sekitar JTOWN dengan jersey lari resmi.',
@@ -185,7 +185,7 @@ export const DEFAULT_CATEGORIES: RaceCategory[] = [
   {
     id: 'kiddash',
     name: 'Kids Dash 1K',
-    audienceLabel: 'Anak-anak · 5–12 Tahun',
+    audienceLabel: 'Anak-anak, 5–12 Tahun',
     ageRequirement: 'Usia 5–12 tahun (didampingi wali)',
     distanceLabel: '1K',
     subtitle: 'Lari ceria 1K di lintasan aman bebas kendaraan khusus untuk anak usia 5–12 tahun.',

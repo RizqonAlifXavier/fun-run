@@ -29,12 +29,12 @@
   --bank-blue: var(--hero-blue);
   --bank-blue-soft: var(--hero-blue-soft);
 
-  --status-success: #15803d;
-  --status-success-soft: #dcfce7;
-  --status-warning: #b45309;
-  --status-warning-soft: #fef3c7;
-  --status-danger: #dc2626;
-  --status-danger-soft: #fee2e2;
+  --status-success: #166534;
+  --status-success-soft: #e6f3ea;
+  --status-warning: #7a5317;
+  --status-warning-soft: #f5efe2;
+  --status-danger: #8c2f2d;
+  --status-danger-soft: #f6eceb;
 
   --border-color: #dce7e0;
   --border-strong: #b8d1c2;
@@ -269,11 +269,12 @@ a:focus-visible {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 8px;
+  padding: 4px 10px;
   border-radius: var(--radius-tag);
+  border: 1px solid transparent;
   font-family: var(--font-sans);
   font-size: 0.75rem;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.25;
   letter-spacing: 0;
   white-space: nowrap;
@@ -281,38 +282,38 @@ a:focus-visible {
 }
 
 .badge-coral {
-  background: var(--hero-red-soft);
-  color: var(--hero-red-hover);
+  background: #0d6e42;
+  color: #ffffff;
 }
 
 .badge-lime {
-  background: #4ade80;
-  color: #04291d;
+  background: #0d6e42;
+  color: #ffffff;
 }
 
 .badge-bank {
-  background: var(--bg-wash);
-  color: var(--bg-dark);
+  background: #0f5f59;
+  color: #ffffff;
 }
 
 .badge-success {
-  background: var(--status-success-soft);
-  color: var(--status-success);
+  background: #0d6e42;
+  color: #ffffff;
 }
 
 .badge-warning {
-  background: var(--status-warning-soft);
-  color: var(--status-warning);
+  background: #b45309;
+  color: #ffffff;
 }
 
 .badge-danger {
-  background: var(--status-danger-soft);
-  color: var(--status-danger);
+  background: #a62626;
+  color: #ffffff;
 }
 
 .badge-neutral {
-  background: var(--bg-muted);
-  color: var(--text-secondary);
+  background: #47544e;
+  color: #ffffff;
 }
 
 /* Form Controls */
@@ -471,9 +472,9 @@ a:focus-visible {
 }
 
 .buyer-christmas-theme .badge-coral {
-  background: var(--season-crimson-soft);
-  color: var(--season-crimson);
-  border: 1px solid var(--season-crimson-border);
+  background: #9b2226;
+  color: #ffffff;
+  border-color: transparent;
 }
 
 .buyer-christmas-theme .xmas-eyebrow-kicker {

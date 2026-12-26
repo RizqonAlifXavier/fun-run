@@ -1327,8 +1327,8 @@ async function submitWaitlist(): Promise<void> {
                 </span>
                 <h2>Selesaikan Pembayaran via QRIS</h2>
                 <p class="field-hint">
-                  Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &middot;
-                  {{ createdOrder.participants.length }} tiket ({{ createdOrder.categoryName }} &middot;
+                  Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &mdash;
+                  {{ createdOrder.participants.length }} tiket ({{ createdOrder.categoryName }},
                   <strong>{{ createdOrder.tierName }}</strong>)
                 </p>
               </div>
@@ -1346,12 +1346,11 @@ async function submitWaitlist(): Promise<void> {
                     v-if="createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId"
                     class="unique-code-inline mono"
                   >
-                    &middot; ID {{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId }}
+                    ID Bayar {{ createdOrder.paymentUniqueId ?? createdOrder.payment.paymentUniqueId }}
                   </span>
                 </span>
                 <small class="amount-email-note">
-                  Tanpa biaya admin &middot; Nominal pas sesuai harga tiket &middot; E-Ticket ke
-                  {{ createdOrder.buyer.email }}
+                  Nominal pas tanpa biaya admin. E-Ticket dikirim ke {{ createdOrder.buyer.email }}
                 </small>
               </div>
               <div class="amount-right-group">
@@ -1412,7 +1411,7 @@ async function submitWaitlist(): Promise<void> {
                 <div v-for="(p, idx) in createdOrder.participants" :key="p.id" class="manifest-mini-row">
                   <span>
                     {{ idx + 1 }}. <strong>{{ p.fullName }}</strong>
-                    ({{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }} &middot;
+                    ({{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }},
                     {{ p.jerseySize }})
                   </span>
                   <span class="mono">{{ formatIDR(p.unitPrice ?? createdOrder.unitPrice) }}</span>
@@ -1463,7 +1462,7 @@ async function submitWaitlist(): Promise<void> {
                 v-if="createdOrder.promoCode && !createdOrder.isGiveaway"
                 class="voucher-applied-banner"
               >
-                <span class="badge badge-lime">Voucher {{ createdOrder.promoCode }} · {{ createdOrder.tierName }} Aktif</span>
+                <span class="badge badge-lime">Voucher {{ createdOrder.promoCode }} ({{ createdOrder.tierName }}) aktif</span>
                 <p class="field-hint">
                   Harga otomatis dipotong ke <strong class="mono">{{ formatIDR(createdOrder.totalAmount) }}</strong> (tarif <strong>{{ createdOrder.tierName }}</strong>). Silakan transfer pas sesuai nominal di atas via QRIS lalu unggah bukti bayar.
                 </p>
@@ -1498,14 +1497,14 @@ async function submitWaitlist(): Promise<void> {
               </div>
 
               <div class="proof-method-divider">
-                <span>atau unggah 1x bukti pembayaran QRIS Resmi JTOWN</span>
+                <span>atau langsung unggah bukti transfer QRIS JTOWN</span>
               </div>
 
               <p class="field-hint">
                 Pengiriman bukti bayar <strong>hanya dapat dilakukan 1 kali</strong> untuk pesanan
                 ini agar tidak terjadi duplikasi. Pastikan nominal transfer dan nama merchant
                 <strong>JTOWN</strong> terlihat jelas pada screenshot. Setelah terkirim, kuota
-                terkunci aman &amp; verifikasi panitia berestimasi <strong>1x24 jam</strong>.
+                terkunci aman dengan estimasi verifikasi panitia maksimal <strong>1x24 jam</strong>.
               </p>
 
               <div class="proof-upload-wrap" @dragover.prevent @drop="onProofDrop">
@@ -1640,8 +1639,8 @@ async function submitWaitlist(): Promise<void> {
                 <ShieldCheck :size="14" />
                 {{
                   createdOrder.isGiveaway || createdOrder.payment.channelId === 'giveaway_code'
-                    ? 'Kode Referal Diterima · Kuota Terkunci'
-                    : 'Bukti Diterima · Kuota Terkunci'
+                    ? 'Kode Referal Diterima, Kuota Terkunci'
+                    : 'Bukti Diterima, Kuota Terkunci'
                 }}
               </span>
               <XmasPropSvg v-if="isChristmasSeason" name="bell" class="wv-xmas-bell" />
@@ -1712,7 +1711,7 @@ async function submitWaitlist(): Promise<void> {
               <div v-for="(p, idx) in createdOrder.participants" :key="p.id" class="manifest-mini-row">
                 <span>
                   {{ idx + 1 }}. <strong>{{ p.fullName }}</strong>
-                  ({{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }} &middot;
+                  ({{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }},
                   Jersey {{ p.jerseySize }})
                 </span>
                 <span class="badge badge-neutral">Menunggu BIB</span>
@@ -1793,7 +1792,7 @@ async function submitWaitlist(): Promise<void> {
                 }}
               </h2>
               <p class="field-hint">
-                Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &middot;
+                Kode Booking <strong class="mono">{{ createdOrder.bookingCode }}</strong> &mdash;
                 Tujuan Email:
                 <strong>
                   {{ createdOrder.eticket?.recipientEmail ?? createdOrder.buyer.email }}
@@ -1917,10 +1916,10 @@ async function submitWaitlist(): Promise<void> {
                 <div class="bt-top-bar">
                   <div class="bt-brand">
                     <Ticket :size="16" />
-                    <span>E-TICKET RESMI &middot; {{ DEFAULT_EVENT_INFO.brandName }}</span>
+                    <span>E-Ticket Resmi {{ DEFAULT_EVENT_INFO.brandName }}</span>
                   </div>
                   <span class="bt-seq mono">
-                    TIKET {{ idx + 1 }} DARI {{ createdOrder.participants.length }}
+                    Tiket {{ idx + 1 }} dari {{ createdOrder.participants.length }}
                   </span>
                 </div>
 
@@ -1956,8 +1955,8 @@ async function submitWaitlist(): Promise<void> {
 
                 <div class="bt-footer-note">
                   <span>
-                    <strong>Pengambilan Race Pack &amp; Perlengkapan Lainnya:</strong>
-                    {{ DEFAULT_EVENT_INFO.racePackLocation }} &middot; Wajib bawa E-Ticket &amp; kartu identitas (tidak buka di hari-H) &middot; Open Gate 24 Jan pk. 05.30 WIB (Flag Off 5K 06.00 / 1K 07.00 WIB).
+                    <strong>Pengambilan Race Pack &amp; Perlengkapan:</strong>
+                    {{ DEFAULT_EVENT_INFO.racePackLocation }}. Wajib membawa E-Ticket &amp; kartu identitas (tidak buka di hari-H). Open Gate 24 Jan pk. 05.30 WIB (Flag Off 5K pk. 06.00, 1K pk. 07.00 WIB).
                   </span>
                 </div>
               </div>
@@ -2225,18 +2224,18 @@ async function submitWaitlist(): Promise<void> {
             class="gate-countdown-box"
           >
             <div>
-              <small>Pembukaan Penjualan Berikutnya &middot; {{ upcomingTier.name }}</small>
+              <small>Pembukaan Penjualan Berikutnya: {{ upcomingTier.name }}</small>
               <div class="gate-countdown mono">
                 {{ hasSaleCountdown ? saleCountdownText : formatDateTimeID(upcomingTier.startAt) }}
               </div>
               <small>
-                {{ formatDateTimeID(upcomingTier.startAt) }} &ndash; {{ formatDateTimeID(upcomingTier.endAt) }}
-                &middot; Pelaksanaan Acara {{ DEFAULT_EVENT_INFO.eventDateLabel }}
+                {{ formatDateTimeID(upcomingTier.startAt) }} &ndash; {{ formatDateTimeID(upcomingTier.endAt) }},
+                pelaksanaan acara {{ DEFAULT_EVENT_INFO.eventDateLabel }}
               </small>
             </div>
             <div class="gate-preview-prices">
               <div v-for="cat in store.categories.value" :key="cat.id" class="gate-price-chip">
-                <span>{{ cat.name }} &middot; {{ cat.distanceLabel }}</span>
+                <span>{{ cat.name }} ({{ cat.distanceLabel }})</span>
                 <div class="gate-chip-rates">
                   <strong class="mono">{{ formatIDR(getCategoryPrice(displayTier, cat.id)) }}</strong>
                   <s
@@ -2447,10 +2446,10 @@ async function submitWaitlist(): Promise<void> {
               <XmasPropSvg v-if="isChristmasSeason" name="santa-hat" class="inline-santa-hat" />
               {{
                 funrunOffer.isPromoActive
-                  ? 'PROMO NATAL Aktif'
+                  ? 'Promo Natal aktif'
                   : kiddashOffer.isPromoActive
-                    ? `${activeTier.tag} + PROMO KIDS`
-                    : `${activeTier.tag} Aktif`
+                    ? `${activeTier.name} & Promo Kids`
+                    : `${activeTier.name} aktif`
               }}
             </span>
             <h2>Pilih Tiket &amp; Lengkapi Data Peserta</h2>
@@ -2467,8 +2466,8 @@ async function submitWaitlist(): Promise<void> {
               <small>
                 {{
                   funrunOffer.isPromoActive
-                    ? `Promo Natal 25–27 Des (${activeTier.name} Dijeda)`
-                    : `Gelombang Aktif ${activeTier.name}`
+                    ? `Promo Natal 25–27 Des (${activeTier.name} dijeda)`
+                    : `Gelombang ${activeTier.name}`
                 }}
               </small>
               <strong class="mono">
@@ -2508,7 +2507,7 @@ async function submitWaitlist(): Promise<void> {
 
             <div class="cat-select-body">
               <div class="cat-select-top">
-                <span class="cat-badge">{{ cat.audienceLabel }} &middot; {{ cat.distanceLabel }}</span>
+                <span class="cat-badge">{{ cat.audienceLabel }} ({{ cat.distanceLabel }})</span>
                 <span
                   v-if="store.getCategorySalesStatus(cat.id) === 'CLOSED'"
                   class="badge badge-danger"
@@ -2557,7 +2556,7 @@ async function submitWaitlist(): Promise<void> {
                   >
                     <span class="csw-name">
                       Promo Natal
-                      <small>(25–27 Des &middot; sisa {{ step1OfferForCategory(cat.id).promoRemainingSlots }}/50)</small>
+                      <small>(25–27 Des, sisa {{ step1OfferForCategory(cat.id).promoRemainingSlots }}/50)</small>
                     </span>
                     <span class="csw-price-group">
                       <s class="strike-inline mono">
@@ -2566,7 +2565,7 @@ async function submitWaitlist(): Promise<void> {
                       <strong class="mono">
                         {{
                           step1OfferForCategory(cat.id).isPromoExhausted
-                            ? 'HABIS'
+                            ? 'Habis'
                             : formatIDR(step1OfferForCategory(cat.id).promoPrice)
                         }}
                       </strong>
@@ -2595,7 +2594,7 @@ async function submitWaitlist(): Promise<void> {
                         {{ tier.name }}
                       </s>
                       <template v-else>{{ tier.name }}</template>
-                      <small>({{ formatWaveShortPeriod(tier) }})</small>
+                      &nbsp;<small>({{ formatWaveShortPeriod(tier) }})</small>
                     </span>
                     <span
                       v-if="
@@ -2608,7 +2607,7 @@ async function submitWaitlist(): Promise<void> {
                       <s class="strike-inline mono">
                         {{ formatIDR(getCategoryPrice(tier, cat.id)) }}
                       </s>
-                      <span class="csw-paused-pill">DIJEDA</span>
+                      <span class="csw-paused-pill">Dijeda</span>
                     </span>
                     <span v-else class="csw-price-group">
                       <s
@@ -2647,7 +2646,7 @@ async function submitWaitlist(): Promise<void> {
                     v-if="step1OfferForCategory(cat.id).isPromoActive"
                     class="step1-promo-note"
                   >
-                    Promo Natal (25&ndash;27 Des) &middot; Sisa
+                    Promo Natal (25&ndash;27 Des), sisa
                     <strong class="mono">
                       {{ step1OfferForCategory(cat.id).promoRemainingSlots }}/{{ step1OfferForCategory(cat.id).promoTotalSlots }}
                     </strong>
@@ -2665,7 +2664,7 @@ async function submitWaitlist(): Promise<void> {
                     v-else-if="step1OfferForCategory(cat.id).isPromoExhausted"
                     class="step1-promo-fallback"
                   >
-                    Kuota promo 50 tiket habis &middot; Berlaku {{ step1OfferForCategory(cat.id).fallbackTierName }}
+                    Kuota promo 50 tiket habis, berlaku {{ step1OfferForCategory(cat.id).fallbackTierName }}
                     ({{ formatIDR(step1OfferForCategory(cat.id).fallbackPrice) }})
                   </span>
                 </div>
@@ -2706,9 +2705,8 @@ async function submitWaitlist(): Promise<void> {
                   <strong class="mono">Tersedia {{ categoryDisplayQuota(cat.id).available }}</strong> /
                   {{ categoryDisplayQuota(cat.id).cap }} slot
                   <template v-if="categoryDisplayQuota(cat.id).reserved > 0">
-                    &middot;
                     <span class="hold-count-text">
-                      {{ categoryDisplayQuota(cat.id).reserved }} dikunci bayar
+                      ({{ categoryDisplayQuota(cat.id).reserved }} dikunci bayar)
                     </span>
                   </template>
                 </span>
@@ -3285,7 +3283,7 @@ async function submitWaitlist(): Promise<void> {
                     <div>
                       <strong>{{ i + 1 }}. {{ p.fullName || `Peserta #${i + 1}` }}</strong>
                       <small>
-                        {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }} &middot;
+                        {{ p.categoryId === 'kiddash' ? 'Kids Dash 1K' : 'Umum 5K' }},
                         Jersey {{ p.jerseySize }}
                       </small>
                     </div>
@@ -3798,7 +3796,7 @@ async function submitWaitlist(): Promise<void> {
   font-weight: 600;
   color: var(--text-secondary);
   padding-bottom: 5px;
-  border-bottom: 1px dashed var(--border-strong);
+  border-bottom: 1px solid var(--border-color);
 }
 
 .csw-note {
@@ -3828,8 +3826,8 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .csw-row.is-paused {
-  background: #fffbeb;
-  border: 1px dashed #fcd34d;
+  background: #fcfaf4;
+  border: 1px solid #dfd2b5;
 }
 
 .csw-row.is-paused .csw-name s {
@@ -3840,14 +3838,15 @@ async function submitWaitlist(): Promise<void> {
 .csw-paused-pill {
   display: inline-flex;
   align-items: center;
-  padding: 1px 6px;
-  border-radius: 999px;
-  font-size: 0.62rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  background: #fef3c7;
-  color: #92400e;
-  border: 1px solid #fcd34d;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1.3;
+  background: #b45309;
+  color: #ffffff;
+  border: 1px solid #9a4507;
 }
 
 .csw-name {
@@ -3957,14 +3956,14 @@ async function submitWaitlist(): Promise<void> {
 }
 
 .step1-promo-note {
-  margin-top: 4px;
+  margin-top: 6px;
   display: inline-block;
   font-size: 0.74rem;
   font-weight: 600;
-  color: #065f46;
-  background: #ecfdf5;
-  border: 1px solid #a7f3d0;
-  padding: 2px 8px;
+  color: #ffffff;
+  background: #0d6e42;
+  border: 1px solid #095633;
+  padding: 3px 9px;
   border-radius: 6px;
 }
 
@@ -4609,6 +4608,10 @@ async function submitWaitlist(): Promise<void> {
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.upload-proof-card > .badge {
+  align-self: flex-start;
 }
 
 .checkout-head {

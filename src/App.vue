@@ -74,7 +74,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
             </p>
             <p class="footer-item">
               <Calendar :size="14" />
-              <span>{{ DEFAULT_EVENT_INFO.eventDateLabel }} &middot; {{ DEFAULT_EVENT_INFO.eventTimeLabel }}</span>
+              <span>{{ DEFAULT_EVENT_INFO.eventDateLabel }}, {{ DEFAULT_EVENT_INFO.eventTimeLabel }}</span>
             </p>
             <p class="footer-item">
               <Calendar :size="14" />
@@ -105,7 +105,7 @@ const supportWhatsappHref = `https://wa.me/${DEFAULT_EVENT_INFO.supportWhatsapp.
         <div class="footer-bottom">
           <span>&copy; 2027 {{ DEFAULT_EVENT_INFO.organizer }}</span>
           <span v-if="store.isChristmasSeason.value" class="footer-xmas-greeting">
-            &#10022; Selamat Hari Natal &amp; Menyambut Tahun Baru &#10022;
+            Selamat Hari Natal &amp; Menyambut Tahun Baru
           </span>
           <span>Jatinegara, Jakarta Timur</span>
         </div>
